@@ -1,6 +1,12 @@
 # ADR 0003 — CRDT at stage 4, not operational transformation
 
-**Status:** accepted · **Date:** 2026-10-04 · **Affects:** stage 4, `Document` interface
+**Status:** superseded by [ADR 0004](0004-crdt-engine-gated-not-chosen.md) · **Date:** 2026-10-04 · **Affects:** stage 4, `Document` interface
+
+> The "CRDT, not OT" decision is **retained** by ADR 0004. The engine choice in
+> § Decision is **superseded**: collabtext is now a gated candidate, not a
+> commitment, because anchors — the feature our reply model cannot work without —
+> are defective. Read ADR 0004 for the current position; this file is kept for the
+> reasoning that produced it.
 
 ## Context
 

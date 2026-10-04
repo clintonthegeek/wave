@@ -8,7 +8,8 @@ advice.** If your change contradicts one, stop and follow the
 |---|---|---|
 | [0001](0001-collapse-wave-wavelet-split.md) | Collapse the wave/wavelet split at stage 0 | accepted |
 | [0002](0002-federation-substrate-xmpp.md) | Federation substrate: XMPP, not Matrix, not MUC | accepted |
-| [0003](0003-crdt-not-ot.md) | CRDT at stage 4, not operational transformation | accepted |
+| [0003](0003-crdt-not-ot.md) | CRDT at stage 4, not operational transformation | **superseded by 0004** |
+| [0004](0004-crdt-engine-gated-not-chosen.md) | CRDT engine is gated, not chosen; collabtext pending named fixes | accepted |
 
 ## How to write one
 

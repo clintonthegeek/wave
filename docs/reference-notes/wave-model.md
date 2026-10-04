@@ -7,6 +7,16 @@ are marked **[ours]**. Where Wave's term and ours differ, ours wins — see
 This is a digest, not a spec. If it disagrees with the fetched source, the
 source is right and this file is a bug.
 
+> **Corrections register.** Four errors in the first version of this digest were
+> found on 2026-10-04 by a later research pass and fixed. The evidence is in
+> [`reports/2026-10-04-conversation-federation-findings.md`](reports/2026-10-04-conversation-federation-findings.md)
+> §1. In summary: `sort` does not order blips (§3); the `BOTH`/`EDIT`/`READ`/`DENY`
+> enum is in no fetched source (§8, was an unverified citation of mine); same-wavelet
+> inline replies were anchored **by id**, not by offset (§4, had it backwards); and
+> document-operation invertibility has a specific mechanism (§7). §4's corrected
+> version is a point in our design's favour — our block-id rule is *closer* to what
+> Wave shipped than the thing we rejected.
+
 ---
 
 ## 1. The hierarchy
@@ -54,8 +64,8 @@ Providers, §Wavelets):
 - When participants span providers, every provider holding a participant keeps
   a copy. One designated provider has the definitive copy — **the host**.
 - **Different users have different views of the same wave.** Wave's examples:
-  - per-user read/unread state lives in a *user-data wavelet* whose only
-    participant is that user, and which is **not federated at all**;
+  - **Per-user data (read/unread state) lives in a user-data wavelet** whose only
+  participant is that user, and which is **not federated at all**.
   - a private reply is a wavelet with a restricted participant list, present
     only in those users' views.
 
@@ -64,10 +74,15 @@ content the requester is not entitled to see.** Wave got this right by making
 the restricted set a property of the object, not of the client.
 
 **[ours] Read state is `last_seen_event_seq` per (user, conversation)** — not a
-`message` row, and not a separate federated object. Unread means "activity you
-have not seen", and activity includes edits and participant changes, not just
-new messages. This is called out in `wave-impetus.md` as the single most
-Wave-like decision available to us.
+`message` row, and not a separate federated object.
+
+Wave's choice here is the strongest single argument for our ADR 0001. There is no
+`SetAcknowledged` operation in the protocol **because read state is a document**:
+one integer of per-user state cost a second wavelet with its own participant list,
+its own host, its own provider, and a federation exemption the host must remember
+to apply. Unread means "activity you have not seen", and activity includes edits
+and participant changes, not just new messages. This is called out in
+`wave-impetus.md` as the single most Wave-like decision available to us.
 
 ## 3. Structure is a document; content is documents. Never one tree.
 
@@ -99,42 +114,74 @@ Rules worth copying:
 - Blips live in `thread` elements; top-level blips belong to an implicit root
   thread.
 - A blip may have several child `thread` elements (several reply groups).
-- **Thread ids carry no meaning.** They are identity, not ordering. Ordering is
-  the `sort` attribute on `<conversation>`, compared lexicographically.
-- `<blip deleted="true">` is a soft delete. The blip stays in the manifest so
-  that replies anchored to it survive.
+- **Thread ids carry no meaning.** They are identity, not ordering. *(Corrected:
+  ordering is not `sort` either — see below.)*
+- `<blip deleted="true">` is a soft delete, set **only when the blip has non-inline
+  replies**, which have to be re-parented somewhere. It is not a general tombstone,
+  and inline replies are destroyed by the same action.
 - A `peer` element references a non-blip, non-manifest **data document** — Wave's
   "consistency" mechanism for non-conversational shared state.
+
+**Correction: `sort` does not order blips.** It orders *peer wavelets* — i.e.
+sub-conversation manifests — lexicographically. Blip ordering is ordinary document
+position, resolved the same way as everything else in a Wave document. (The first
+version of this digest said otherwise.)
+
+**Correction: a Wave document is a forest, not a tree.** Per `wavespec.rst`, "there
+is no root element… it can have multiple elements and characters at the top level."
+That is why a blip document is three sibling elements with no wrapper, and it is
+the same structural fact as our "never one tree" rule.
+
+**Wave's paragraph structure is flat.** In a blip body, `<line>` is a *void marker
+element that precedes its text*, with heading/list/indent as attributes. There are
+no containers to interleave under concurrency. So the familiar "structured HTML
+nests badly" explanation is right but narrower than usually stated — Wave avoided
+nesting deliberately.
 
 The reason this matters to us: nested `<div class="reply">` trees as the
 canonical shared object make deletion, rearrangement, per-branch access control,
 playback and synchronisation all harder. Manifest-plus-documents makes them
 separate problems.
 
-## 4. Anchors, and why we do not copy Wave's
+## 4. Anchors, and the correction that helps us
 
-Wave anchored inline replies and private replies with an integer offset into
-the target document plus the version at which the offset was taken:
+**Corrected 2026-10-04. The first version of this section had it backwards.**
+
+Wave used **two different anchoring mechanisms**, and the distinction matters:
+
+**Same-wavelet inline replies were anchored by id.** A `<reply id=…/>` marker
+element is inserted into the blip body, and resolved by ordinary transform — with
+**zero round trips**. This is why `deleted="true"` is set only for blips with
+*non-inline* replies: those need re-parenting; inline ones do not.
+
+**Cross-wavelet private replies were anchored by integer offset plus version:**
 
 ```
 anchorWavelet, anchorBlip, anchorOffset, anchorVersion
 ```
 
-From `convspec.rst`: "The location and version attributes refer to the
-corresponding blip element in the replied-to conversation's manifest document at
-some previous version. This ensures the information is still present if the
-parent blip is deleted." And: "A forthcoming mechanism will allow clients to
-request a server to transform a location to the current version for rendering."
+From `convspec.rst`: "The location and version attributes refer to the corresponding
+blip element in the replied-to conversation's manifest document at some previous
+version. This ensures the information is still present if the parent blip is
+deleted." And: "A forthcoming mechanism will allow clients to request a server to
+transform a location to the current version for rendering."
 
-That forthcoming mechanism is the tell. Wave needed a **server round-trip to
-re-anchor an offset** as the document changed under it.
+**That forthcoming mechanism is the tell, and it is confined to private replies.**
+Wave needed a server round-trip to re-anchor an *offset into another wavelet*, where
+separate operation streams make it unavoidable.
 
-**[ours] We anchor to a stable content address instead.** Stage 1 anchors a
-reply to a **block id** (`p3`, a paragraph-level id), never a character offset.
-When CRDT text exists (stage 4) an anchor upgrades to a *relative position*
-(CRDT-relative, resolved locally, no server round-trip). Block-id anchors are
-stable across arbitrary rewrites of everything else in the document, which is
-strictly better than an offset for the 90% case, and they cost nothing to keep.
+**So the practical conclusion is better than we originally claimed: our
+"anchors are block ids, not character offsets" rule is closer to what Wave
+actually shipped than the offset pathology we rejected.** The pathology is real,
+but it lives in cross-wavelet private replies — which for us is **stage 6**, not
+stage 1.
+
+**[ours] We therefore anchor to a stable content address, always.** Stage 1
+anchors to a **block id** (`p3`, a paragraph-level id). When CRDT text exists
+(stage 4) an anchor upgrades to a *relative position*, resolved locally. Stage 6's
+private sub-conversations are the case where Wave's offset problem reappears — and
+they should inherit the same block-id rule, plus whatever relative-position
+mechanism the CRDT gives us, rather than an offset plus version.
 
 ## 5. Private replies
 
@@ -175,17 +222,64 @@ and it is Wave's, not ours. It is what makes playback, unread tracking and
 replication fall out of one decision instead of three.
 
 Wave operations came in four classes (`wavespec.rst` §Document operation
-components): wavelet-level ops (participant add/remove), document ops (invertible,
-per `wavespec.rst`: "for any document operation op there is an inverse"), and
+components): wavelet-level ops (participant add/remove), document ops, and
 component-level insert/delete/annotate. Document operations being **invertible**
-is what gave Wave its undo.
+is what gave Wave its undo — but the mechanism is specific and worth knowing:
+
+> **`deleteCharacters` carries the deleted characters and validates them against
+> the input.** That is what makes the strong invertibility claim hold — the
+> inverse operation is derivable **from the operation alone**, with no access to
+> the state either side of it.
+
+Two consequences for us:
+
+- Our `ReplaceBody` is invertible only because the log retains the prior body.
+  **That does not survive transport** — a client holding only the operation needs
+  the previous text in the operation if it is to roll back an optimistic
+  application without replaying the log. Design input for T-001.
+- Whole-body replacement is already one closed-form operation in Wave's algebra:
+  `deleteCharacters(all)` then `elementStart`/`characters`/`elementEnd`. There is
+  no "replace body" concept at the algebra level at all.
 
 **[ours]** `docs/specs/0001-wave-0.1-protocol.md` (task T-001) defines our
 6–8 operation types, and must state for each one whether it is invertible. That
 constraint is not optional: playback to any sequence number requires replaying
-from a known-good snapshot, and undo requires inversion.
+from a known-good snapshot, and optimistic rollback of a rejected operation
+requires inversion.
 
-## 8. Access control
+## 7a. Two facts about Wave's log worth copying
 
-Wave wavelet roles are `BOTH` (edit), `EDIT`, `READ`, `DENY`, with `DENY`
-winning. Useful as a reference when we design stage 6 (`reference/wave-specs/access-control.rst`).
+Both are cheap now and expensive later; both are inputs to T-001.
+
+**A chained history hash.** Wave carried a 21-byte rolling hash,
+`SHA256(H(n-1) + delta)[0..20]`, and quoted **both endpoint hashes on every
+history request**. A bare sequence cursor cannot detect that two ends disagree
+about the past. A chain can, with no extra round trip.
+
+**Applied is not committed.** `wavespec.rst` distinguishes `<commit-notice/>` from
+`<applied-delta/>`: the first says the host has durably committed, the second says
+only that it was applied. A receiver conflating them serves reads from data a
+crash can erase.
+
+Also worth noting: **relays wrap, never rewrite.**
+`ProtocolAppliedWaveletDelta` carries `signed_original_delta` untouched, plus
+`hashed_version_applied_at` recording where the transform landed. That is what
+makes third-party signature verification possible at all.
+
+## 8. Access control — [unverified]
+
+**Correction:** the first version of this section cited `access-control.rst` for a
+`BOTH` / `EDIT` / `READ` / `DENY` role enum with `DENY` winning. **That enum
+appears in no fetched source.** `access-control.rst` says "Different levels of
+access to a wavelet is still to be defined" and names only `commenter` and
+`confidential` as undelivered plans. `faq.html` describes wavelet access as
+*boolean*.
+
+Wave's roles were real in the implementation and are a reasonable model for our
+stage-6 ACL work, but treat them as a **reference design, not a specification**.
+Design ours from scratch against the one requirement that is not negotiable: the
+server must never transmit content to a non-participant.
+
+`access-control.rst` does usefully establish that roles attach **to participants**
+rather than to documents, and that a single access decision covers a whole wavelet
+— a coarse unit that ADR 0001's collapse means we are deliberately not inheriting.

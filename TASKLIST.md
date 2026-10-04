@@ -23,7 +23,7 @@ disagree, the roadmap is right; fix this file.
 
 ## Stage 0 — Wave 0.1: protocol and schema
 
-- [ ] **T-001 — Draft the Wave 0.1 operation set.**
+- [~] **T-001 — Draft the Wave 0.1 operation set.**
   6–8 operation types in `docs/specs/0001-wave-0.1-protocol.md`. Starting set:
   `CreateConversation`, `AddParticipant`, `RemoveParticipant`, `RenameConversation`,
   `CreateBlock`, `ReplaceBody`, `DeleteBlock`, `AttachBlock` (reply anchoring).
@@ -34,7 +34,7 @@ disagree, the roadmap is right; fix this file.
   explicit invertibility verdict.
   *Blocks:* T-002, T-003, and all of stage 1.
 
-- [ ] **T-002 — Design the SQLite schema.**
+- [~] **T-002 — Design the SQLite schema.**
   `docs/specs/0002-wave-0.1-sqlite-schema.md`. Tables for conversations,
   participants, events (append-only), blocks, anchors, and read state. Constraints
   and indexes called out. The event log must be sufficient to reconstruct visible
@@ -42,7 +42,7 @@ disagree, the roadmap is right; fix this file.
   *Done when:* DDL plus a written statement of which columns are provisional and
   which migration each one implies later (CRDT at stage 4, federation at stage 7).
 
-- [ ] **T-003 — Write the interfaces that must not change.**
+- [~] **T-003 — Write the interfaces that must not change.**
   `WaveTransport`, `Document`, `FederationAdapter` — headers plus a paragraph each
   on what may and may not appear behind them. `LocalTransport` and a trivial local
   `Document` as the only implementations.
@@ -51,14 +51,14 @@ disagree, the roadmap is right; fix this file.
   *Why it matters:* the transport leaking upward is the failure mode ADR 0002
   exists to prevent. Cheap now, a rewrite later.
 
-- [ ] **T-004 — State the evolution path explicitly.**
+- [~] **T-004 — State the evolution path explicitly.**
   A section in T-001's spec (or its own note) showing, operation by operation, how
   it changes when CRDT deltas arrive at stage 4 and when XMPP federation arrives at
   stage 7 — with the data-model breaks that must *not* happen.
   *Done when:* a reviewer can point at each later stage and say which stage-0
   decision constrains it.
 
-- [ ] **T-005 — Scaffold the Qt project.**
+- [~] **T-005 — Scaffold the Qt project.**
   CMake presets (`dev`, `release`), C++20, Qt 6.11, KDE Frameworks 6, `AGENTS.md`
   conventions honoured: `i18n()` for user-visible strings, `QIcon::fromTheme()`
   for icons, `KStandardAction` where applicable. Dev builds isolated by config/data
@@ -66,13 +66,13 @@ disagree, the roadmap is right; fix this file.
   *Done when:* `cmake --preset dev && cmake --build --preset dev -j 10` builds an
   empty window.
 
-- [ ] **T-006 — Seed the event log and replay engine.**
+- [~] **T-006 — Seed the event log and replay engine.**
   Append-only event store, monotonic sequence assignment, and `replayTo(seq)`.
   Snapshots as a cache over replay, not a replacement for it.
   *Done when:* a test writes N events, replays to each `k ≤ N`, and asserts the
   reconstructed state matches the state at the moment event `k` was applied.
 
-- [ ] **T-007 — Make the rest of the reference corpus digestible.**
+- [~] **T-007 — Make the rest of the reference corpus digestible.**
   Distil `reference/wave-specs/convspec.rst`, `wavespec.rst`,
   `client-server-protocol.rst` and the XMPP XEPs into
   `docs/reference-notes/`. `wave-model.md` and `why-not-ot.md` are done; these are

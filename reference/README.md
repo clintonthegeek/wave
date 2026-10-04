@@ -83,5 +83,16 @@ resolver. Re-read `docs/adr/0002-federation-substrate-xmpp.md` before revisiting
 
 1. `wave-impetus.md` — the strategy this project follows
 2. `docs/reference-notes/wave-model.md` — the distilled model, and what we keep
-3. `docs/adr/0002-federation-substrate-xmpp.md` — why XMPP and not Matrix/MUC
-4. The Tier 1 spec you need for the task in front of you
+3. `docs/adr/0004-crdt-engine-gated-not-chosen.md` — current position on the CRDT engine
+4. `docs/adr/0002-federation-substrate-xmpp.md` — why XMPP and not Matrix/MUC
+5. `docs/reference-notes/conversation-and-federation.md` — deep digest, incl. the
+   corrections register against `wave-model.md`
+6. `docs/reference-notes/sync-and-xmpp.md` — client/server protocol and the XEPs
+7. The Tier 1 spec you need for the task in front of you
+
+## One thing the digests found that is easy to miss
+
+**`wave-specs/wavespec.html` contains Appendix B: the `federation.protodevel`
+protocol-buffer definitions.** `wavespec.rst` only `include::`s them, so the
+reStructuredText we fetch has **no wire format at all**. The HTML render does.
+Read it before designing any stage-7 wire format.
