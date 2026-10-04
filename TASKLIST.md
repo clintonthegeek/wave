@@ -223,9 +223,9 @@ disagree, the roadmap is right; fix this file.
 
 ## Housekeeping
 
-- [ ] **T-901 — Register the repo.**
-  `~/dev/bootstrap-laptop.sh` and `~/dev/laptop-setup.md`, then copy both to
-  `~/Sync/`.
+- [x] **T-901 — Register the repo.**
+  Done 2026-10-04: `~/dev/bootstrap-laptop.sh`, `~/dev/laptop-setup.md`, both
+  copied to `~/Sync/`. Private repo `github.com/clintonthegeek/wave`, SSH remote.
 - [ ] **T-902 — First dogfood session.**
   Run the stage-1 prototype, use it for real work, write up what was wrong.
 - [ ] **T-903 — Keep `docs/PROJECT-STATE.md` under ~30 lines.**
