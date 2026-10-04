@@ -1,0 +1,29 @@
+# adr
+
+Architecture decision records. Each one binds future agents. **An ADR is not
+advice.** If your change contradicts one, stop and follow the
+"When you disagree" section of [`../../AGENTS.md`](../../AGENTS.md).
+
+| # | Title | Status |
+|---|---|---|
+| [0001](0001-collapse-wave-wavelet-split.md) | Collapse the wave/wavelet split at stage 0 | accepted |
+| [0002](0002-federation-substrate-xmpp.md) | Federation substrate: XMPP, not Matrix, not MUC | accepted |
+| [0003](0003-crdt-not-ot.md) | CRDT at stage 4, not operational transformation | accepted |
+
+## How to write one
+
+Number is sequential and **never reused**. Filename is
+`NNNN-kebab-title.md`. Status is `proposed`, `accepted`, or `superseded`.
+
+Superseding does not edit the old record. The old one gains a line at the top:
+
+```
+**Status:** superseded by [ADR 0007](0007-something-else.md) · **Date:** 2026-10-04
+```
+
+Superseded records stay readable. Knowing what we chose *against*, and why, is
+what stops the same proposal arriving every fourth session.
+
+Sections: Context (the forces), Decision (what was chosen, including the
+sub-decisions), Consequences (what this costs, honestly), and Alternatives
+rejected (with the reason, or the next agent will re-propose it).

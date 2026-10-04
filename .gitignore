@@ -1,0 +1,24 @@
+# Build output
+build/
+build-*/
+Testing/
+compile_commands.json
+CMakeUserPresets.json
+*.user
+
+# Machine-local agent/tooling state
+.claude/
+.opencode/
+AGENTS.local.md
+
+# Fetched third-party reference mirror.
+# reference/README.md (the curated, annotated index) IS tracked; the raw
+# spec copies are re-fetchable with ./scripts/fetch-reference.sh and are not.
+reference/*
+!reference/README.md
+
+# Scratch
+output*.txt
+*.log
+*.kalb
+.spike/
