@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <QByteArray>
+#include <QMap>
+#include <QString>
+
+#include <compare>
+#include <cstdint>
+#include <optional>
+
+/// The vocabulary of docs/specs/0001-wave-0.1-protocol.md, restated in C++.
+///
+/// These types exist so that the rules the protocol states in prose are rules
+/// the compiler enforces. Three of them are worth calling out:
+///
+///   * `Seq` and `Revision` are distinct types. The spec keeps two counters
+///     apart on purpose (§1, §4.6); making them one integer type would put
+///     "did I mean the conversation or the block?" into every call site.
+///   * `SortKey` cannot be constructed by client code, only adopted. Clients
+///     MUST NOT generate, parse or construct sort keys (§1.2).
+///   * `BodyFormat` is a closed registry, so an unregistered format cannot be
+///     named. `text/plain` is not a default; it is a choice (§4.5.3).
+///
+/// What may not live here: anything that reads or writes state. This header
+/// describes coordinates, not the conversation.
+namespace Wave
+{
+
+// ---------------------------------------------------------------------------
+// Counters
+// ---------------------------------------------------------------------------
+
+/// A conversation's monotonic event counter, assigned by the host. Strictly
+/// increasing, never reused. Gaps are normal and MUST be tolerated: a gap is
+/// what an ACL-filtered event looks like to an actor who cannot see it (§2).
+template<typename Tag>
+struct Counter
+{
+    using value_type = std::int64_t;
+
+    std::int64_t value = 0;
+
+    constexpr Counter() = default;
+    // Explicit, so an int can never be passed off as a sequence number by
+    // accident at a call site.
+    constexpr explicit Counter(std::int64_t raw) : value(raw) {}
+
+    friend constexpr auto operator<=>(const Counter &, const Counter &) = default;
+};
+
+struct SeqTag {};
+struct RevisionTag {};
+
+/// The conversation-level counter. Zero means "before the first event".
+using Seq = Counter<SeqTag>;
+inline constexpr Seq NoSeq{0};
+
+/// The per-block counter, incremented by each body replacement. This is the
+/// conflict-detection unit and it is deliberately *not* `Seq`: a move changes
+/// structure and does not increment it, so an unrelated concurrent body edit
+/// must not collide with a move (§4.6, §4.7).
+using Revision = Counter<RevisionTag>;
+inline constexpr Revision NoRevision{0};
+
+/// What a block's revision is immediately after `block.insert` created it (§4.5).
+inline constexpr Revision FirstRevision{1};
+
+// ---------------------------------------------------------------------------
+// Addresses
+// ---------------------------------------------------------------------------
+
+/// A provider: the domain part of an actor address. Exactly one host is
+/// authoritative for a conversation at every stage (§1).
+struct Host
+{
+    QString domain;
+
+    bool isNull() const { return domain.isEmpty(); }
+    friend bool operator==(const Host &, const Host &) = default;
+};
+
+/// An addressable participant, `<username>@<host>` in Wave's address shape.
+/// Becomes a JID at stage 7 (ADR 0002), which is why nothing above
+/// `FederationAdapter` may assume it is one.
+///
+/// There is deliberately no parser and no formatter here. Splitting an address
+/// into its parts is authorisation-adjacent — it decides who a request is from
+/// — and it belongs with the validators that enforce §7.3, not in a header the
+/// conversation model includes for its convenience.
+struct Actor
+{
+    QString address;
+
+    bool isNull() const { return address.isEmpty(); }
+    friend bool operator==(const Actor &, const Actor &) = default;
+};
+
+// ---------------------------------------------------------------------------
+// Identifiers (§1.1)
+// ---------------------------------------------------------------------------
+
+/// `<32 lowercase hex>@<host>`. The `@host` part names the authoritative host
+/// and is fixed at creation; a conversation is never re-hosted.
+struct ConversationId
+{
+    QString value;
+
+    bool isNull() const { return value.isEmpty(); }
+    /// The host part of the address, without parsing the local part. Used for
+    /// "am I the authority for this conversation?" checks, which is a routing
+    /// question rather than an authorisation one.
+    QString hostSuffix() const
+    {
+        const qsizetype at = value.lastIndexOf(QLatin1Char('@'));
+        return at < 0 ? QString() : value.mid(at + 1);
+    }
+    friend bool operator==(const ConversationId &, const ConversationId &) = default;
+};
+
+/// UUIDv4, canonical hyphenated form. Globally unique, and it MUST NOT encode
+/// creation time, position or authorship: it is public and must leak nothing
+/// (§1.1). This is the anchor — a reply attaches to one of these, never to a
+/// character offset (§0 rule 2).
+struct BlockId
+{
+    QString value;
+
+    bool isNull() const { return value.isEmpty(); }
+    friend bool operator==(const BlockId &, const BlockId &) = default;
+};
+
+/// `sha256(canonical(event))` truncated to 128 bits, lowercase hex. A content
+/// hash, not a random id (§1.1) — which is what makes a batch retried from a
+/// restored backup dedupe correctly (§7.1).
+struct EventId
+{
+    QString value;
+
+    bool isNull() const { return value.isEmpty(); }
+    friend bool operator==(const EventId &, const EventId &) = default;
+};
+
+/// `root`, or `"t:" + first 16 hex of sha256(anchor_block_id)`.
+///
+/// Opaque, and it carries no meaning — exactly as in Wave. It is derived rather
+/// than assigned so that replicas agree without coordinating, and so a reply
+/// thread outlives deletion of its anchor block (§1.1, §4.5.1). Nothing may
+/// parse the `t:` prefix: two replies to the same block share a thread, and
+/// that is the whole meaning of the value.
+struct ThreadId
+{
+    QString value;
+
+    bool isNull() const { return value.isEmpty(); }
+    friend bool operator==(const ThreadId &, const ThreadId &) = default;
+};
+
+// ---------------------------------------------------------------------------
+// Ordering keys (§1.2)
+// ---------------------------------------------------------------------------
+
+/// The host-assigned ordering key for a block. Opaque, lexicographically
+/// comparable, and dense: inserting between two neighbours must not require
+/// rewriting any existing key.
+///
+/// Clients may compare two keys for equality or order. Clients MUST NOT
+/// generate, parse or construct one, so this type has no public constructor:
+/// `adoptAsHostGenerated` is for the host's key generator (which does not exist
+/// until stage 2), `adoptFromStorage` is for reading a key back out of the log.
+class SortKey
+{
+public:
+    /// Never construct one. Ask the host.
+    static SortKey adoptAsHostGenerated(const QByteArray &bytes)
+    {
+        return SortKey(bytes);
+    }
+
+    /// The only path by which a client ever holds a sort key: decoding one that
+    /// a host put in the log.
+    static SortKey adoptFromStorage(const QByteArray &bytes)
+    {
+        return SortKey(bytes);
+    }
+
+    QByteArray bytes() const { return m_bytes; }
+    bool isNull() const { return m_bytes.isEmpty(); }
+
+    /// Ordering a thread is ORDER BY sort_key under binary collation, with
+    /// block_id breaking ties so two replicas never disagree (§1.2).
+    friend bool operator<(const SortKey &lhs, const SortKey &rhs)
+    {
+        return lhs.m_bytes < rhs.m_bytes;
+    }
+    friend bool operator==(const SortKey &lhs, const SortKey &rhs)
+    {
+        return lhs.m_bytes == rhs.m_bytes;
+    }
+
+private:
+    explicit SortKey(const QByteArray &bytes) : m_bytes(bytes) { }
+
+    QByteArray m_bytes;
+};
+
+// ---------------------------------------------------------------------------
+// History verification (§9.1)
+// ---------------------------------------------------------------------------
+
+/// 21 bytes of chained history hash. `H(n) = SHA256(H(n-1) || canonical(event))[0..21]`,
+/// stored per event as `prev_hash` / `history_hash` and quoted at both ends of
+/// every history request. A bare `seq` cursor cannot detect that the two ends
+/// disagree about the past; this costs 42 bytes per event and is nearly free
+/// now.
+class HistoryHash
+{
+public:
+    static constexpr int ByteLength = 21;
+
+    HistoryHash() = default;
+    explicit HistoryHash(const QByteArray &bytes) : m_bytes(bytes) { }
+
+    QByteArray bytes() const { return m_bytes; }
+    bool isValid() const { return m_bytes.size() == ByteLength; }
+
+    friend bool operator==(const HistoryHash &, const HistoryHash &) = default;
+
+private:
+    QByteArray m_bytes;
+};
+
+// ---------------------------------------------------------------------------
+// Roles (§3.1)
+// ---------------------------------------------------------------------------
+
+/// Wave's BOTH/EDIT/READ/DENY levels are not adopted; its own access-control
+/// whitepaper called them "still to be defined". These are ours, and `owner` is
+/// the grant-issuing role: a conversation must always have one.
+enum class Role : std::uint8_t {
+    Owner,
+    Participant,
+    Reader,
+};
+
+QString roleId(Role role);
+
+// ---------------------------------------------------------------------------
+// Body formats (§4.5.3)
+// ---------------------------------------------------------------------------
+
+/// A registered `body_format` identifier. The registry is closed in the
+/// constructor's absence: an unregistered format cannot be named, so no code
+/// path can invent one and quietly diverge from the spec's two values.
+class BodyFormat
+{
+public:
+    /// Plain text. `attrs` carries block-level attributes only.
+    static BodyFormat textPlain();
+    /// A JSON array of typed inline nodes. Gadgets and attachments (stage 8)
+    /// become nodes here, never blobs of markup.
+    static BodyFormat waveBlocksJson();
+
+    /// Resolves a registered identifier, or an invalid format if the
+    /// identifier is not registered. Unknown fields are rejected, not ignored
+    /// (§4.0); a format is a field.
+    static BodyFormat fromId(const QString &id);
+    static bool isRegisteredId(const QString &id);
+
+    QString id() const { return m_id; }
+    bool isValid() const { return !m_id.isEmpty(); }
+    bool isPlainText() const { return m_id == QLatin1String("text/plain"); }
+
+    friend bool operator==(const BodyFormat &, const BodyFormat &) = default;
+
+private:
+    explicit BodyFormat(QString id) : m_id(std::move(id)) { }
+
+    QString m_id;
+};
+
+// ---------------------------------------------------------------------------
+// Block attributes (§4.5.3)
+// ---------------------------------------------------------------------------
+
+/// Block-level attributes. The four recognised keys are named; anything else is
+/// preserved verbatim in `unrecognised` rather than dropped, because §12 names
+/// the key set as provisional and additive, and a silently discarded attribute
+/// is content loss.
+struct BlockAttrs
+{
+    enum class Kind : std::uint8_t {
+        Paragraph, // default
+        Heading,
+        ListItem,
+        Quote,
+        Code,
+        Attachment, // stage 8
+    };
+
+    Kind kind = Kind::Paragraph;
+    /// Heading level, or list nesting depth. Unset means "whatever the renderer
+    /// does for this kind", which is a different statement from zero.
+    std::optional<qsizetype> level;
+    QString marker;
+    /// BCP 47 tag for this block.
+    QString lang;
+
+    QMap<QString, QString> unrecognised;
+
+    friend bool operator==(const BlockAttrs &, const BlockAttrs &) = default;
+};
+
+QString blockKindId(BlockAttrs::Kind kind);
+
+} // namespace Wave

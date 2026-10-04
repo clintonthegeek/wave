@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "wave/Event.h"
+#include "wave/Operation.h"
+#include "wave/Refusal.h"
+#include "wave/Types.h"
+
+#include <QList>
+#include <QObject>
+#include <QString>
+
+namespace Wave
+{
+
+/// `isOffline()` is derived from this and nothing else, so the two can never
+/// disagree. `Suspended` exists for XEP-0198-style resumption: the stream is
+/// gone but the session may be resumable, which is neither "online" nor
+/// "start again from nothing".
+enum class ConnectionState : std::uint8_t {
+    Offline,
+    Connecting,
+    Online,
+    Suspended,
+};
+
+QString connectionStateId(ConnectionState state);
+
+/// What the caller believes the history hash is at a given point. `verify` false
+/// means "do not check"; the caller is asking for events and does not claim to
+/// know what came before them.
+struct HistoryExpectation
+{
+    bool verify = false;
+    HistoryHash expected;
+
+    static HistoryExpectation verifyAgainst(const HistoryHash &hash)
+    {
+        return HistoryExpectation{true, hash};
+    }
+};
+
+/// The seam between the conversation model and whatever carries operations to
+/// the authoritative host.
+///
+/// Implementations: `LocalTransport` (stage 1, arrives with T-006 because a
+/// local transport is defined by the store it commits to), `WebSocketTransport`
+/// (stage 2, T-202), `XmppTransport` (stage 7, T-705). ADR 0002's whole point.
+///
+/// ## What may appear behind this interface
+///
+/// A socket, a database handle, a queue, a retry timer, a reconnect backoff, an
+/// authorisation check, an idempotency table, an XMPP stream. All of it is the
+/// transport's business and none of it may be named above this line.
+///
+/// ## What must not
+///
+///   * **Conversation-model code may not name a transport.** If a change
+///     requires the model to ask "are we on a WebSocket?", the boundary is
+///     wrong. Fix the boundary; do not work around it (AGENTS.md).
+///   * **No branch on anything transport-shaped**, including `describe()`. That
+///     method exists for logs and `--version` output, and using it in an `if` is
+///     the exact leak this interface exists to prevent.
+///   * **No refusal that varies.** See `Refusal`; §7.3 requires byte-identical
+///     refusals and this header is where that is guaranteed.
+///
+/// ## What this interface deliberately does not have yet
+///
+///   * **An outgoing queue.** Stage 5 needs one, and where it lives is a stage-5
+///     decision: above the transport it is conversation-model state that must be
+///     replayed after a crash, below it it is a property of the connection.
+///     Adding it now would be a guess.
+///   * **An ephemeral path.** Stage 3's `draft-preview` broadcast must never
+///     touch the event log, and whether that belongs on this interface or beside
+///     it is a stage-3 decision. Adding a "send something that is not durable"
+///     method to a durable-operation interface is how a protocol amendment
+///     happens by accident.
+///
+/// Signalling is `QObject` signals because every operation here is asynchronous
+/// and none of them may block the UI: optimistic UI is a property, not a
+/// courtesy (§7.4).
+class WaveTransport : public QObject
+{
+    Q_OBJECT
+
+public:
+    explicit WaveTransport(QObject *parent = nullptr);
+    ~WaveTransport() override;
+
+    WaveTransport(const WaveTransport &) = delete;
+    WaveTransport &operator=(const WaveTransport &) = delete;
+
+    /// Submits a batch for one conversation, and MUST NOT block: a caller renders
+    /// from its own optimistic application and learns the outcome from
+    /// `batchResolved`.
+    ///
+    /// Must not silently drop a batch it could not hand to the host. Either it
+    /// retries internally or it emits an outcome of `Failed`; "queued nowhere,
+    /// reported to no one" is the one behaviour this interface forbids.
+    ///
+    /// **An open question in the spec, flagged rather than guessed at.** §7.1
+    /// says a batch is atomic — all operations applied, or none — while §7.2
+    /// step 4 has the host answer *per operation*. Both cannot be literally
+    /// true: a strict all-or-nothing batch produces exactly one non-applied
+    /// outcome no matter how many operations it held. This interface therefore
+    /// asks for one outcome per submitted operation, in order, and leaves the
+    /// question of what a partially-rejected atomic batch reports to whoever
+    /// writes the first host (T-201). Do not quietly pick one: T-201 should
+    /// amend §7.1 or §7.2, because whichever reading is chosen becomes a
+    /// cross-implementation compatibility obligation from the first release,
+    /// which is the mistake §4 exists to prevent.
+    virtual void submit(const OperationBatch &batch) = 0;
+
+    /// Asks for events after `afterSeq`, optionally quoting the history hash the
+    /// caller believes holds at that point (§9.1).
+    ///
+    /// When `history.verify` is true the host MUST check its own hash at
+    /// `afterSeq` against `history.expected`, answer with `historyMismatch` if
+    /// they differ, and MUST NOT deliver events in that case. Quoting both
+    /// endpoints is taken directly from Wave, which did this from its first
+    /// release; a bare sequence cursor cannot detect that the two ends disagree
+    /// about the past.
+    ///
+    /// Gaps in `seq` are legal in the result and must not be treated as
+    /// corruption: a gap is what an ACL-filtered event looks like to an actor
+    /// who cannot see it (§2).
+    virtual void requestOperations(const ConversationId &conversation,
+                                   Seq afterSeq,
+                                   const HistoryExpectation &history = HistoryExpectation{}) = 0;
+
+    /// Starts delivering this conversation's events as they are appended.
+    /// Subscribing twice for one conversation MUST be idempotent.
+    virtual void subscribe(const ConversationId &conversation) = 0;
+
+    virtual void unsubscribe(const ConversationId &conversation) = 0;
+
+    /// Connection state, observable and pollable. Stage 5's whole gate is "kill
+    /// the network, keep editing, reconnect", which cannot be built on top of a
+    /// transport that will not say it is offline.
+    virtual ConnectionState connectionState() const = 0;
+
+    /// Convenience for "will anything I submit be answered soon?". Must agree
+    /// with `connectionState()`: a transport reporting `Online` while refusing
+    /// submissions is broken, not offline.
+    virtual bool isOffline() const = 0;
+
+    /// A human-readable name for logs and diagnostics. **Never branch on this.**
+    /// Conversation-model code that compares it has hard-coded a transport.
+    virtual QString describe() const = 0;
+
+Q_SIGNALS:
+    /// One outcome per submitted operation, in submission order (§7.2 step 4).
+    /// A repeated `batchId` re-emits the original outcomes; it does not apply
+    /// the operations twice (§7.1).
+    void batchResolved(const ConversationId &conversation,
+                       const QString &batchId,
+                       const QList<OperationOutcome> &outcomes);
+
+    /// Events after `fromSeq` through `toSeq`, plus the hash at `toSeq` so the
+    /// caller can quote it on its next request (§9.1).
+    void operationsDelivered(const ConversationId &conversation,
+                             Seq fromSeq,
+                             Seq toSeq,
+                             const QList<Event> &events,
+                             const HistoryHash &historyHashAtToSeq);
+
+    /// The caller's belief about the past and the host's disagree. The client
+    /// has lost its place and must resynchronise from a snapshot or from zero —
+    /// never by patching over the divergence.
+    void historyMismatch(const ConversationId &conversation,
+                         Seq requestedAfter,
+                         const HistoryHash &expected,
+                         const HistoryHash &served);
+
+    void connectionStateChanged(ConnectionState state);
+};
+
+} // namespace Wave

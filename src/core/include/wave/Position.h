@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "wave/Types.h"
+
+#include <QByteArray>
+#include <variant>
+#include <QString>
+
+/// `Position` and `Anchor`: the two types that make "anchors are content
+/// addresses, never character offsets" (§0 rule 2) a property of the code.
+///
+/// `Position` is *ours*, deliberately. It is not collabtext's `Crdt::Anchor`
+/// and it is not a bare integer offset. ADR 0004 requires this adapter
+/// direction specifically: an engine that ignores affinity, or that silently
+/// resolves an unresolved anchor to end-of-document, then becomes a bug inside
+/// an adapter we own rather than corruption in our canonical event log.
+namespace Wave
+{
+
+/// A location *within* a block. Always optional and always opaque: a null
+/// Position means "the whole block" (§1), which is what every anchor in Wave
+/// 0.1 is, because `position` stays null until stage 4 (§12).
+///
+/// **What may not appear behind this type.** An implementation owns the
+/// encoding, and the encoding is written into the canonical event log (§10:
+/// anchors gain an optional position and remain valid without one). So:
+///
+///   * The bytes after the version prefix are the engine's business. Nothing
+///     above `Document` may parse them, order them, or compare two of them for
+///     anything but equality.
+///   * The version prefix is *our* compatibility contract, and it is part of
+///     the protocol, not of any engine. ADR 0004's integration rule 3 applies:
+///     anything we persist must be our own encoding, versioned by us.
+///   * No constructor from an engine type. `fromToken` is the only way in, and
+///     it rejects anything it does not recognise, so an unversioned token can
+///     never reach a log.
+class Position
+{
+public:
+    /// The version prefix of a serialised Position. Bump the digit and the
+    /// engine writes a new encoding; old tokens keep decoding to null, which
+    /// is the safe direction (§12: anchors remain valid while position is null).
+    static QByteArray versionPrefix();
+
+    /// "The whole block." The overwhelmingly common case before stage 4.
+    static Position null() { return Position(); }
+
+    /// Decodes a token previously produced by `token()`. An absent, empty or
+    /// unversioned token is the null Position rather than an error: a
+    /// conversation written before positions existed must still replay (§10).
+    static Position fromToken(const QByteArray &token);
+
+    bool isNull() const { return m_body.isEmpty(); }
+
+    /// The canonical serialisation, or an empty QByteArray for the null
+    /// Position. Opaque to callers.
+    QByteArray token() const;
+
+    /// The engine-defined payload, without the version prefix. Exposed for
+    /// `Document` implementations and their tests; still opaque to callers.
+    const QByteArray &body() const { return m_body; }
+
+    friend bool operator==(const Position &, const Position &) = default;
+
+private:
+    // Private so that "no position" is only ever spelled `Position::null()`, and
+    // so there is no default-constructed Position to accidentally anchor to.
+    Position() = default;
+    explicit Position(const QByteArray &body) : m_body(body) { }
+
+    QByteArray m_body;
+};
+
+/// Which side of the offset an anchor sticks to when the text around it moves.
+///
+/// Explicit in the type, and a required argument of `anchorAt`, because
+/// collabtext writes its bias field and never reads it — left- and
+/// right-affinity anchors therefore behave identically under insertion, with
+/// no test coverage for the right case (ADR 0004, defect 1). Making affinity a
+/// non-optional parameter means the day an engine ignores it, the adapter has
+/// somewhere to say so.
+enum class AnchorAffinity : std::uint8_t {
+    /// Stick to the character before the offset, so an insert at the offset
+    /// pushes the anchor right.
+    Left,
+    /// Stick to the character after the offset, so an insert at the offset
+    /// leaves the anchor where it is.
+    Right,
+};
+
+/// A stable content address a reply attaches to: a block id plus an optional
+/// position within that block (§1). This — not an integer character offset —
+/// is what makes inserting text elsewhere in the conversation fail to detach a
+/// reply.
+struct Anchor
+{
+    BlockId block;
+    Position position;
+
+    friend bool operator==(const Anchor &, const Anchor &) = default;
+};
+
+/// The `anchor` field of a sub-conversation (§4.1.1, stage 6). Carries a
+/// conversation id because a sub-conversation is its own object anchored into a
+/// parent.
+///
+/// Security, and it is why this type holds nothing else: the parent MUST NOT be
+/// readable through the anchor, and a sub-conversation's existence is disclosed
+/// only to its own participants.
+struct ConversationAnchor
+{
+    ConversationId conversation;
+    Anchor anchor;
+
+    friend bool operator==(const ConversationAnchor &, const ConversationAnchor &) = default;
+};
+
+/// A QDebug-friendly rendering that does not invite anyone to parse the body.
+QString describe(const Position &position);
+
+/// Outcome of resolving a `Position` against a current document state.
+///
+/// The point of this type is that `Resolved` and "silently wrong" are not
+/// distinguishable by accident. An unresolved anchor that quietly becomes offset
+/// 0, or quietly becomes end-of-block, is silent data corruption for an inline
+/// reply — see ADR 0004 defect 2, where that is precisely the behaviour
+/// disqualifying collabtext's anchors today. Every implementation of
+/// `Document::resolveAnchor` must therefore be able to say "I could not resolve
+/// this", and callers must be able to act on the difference.
+struct ResolvedOffset
+{
+    qsizetype offset = 0;
+
+    friend bool operator==(const ResolvedOffset &, const ResolvedOffset &) = default;
+};
+
+enum class AnchorStatus : std::uint8_t {
+    Resolved, ///< The position resolved to a current offset.
+    Stale,    ///< The referent is gone: collected or compacted away. The anchor's intent survives; its address does not.
+    Gone,     ///< The block itself is not in this document, or is a tombstone with no resolvable content.
+};
+
+using AnchorResolution = std::variant<ResolvedOffset, AnchorStatus>;
+
+/// Renders a resolution for diagnostics, distinguishing the three outcomes.
+QString describe(const AnchorResolution &resolution);
+
+} // namespace Wave

@@ -1,0 +1,70 @@
+# wavecore — the three seams
+
+This directory is the only thing the conversation model is allowed to be built
+against. It contains the protocol's vocabulary, the three interfaces, and one
+trivial implementation of two of them.
+
+## The rule
+
+> The conversation model may depend on `WaveTransport`, `Document` and
+> `FederationAdapter`, and on nothing else that has a behaviour.
+>
+> **If a change requires the conversation model to name a transport or an
+> engine, the boundary is wrong. Fix the boundary. Do not work around it.**
+
+That is `AGENTS.md`'s first non-negotiable rule, and the reason these three
+headers exist at all rather than being written when the first real transport
+arrives. The interfaces cost almost nothing now and a rewrite later.
+
+## The three
+
+| Header | The seam | Implements now | Next |
+|---|---|---|---|
+| `wave/WaveTransport.h` | operations and events in and out of the authoritative host | nothing yet | `LocalTransport` (T-006), `WebSocketTransport` (T-202), `XmppTransport` (T-705) |
+| `wave/Document.h` | block content and positions within a block | `WholeDocumentDocument` | CRDT-backed (T-401) |
+| `wave/FederationAdapter.h` | invalidation notices between providers | `LocalFederationAdapter` | XMPP (T-706) |
+
+Each header states, in its own doc comment, what may appear behind it and what
+must not. Read those before adding a method.
+
+## Rules the types enforce, so a review does not have to
+
+- **A refusal cannot carry a reason.** `Refusal` has no public constructor, no
+  detail field and one instance. §7.3 requires a refusal response to be
+  byte-identical regardless of the reason; a comment is not a control, so the
+  control is the type. `OperationOutcome` is a `std::variant`, so a transport
+  physically cannot put a `QString` where the refusal goes.
+- **`Position` is ours, not the engine's.** It has no constructor from any engine
+  type, and its serialisation carries a version prefix that is our compatibility
+  contract. ADR 0004 requires this adapter direction so collabtext's ignored bias
+  and its silently-end-of-document anchors become bugs in code we own instead of
+  corruption in a canonical event log.
+- **Affinity is a required argument.** `anchorAt` cannot be called without saying
+  which side of the offset the anchor sticks to.
+- **`sort_key` cannot be constructed by a client.** `SortKey` has two named
+  factories, neither of them "make me one" (§1.2).
+- **`body_format` is a closed registry.** There is no way to name a format the
+  spec does not define (§4.5.3).
+- **The three headers do not include each other.** `tst_seam_independence` fails
+  the build if one of them ever does; they share `Types.h`, `Position.h`,
+  `Operation.h` and `Refusal.h`, which are vocabulary and carry no behaviour.
+- **No order, no structure, no membership in `Document`.** Those live in the
+  projection, because §4.7 is explicit that a move is a manifest event.
+
+## Not in here, on purpose
+
+- **The event log, replay engine or SQLite schema.** T-006 and T-002. `Event` is
+  a value type with no storage behind it; nothing in wavecore derives an
+  `event_id`, assigns a `seq`, or decides what is durable.
+- **`LocalTransport`.** It arrives with T-006, because a local transport is
+  defined by the store it commits to. A "local" transport holding its own buffer
+  of events would be a second event log, and two event logs is the failure this
+  project is about.
+- **A conversation model.** Not until T-101, and it will be written against these
+  headers or it will be wrong.
+
+## Dependencies
+
+`wavecore` links `Qt6::Core` and nothing else. No Widgets, no Sql, no Network, no
+KXmlGui. A conversation model that links this target cannot reach a widget or a
+socket even by accident.

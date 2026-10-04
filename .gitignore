@@ -21,4 +21,4 @@ reference/*
 output*.txt
 *.log
 *.kalb
-.spike/
+.spike/compile_commands.json
