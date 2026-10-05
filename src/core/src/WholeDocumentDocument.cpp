@@ -112,19 +112,14 @@ Position WholeDocumentDocument::anchorAt(const BlockId &block, qsizetype offset,
 
 AnchorResolution WholeDocumentDocument::resolveAnchor(const BlockId &block, const Position &position) const
 {
-    Q_UNUSED(block)
-    Q_UNUSED(position)
-
-    // 0 is the consistent reading of "the whole block": the start of the block
-    // is where a block-wide anchor belongs. It is not a failure path, because
-    // `anchorAt` only ever produces null positions and the only way to hand this
-    // a non-null one is to decode a token written by an engine, which does not
-    // exist yet.
-    //
-    // The Stale/Gone arms are unreachable in this implementation but the type
-    // demands them, which is the point: an engine substituted at stage 4 has to
-    // make a real decision here instead of inheriting a bare offset and quietly
-    // resolving an unresolvable anchor to the end of the block.
+    if (!contains(block)) {
+        return AnchorStatus::Gone;
+    }
+    if (!position.isNull()) {
+        // This adapter supports whole-block positions only, including when a
+        // future engine writes a well-formed token. Never silently relocate it.
+        return AnchorStatus::Stale;
+    }
     return ResolvedOffset{0};
 }
 

@@ -51,6 +51,8 @@ QString rejectionReasonId(Rejected::Reason reason)
         return QStringLiteral("unregistered-format");
     case Rejected::Reason::DuplicateEvent:
         return QStringLiteral("duplicate-event");
+    case Rejected::Reason::BatchAborted:
+        return QStringLiteral("batch-aborted");
     case Rejected::Reason::NotAMember:
         return QStringLiteral("not-a-member");
     }

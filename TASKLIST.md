@@ -88,26 +88,17 @@ validate-independently/commit-all-or-nothing batch rule, invertibility stated an
 implemented for all eight operations, and an evolution path that says what each
 later stage may and may not change.
 
-## Pulled forward — one stage-3 decision
+## Foundation repair — before stage 1
 
-*(Out of stage order on purpose. Sections below are stage-ordered; this one is a
-stage-3 task that ADR 0005 requires **before** stage 4, and putting it in place
-next to the other stage-3 work would let someone reach stage 4 without it.)*
-
-- [ ] **T-301 — Decide the anchor relocation policy.**
-  ADR 0005 requires this **before stage 4**, because R2+R3 (an affinity-aware
-  position token that fails loudly when unresolvable) appear to be unsatisfiable by
-  any 2026 CRDT, and four engines have now been measured against them. Two accepted
-  answers:
-  1. **A documented, logged relocation policy with a visible "reply detached"
-     marker.** Loro hands over the hook (`PosQueryResult::update`), so this is
-     implementable today, and it is close to what Wave actually did.
-  2. **Anchors degrade to whole-block targets with an offset hint**, and the docs
-     stop claiming character precision we cannot deliver.
-  Option 1 is the better product. **The point is to decide it here rather than under
-  stage-4 pressure.**
-  *Done when:* the choice is an ADR, `Position.h`'s `AnchorStatus` gains whatever arm
-  it needs, and §4.9 of the protocol spec matches.
+- [x] **T-008 — Repair stage-0 foundations and reconcile the contracts.** **Done 2026-10-05.**
+  Fix conversation isolation, projection recovery, submission identity, batch
+  outcomes, inversion, cycle detection and store linkage; add regression tests.
+  Align specs with the seams and document stage-4 compatibility gates.
+  *Done when:* dev and release build, all tests pass without skips, old logs
+  survive schema repair, and multi-conversation/restart scenarios are covered.
+  *Evidence:* 7/7 ctest targets; event-log 40 + foundation 31 QtTest results,
+  none skipped; dev/release builds; documented 13-table DDL and inbox query executed.
+  ADR 0006 records ownership, retained batch results and compatibility gates.
 
 ## Stage 1 — The fake Wave
 
@@ -168,6 +159,22 @@ next to the other stage-3 work would let someone reach stage 4 without it.)*
 
 ## Stage 3 — Live typing illusion
 
+- [ ] **T-301 — Decide the anchor relocation policy.**
+  ADR 0005 requires this **before stage 4**. Its historical probes found gaps in
+  affinity and explicit resolution failure; reliability-v2 is now delivering the
+  asks. Define the consumer's policy for deletion/unresolvable addresses against
+  the delivered behavior. If precise stable resolution cannot be guaranteed, two
+  accepted fallbacks are:
+  1. **A documented, logged relocation policy with a visible "reply detached"
+     marker.** Loro hands over the hook (`PosQueryResult::update`), so this is
+     implementable today, and it is close to what Wave actually did.
+  2. **Anchors degrade to whole-block targets with an offset hint**, and the docs
+     stop claiming character precision we cannot deliver.
+  Option 1 is the better product. **The point is to decide it here rather than under
+  stage-4 pressure.**
+  *Done when:* the choice is an ADR, `Position.h`'s `AnchorStatus` gains whatever arm
+  it needs, and §5.2 of the protocol spec matches.
+
 - [ ] **T-302 — Ephemeral `draft-preview` transport.**
   50–150 ms throttle. Never persisted, never in the event log, never counted
   toward read state.
@@ -176,20 +183,27 @@ next to the other stage-3 work would let someone reach stage 4 without it.)*
 - [ ] **T-304 — Commit on pause.**
   Pause or blur produces one ordinary durable edit event.
 - [ ] **T-305 — Re-evaluate the engine against the collabtext reply.**
-  **Done 2026-10-04 as ADR 0005**, before this task existed: four engines measured
-  by building and running them, and the verdict is *no engine chosen*. Re-run this
-  when the collabtext maintainers' response lands — if W1–W6 ship, R2/R3 become
-  satisfiable and ADR 0005's fallback is unnecessary.
+  ADR 0005 records the historical evaluation: *no engine chosen*. collabtext's
+  reliability-v2 branch is actively delivering all asks (user update 2026-10-04).
+  Re-run the consumer integration probes against a pinned delivered revision;
+  the branch's existence is not acceptance evidence and old defects are not a
+  verdict on its completed work.
   *Done when:* ADR 0005 has a dated verdict with evidence.
 
 **Stage 3 gate:** you can watch someone type in someone else's document.
 
 ## Stage 4 — CRDT
 
+- [ ] **T-406 — Specify and prove stage-4 compatibility before integration.**
+  Protocol amendment for versioned deltas, neutral Document capabilities,
+  old-log replay, replace-body semantics, positions/formatting and fallback reader.
+  Follow `docs/specs/0003-wave-0.1-evolution-path.md` §2.
+  *Blocks:* T-401, T-403, T-404, T-405.
 - [ ] **T-401 — `Document` backed by `collabtext`.**
   `Blip.body` becomes a shared document. `ReplaceBody` becomes a compatibility
   operation applied through the CRDT.
-- [ ] **T-402 — Block order as `IdList`.**
+- [-] **T-402 — Block order as `IdList`.** Cancelled by ADR 0006: the manifest
+  owns order; concurrent body editing does not require a structural CRDT.
 - [ ] **T-403 — Block text as `Buffer`.**
 - [ ] **T-404 — Anchors upgrade to relative positions.**
   Block-id anchors resolve locally. No server round-trip, unlike Wave's

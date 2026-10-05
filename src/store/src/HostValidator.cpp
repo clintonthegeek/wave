@@ -359,7 +359,9 @@ OperationOutcome HostValidator::validateMove(const MoveBlock &payload,
     // §7.1's table lists "cycle in `block.move`" under *rejected*, which is the one
     // place in the two documents that disagrees with §4.7 and §7.3, both of which
     // say refused. The two outvote the one, and refusing is the safe direction.
-    if (state.wouldCycle(payload.block, thread)) {
+    const auto *anchor = payload.anchorBlock ? state.block(*payload.anchorBlock) : nullptr;
+    if (state.wouldCycle(payload.block, thread)
+        || (anchor && (anchor->id == payload.block || state.wouldCycle(payload.block, anchor->thread)))) {
         return denied();
     }
     return OperationOutcome{Applied{NoSeq}};

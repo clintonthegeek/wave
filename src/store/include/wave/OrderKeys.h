@@ -51,7 +51,8 @@ namespace Wave
 /// price of the choice §1.2 makes deliberately — integer ordinals would be
 /// short and would need rewriting, which is exactly the last-writer-drops-a-
 /// reply failure the section exists to prevent — and §12 already names the key
-/// format provisional, so stage 4 reinterpreting it is not a data migration.
+/// format provisional. A future ordering adapter must rebuild compatible order
+/// from accepted structural events; opaque keys are not engine position tokens.
 struct OrderKeys
 {
     /// A key strictly between `lower` and `upper`, compared as byte strings. An

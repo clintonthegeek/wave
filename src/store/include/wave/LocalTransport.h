@@ -36,9 +36,9 @@ namespace Wave
 /// outcome from `batchResolved`. `LocalTransport` therefore plays the host's part
 /// behind it — it assigns real sequence numbers, enforces §4's preconditions and
 /// §7.3's refusals, and is the authority on `committed_seq` (§2.1). The caller still
-/// gets optimistic behaviour for free, because `submit` returns immediately after
-/// appending: at stage 1 the round trip is a database write, and §7.4's optimism is a
-/// property of not blocking rather than of not being in-process.
+/// uses a synchronous local path for stage 1. File I/O may block; stage 2 must
+/// provide asynchronous submission and the UI must render its optimistic overlay
+/// before sending. Synchronous completion is not a nonblocking guarantee.
 ///
 /// ## What a caller must still do
 ///
@@ -62,8 +62,9 @@ public:
     void subscribe(const ConversationId &conversation) override;
     void unsubscribe(const ConversationId &conversation) override;
 
-    ConnectionState connectionState() const override { return ConnectionState::Online; }
-    bool isOffline() const override { return false; }
+    ConnectionState connectionState() const override
+    { return m_store.isOpen() ? ConnectionState::Online : ConnectionState::Offline; }
+    bool isOffline() const override { return connectionState() != ConnectionState::Online; }
     QString describe() const override;
 
     // -------------------------------------------------------------------------

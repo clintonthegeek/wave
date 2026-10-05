@@ -4,11 +4,10 @@ A reconstruction of the Google Wave *experience* — conversation and document
 fused into one persistent shared object — on Qt 6, in 2026, without Wave's
 protocol or its OT engine.
 
-**Stage 0 complete and green** — specs, schema, scaffold, three seams, and a
-working event log with 40 passing conformance tests. Stage 1 (the three-pane shell)
-has not started; the next task is T-101. See
-[`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md), or
-[`docs/ONBOARDING.md`](docs/ONBOARDING.md) if you are new here.
+**Stage 0 includes a reviewed foundation repair (T-008).** Stage 1 has not
+started; next is T-101, the three-pane shell. See
+[`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md) for current verification and
+[`docs/ONBOARDING.md`](docs/ONBOARDING.md) for orientation.
 
 ## What makes it Wave
 
@@ -29,7 +28,8 @@ full. [`ROADMAP.md`](ROADMAP.md) turns it into eight gated stages.
 The short version: build the UX downward, protocol-upward-in-time. Six of the
 seven indispensable Wave UX properties are achievable before genuine concurrent
 text editing, and that gap is the whole opportunity. Federation and CRDT
-collaboration are substituted in later, each behind the same interface.
+collaboration arrive behind engine-neutral interfaces with explicit replay and
+compatibility tests.
 
 ## For agents
 
@@ -43,7 +43,7 @@ cmake --build --preset dev -j 10        # always -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-5/5 targets pass; `tst_eventlog` is 40 conformance cases with none skipped.
+7/7 targets pass; event-log 40 + foundation 31 QtTest results, none skipped.
 
 ```
 AGENTS.md                  the contract — read first, always

@@ -20,7 +20,7 @@ arrives. The interfaces cost almost nothing now and a rewrite later.
 
 | Header | The seam | Implements now | Next |
 |---|---|---|---|
-| `wave/WaveTransport.h` | operations and events in and out of the authoritative host | nothing yet | `LocalTransport` (T-006), `WebSocketTransport` (T-202), `XmppTransport` (T-705) |
+| `wave/WaveTransport.h` | operations and events in and out of the authoritative host | `LocalTransport` (Wave::Store) | `WebSocketTransport` (T-202), `XmppTransport` (T-705) |
 | `wave/Document.h` | block content and positions within a block | `WholeDocumentDocument` | CRDT-backed (T-401) |
 | `wave/FederationAdapter.h` | invalidation notices between providers | `LocalFederationAdapter` | XMPP (T-706) |
 
@@ -46,7 +46,7 @@ must not. Read those before adding a method.
 - **`body_format` is a closed registry.** There is no way to name a format the
   spec does not define (§4.5.3).
 - **The three headers do not include each other.** `tst_seam_independence` fails
-  the build if one of them ever does; they share `Types.h`, `Position.h`,
+  the required test suite if one of them ever does; they share `Types.h`, `Position.h`,
   `Operation.h` and `Refusal.h`, which are vocabulary and carry no behaviour.
 - **No order, no structure, no membership in `Document`.** Those live in the
   projection, because §4.7 is explicit that a move is a manifest event.
@@ -60,11 +60,27 @@ must not. Read those before adding a method.
   defined by the store it commits to. A "local" transport holding its own buffer
   of events would be a second event log, and two event logs is the failure this
   project is about.
-- **A conversation model.** Not until T-101, and it will be written against these
-  headers or it will be wrong.
+- **A conversation model.** Stage 1 composes these seams with a manifest read
+  model exposing ordered block ids. That manifest owns structure/order (ADR 0006);
+  the GUI must never construct physical ordering keys.
 
 ## Dependencies
 
 `wavecore` links `Qt6::Core` and nothing else. No Widgets, no Sql, no Network, no
 KXmlGui. A conversation model that links this target cannot reach a widget or a
 socket even by accident.
+
+## Evolution and local limits
+
+ADR 0006 resolves the order ownership mismatch: Document is content-only; the
+manifest/projection owns ordering. The current seam has no incremental edit/delta
+API. Stage-4 T-406 must specify neutral capabilities, delta replay, compatibility
+replacement and fallback reading before an engine is integrated. Unknown position
+tokens remain intact and resolve as Stale; a version prefix does not prove that
+engine encodings survive an upgrade.
+
+LocalTransport currently submits synchronously to SQLite. Optimistic rendering
+and asynchronous network delivery are still stage-2 work. Submission ids are
+UUIDs, persisted unchanged for retry; final batch results are retained separately
+from canonical events. Reconciliation never rolls back a host failure or applies
+a conflicting inverse automatically.

@@ -44,7 +44,7 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-5/5 targets pass; `tst_eventlog` is 40 conformance cases with none skipped.
+7/7 targets pass; event-log 40 + foundation 31 QtTest results, none skipped.
 
 ## Reading order
 
@@ -76,7 +76,8 @@ Read in this order. Do not skip to the code — the ordering *is* the argument.
 | [0002](adr/0002-federation-substrate-xmpp.md) | XMPP for identity and routing. Never MUC as the data model. `FederationAdapter` exists from day one |
 | [0003](adr/0003-crdt-not-ot.md) | CRDT, not operational transformation *(superseded)* |
 | [0004](adr/0004-crdt-engine-gated-not-chosen.md) | The engine integration rules *(superseded, rules retained)* |
-| [0005](adr/0005-crdt-alternatives-rejected.md) | **No engine chosen.** Automerge, yrs and Loro rejected; collabtext gated |
+| [0005](adr/0005-crdt-alternatives-rejected.md) | Historical engine evaluation; collabtext remains gated |
+| [0006](adr/0006-foundation-contracts.md) | Manifest owns order; reliable retries/recovery; explicit CRDT compatibility gates |
 
 ### Correspondence
 
@@ -102,13 +103,13 @@ widgets:
 
 - **`WaveTransport`** — how operations travel. `LocalTransport` (stage 1),
   `WebSocketTransport` (2), `XmppTransport` (7).
-- **`Document`** — block content, order within a thread, and anchor resolution.
+- **`Document`** — block content and within-block anchor resolution.
   `WholeDocumentDocument` (1–3), a CRDT later (4).
 - **`FederationAdapter`** — provider-to-provider. A no-op until stage 7.
 
 **If a change requires conversation-model code to know what transport or engine it
 is talking to, the boundary is wrong.** Fix the boundary; do not work around it.
-`tst_seam_independence` fails the build if a seam header reaches another seam.
+`tst_seam_independence` fails the required tests if a seam header reaches another seam.
 
 ## Two things that will waste your time if nobody tells you
 
@@ -133,19 +134,19 @@ running them:
 
 | Engine | Verdict |
 |---|---|
-| collabtext | **Gated.** Right architecture; anchors defective. Asks sent |
+| collabtext | **Preferred gated candidate.** reliability-v2 actively delivering all asks; re-test a pinned delivered revision |
 | Automerge | Rejected — no affinity; aborts on a wrong-object resolve |
 | yrs | Rejected — deleted referent relocates silently in 400/400 trials |
 | Loro | Rejected — closest call; `abort()`s, and has no C bindings at all |
 
-The finding worth carrying: **no off-the-shelf 2026 CRDT exposes a position token
-that is both affinity-aware and fails loudly when unresolvable.** They are built for
-editor carets, where sticking to the nearest surviving thing is correct. We are
-building addresses.
+Those reports describe the revisions evaluated on 2026-10-04. They are not a
+verdict on reliability-v2 when it completes. Our adapter still needs consumer
+tests for affinity, detachment, persistence, decoding and replay.
 
 ADR 0005 records two acceptable fallbacks and makes choosing one a **stage 3**
 task, so it is not decided under stage-4 pressure. The whole-block `ReplaceBody`
-fallback needs no rewrite.
+fallback remains viable before delta deployment; after deployment it needs an
+explicit delta-aware reader/export path (ADR 0006 and evolution §2).
 
 ## Getting oriented in the code
 
@@ -163,6 +164,6 @@ src/
 anything that crosses a boundary.
 
 Start with `src/tests/tst_eventlog.cpp`. It is the specification made executable,
-its cases map one-to-one onto §11 of the protocol, and its header comment records
-the defects it has already caught — several of which were bugs in the *spec* rather
-than in the code, which is exactly why it is worth reading before you write any.
+together with `tst_foundation.cpp`. The latter covers multiple conversations,
+process boundaries, schema upgrades, inversion variants and SQL failure recovery.
+Counts describe coverage; they do not establish unbuilt network/CRDT guarantees.

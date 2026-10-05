@@ -12,6 +12,8 @@ advice.** If your change contradicts one, stop and follow the
 | [0004](0004-crdt-engine-gated-not-chosen.md) | CRDT engine is gated, not chosen; collabtext pending named fixes | **superseded by 0005** |
 | [0005](0005-crdt-alternatives-rejected.md) | CRDT alternatives rejected; the gate itself needs revisiting | accepted |
 
+| [0006](0006-foundation-contracts.md) | Foundation contracts before stage 1 | accepted |
+
 ## How to write one
 
 Number is sequential and **never reused**. Filename is

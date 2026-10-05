@@ -21,16 +21,8 @@ Operation tombstone(const BlockId &block)
     return SetDeleted{block, true};
 }
 
-/// §4.6: the inverse carries the previous body, the previous format, and
-/// `expected_revision` set to the revision *before* the original. The original
-/// expected `r`; the block is now at `r + 1`; restoring the text therefore has to
-/// claim `r - 1`.
-///
-/// That last field is the whole argument of §4.6. Wave's `deleteCharacters`
-/// operation *carried* the deleted characters, so its inverse was derivable from the
-/// operation alone; we do not need that, and halving the payload is worth the
-/// difference. It is also why the inverse cannot be a property of the event and has
-/// to be computed against state.
+/// A compensating edit expects the post-original revision and restores the
+/// previous body/format; revisions continue monotonically.
 Operation restoreBody(const ReplaceBody &original, const BlockProjection &row)
 {
     // §4.6, as corrected: `expected_revision` is the revision *the original
@@ -48,22 +40,25 @@ Operation restoreBody(const ReplaceBody &original, const BlockProjection &row)
 
 /// §4.7: "Inverse carries the previous thread and position."
 ///
-/// The previous *thread* is a fact in the projection. The previous *position* is not:
-/// an event records intent and the projection records the resolved key (§1.2a), so
-/// the intent that was in force is not written down anywhere. The honest
-/// reconstruction is the neighbour the block currently sits immediately before —
-/// "after that block" is equivalent to "before the one that follows it", and unlike a
-/// resolved key it stays true if the neighbour moves. A block alone in its thread has
-/// no neighbour, which is exactly what a null intent means (CE-1 rule 6a).
+/// Restore visible placement using a surviving neighbour. Tombstones cannot be
+/// named in a new placement intent. Prefer the live predecessor, otherwise the
+/// live successor; if neither exists the block is alone in the visible thread.
 std::optional<InsertIntent> previousIntent(const ProjectionState &before,
                                            const BlockProjection &row)
 {
     const QList<BlockId> ordered = before.threadOrder(row.thread);
     const qsizetype at = ordered.indexOf(row.id);
-    if (at <= 0) {
-        return std::nullopt;
+    for (qsizetype i = at - 1; i >= 0; --i) {
+        if (!before.block(ordered.at(i))->deleted) {
+            return InsertIntent::after(ordered.at(i));
+        }
     }
-    return InsertIntent::before(ordered.at(at - 1));
+    for (qsizetype i = at + 1; i < ordered.size(); ++i) {
+        if (!before.block(ordered.at(i))->deleted) {
+            return InsertIntent::before(ordered.at(i));
+        }
+    }
+    return std::nullopt;
 }
 
 /// Which of §5's three kinds of object an event is about. §11's conflict rule is
@@ -156,13 +151,12 @@ InversionOutcome Inverter::invert(const Event &event, const ProjectionState &bef
                 // §4.2: the previous title, which only the projection knows.
                 outcome.inverse = RenameConversation{before.title};
             } else if constexpr (std::is_same_v<T, AddParticipant>) {
-                // §4.3: "the inverse is `conversation.remove_participant`". §4.3 also
-                // insists the removal "MUST NOT be treated as a rollback of a grant
-                // for authorisation purposes", and what keeps that true here is
-                // producing a genuine `RemoveParticipant` operation rather than an
-                // undo flag: what gets appended is a membership change with its own
-                // authorisation check, not a rendering repair wearing its clothes.
-                outcome.inverse = RemoveParticipant{payload.participant};
+                // A grant may update an existing role. Restore it when present;
+                // only a genuinely new membership is inverted by a removal.
+                const auto *previous = before.participant(payload.participant);
+                outcome.inverse = previous && previous->isMember()
+                    ? Operation{AddParticipant{payload.participant, previous->role}}
+                    : Operation{RemoveParticipant{payload.participant}};
             } else if constexpr (std::is_same_v<T, RemoveParticipant>) {
                 // §4.4: `add_participant` with the participant's previous role, which
                 // the row still carries after the removal.
@@ -192,9 +186,12 @@ InversionOutcome Inverter::invert(const Event &event, const ProjectionState &bef
                                             std::nullopt,
                                             previousIntent(before, *row)};
             } else if constexpr (std::is_same_v<T, SetDeleted>) {
-                // §4.8: trivially itself with the flag negated, which is the entire
-                // reason it is a setter and not a `delete` (§3.2).
-                outcome.inverse = SetDeleted{payload.block, !payload.deleted};
+                // A repeated setter may be a no-op: restore the actual prior value.
+                const auto *previous = before.block(payload.block);
+                if (!previous) {
+                    outcome.result = InverseResult::Conflict;
+                }
+                outcome.inverse = SetDeleted{payload.block, previous ? previous->deleted : payload.deleted};
             }
         },
         event.operation);
@@ -219,7 +216,15 @@ InversionOutcome Inverter::invert(const Event &event, const EventStore &store)
     // else's edit.
     if (outcome.result == InverseResult::Applied) {
         for (const Event &later : store.eventsAfter(event.conversation, event.seq)) {
-            if (touchesSameObject(outcome, later)) {
+            bool placementChanged = false;
+            if (const auto *move = std::get_if<MoveBlock>(&outcome.inverse)) {
+                if (move->positionIntent && move->positionIntent->namesNeighbour()) {
+                    const auto target = objectOf(later);
+                    placementChanged = std::holds_alternative<BlockId>(target)
+                        && std::get<BlockId>(target) == move->positionIntent->neighbour();
+                }
+            }
+            if (touchesSameObject(outcome, later) || placementChanged) {
                 outcome.result = InverseResult::Conflict;
                 break;
             }
@@ -254,33 +259,26 @@ bool Inverter::touchesSameObject(const InversionOutcome &subject, const Event &l
 Reconciliation Inverter::reconciliationFor(const OperationOutcome &outcome,
                                             const Operation &operation)
 {
-    if (std::holds_alternative<Refusal>(outcome)) {
-        // §7.3: "An authorisation failure is a refusal, never a reversal." No inverse
-        // is computed, nothing is rolled back, and nothing about the target reaches
-        // the client — including whether there was a target.
+    if (std::holds_alternative<Applied>(outcome)) {
+        return Reconciliation::Accept;
+    }
+    if (std::holds_alternative<Failed>(outcome)) {
+        return Reconciliation::Retry;
+    }
+    if (std::holds_alternative<Refusal>(outcome) || !isInvertible(operationType(operation))) {
         return Reconciliation::Discard;
     }
-    if (!isInvertible(operationType(operation))) {
-        // §4.1: terminal. Discarded, not reversed — and for a completely different
-        // reason than a refusal, which is why the type does not merge them.
-        return Reconciliation::Discard;
-    }
-    // §7.3's `Failed` is deliberately *not* here. A host error is not a verdict on
-    // the operation, and §7.2 step 3's own instruction is to keep the provisional
-    // application and retry; rolling back would lose an edit because a socket was
-    // busy. The inverse is already computed by then, so applying it if the client
-    // gives up is correct — but that is the client's decision, not this one's.
     return Reconciliation::Rollback;
 }
 
 Reconciliation Inverter::reconciliationFor(const InversionOutcome &inversion)
 {
-    // A conflict is still a rollback *with a mark on it*: apply the computed inverse
-    // and flag the object as conflicted, which is what §11 asks for ("reports
-    // Conflict and the client marks the object conflicted rather than corrupting
-    // it"). Terminal has nothing to apply.
-    return inversion.result == InverseResult::Terminal ? Reconciliation::Discard
-                                                       : Reconciliation::Rollback;
+    switch (inversion.result) {
+    case InverseResult::Applied: return Reconciliation::Rollback;
+    case InverseResult::Conflict: return Reconciliation::Conflict;
+    case InverseResult::Terminal: return Reconciliation::Discard;
+    }
+    return Reconciliation::Conflict;
 }
 
 } // namespace Wave

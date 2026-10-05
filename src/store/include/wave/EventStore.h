@@ -16,12 +16,8 @@
 namespace Wave
 {
 
-/// The outcome of a store call. §7.3's four outcomes rather than a parallel
-/// result type: an append that trips a precondition is a `Rejected` (the actor
-/// was entitled, the event was wrong), an append against a conversation this
-/// store does not hold is the one `Refusal` (which carries nothing, because it
-/// must not disclose that the conversation exists), and a database error is a
-/// `Failed` with retry meaning something.
+/// Storage failures and assignment results. Admission/authorization belongs to
+/// HostValidator/LocalTransport; direct append callers must supply valid events.
 using StoreResult = std::variant<Applied, Rejected, Refusal, Failed>;
 
 /// What a batch actually did, as §7.1 requires it to be recorded.
@@ -39,6 +35,9 @@ struct BatchRecord
     Seq lastSeq;
     qint64 receivedAt = 0;
     Actor actor;
+    ConversationId conversation;
+    QList<OperationOutcome> outcomes;
+    QString contentHash;
 
     bool committed() const { return outcome == QLatin1String("applied"); }
 };
@@ -117,8 +116,8 @@ public:
     EventStore(const EventStore &) = delete;
     EventStore &operator=(const EventStore &) = delete;
 
-    /// Opens `wave.db`, creating it and applying the schema if it is not there.
-    /// Idempotent: opening an existing store changes nothing. Empty on success.
+    /// Opens/upgrades wave.db and recovers all disposable projections from verified
+    /// history. Existing canonical bytes are preserved. Empty on success.
     std::optional<Failed> open();
 
     bool isOpen() const;
@@ -155,21 +154,15 @@ public:
     /// retry of a *rejected* batch to get the original rejection rather than a
     /// fresh evaluation, and the batch's `event_id`s never existed to be found
     /// again.
-    void recordBatchOutcome(const QString &batchId,
-                            const Actor &actor,
-                            qint64 receivedAt,
-                            const QString &outcome,
-                            Seq firstSeq = NoSeq,
-                            Seq lastSeq = NoSeq);
+    std::optional<Failed> recordBatchOutcome(const OperationBatch &batch,
+                                            const Actor &actor,
+                                            qint64 receivedAt,
+                                            const QList<OperationOutcome> &outcomes);
 
     /// The recorded answer for `batchId` **submitted by `actor`**, if this store has one.
     ///
-    /// Scoped by actor, and that is load-bearing rather than tidiness. A batch id is
-    /// a content hash (§7.1) and two actors can legitimately submit byte-identical
-    /// operations — Bob retrying a batch Alice sent, or Mallory renaming a
-    /// conversation she is not in. Without the actor in the key, Mallory's attempt
-    /// collides with Alice's record and returns *her* outcome, so an authorisation
-    /// failure would be reported as somebody else's success.
+    /// Scoped by actor, with immutable ordered-content fingerprint and retained
+    /// per-operation results. New actions use new UUIDs; retries reuse their id.
     std::optional<BatchRecord> batchRecord(const QString &batchId, const Actor &actor) const;
 
     // -----------------------------------------------------------------------
@@ -186,13 +179,11 @@ public:
     /// `H(seq)`, or `H(0)` — 21 zero bytes — for `NoSeq`.
     std::optional<HistoryHash> historyHashAt(const ConversationId &conversation, Seq seq) const;
 
-    /// §2.1's `committed_seq`: durably persisted, and the frontier reads are
-    /// served from. Distinct from `lastSeq` only when a commit is in flight; the
-    /// column it reads is `conversation_state.committed_seq`, so the answer comes
-    /// from the same place the schema puts it.
+    /// Highest durably committed event sequence. Derived from the canonical
+    /// event table, so dropping a projection cannot hide durable history.
     Seq committedSeq(const ConversationId &conversation) const;
 
-    /// The highest `seq` in the log, whether or not it is marked committed.
+    /// Highest persisted event sequence; SQLite transactions publish only on commit.
     Seq lastSeq(const ConversationId &conversation) const;
 
     QList<ConversationId> conversations() const;

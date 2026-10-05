@@ -7,7 +7,7 @@
 # They are allowed to share the vocabulary headers (Types.h, Position.h,
 # Operation.h, Refusal.h, Event.h), which carry data and no behaviour. A seam
 # that needs another seam's header is a seam that has begun to merge, and this
-# fails the build at that moment rather than at review time.
+# fails the required ctest check before changes are accepted.
 
 if(NOT DEFINED WAVE_CORE_INCLUDE_DIR)
     message(FATAL_ERROR "WAVE_CORE_INCLUDE_DIR must be set")
@@ -37,11 +37,13 @@ set(_allowed_qt_headers
     QString
     QStringList
     QVariant
+    QMap
 )
 
+set(_allowed_std_headers compare cstdint optional variant utility)
 set(_violations "")
 
-foreach(_header IN LISTS _seam_headers)
+foreach(_header IN LISTS _seam_headers _vocabulary_headers)
     set(_path "${WAVE_CORE_INCLUDE_DIR}/wave/${_header}")
     if(NOT EXISTS "${_path}")
         message(FATAL_ERROR "missing seam header: ${_path}")
@@ -60,10 +62,10 @@ foreach(_header IN LISTS _seam_headers)
                 if(NOT _base IN_LIST _vocabulary_headers)
                     list(APPEND _violations "${_header} includes non-vocabulary header ${_included}")
                 endif()
-            elseif(_included MATCHES "^[Qq][A-Za-z0-9_]+$")
-                if(NOT _included IN_LIST _allowed_qt_headers)
-                    list(APPEND _violations "${_header} includes Qt header ${_included}")
-                endif()
+            elseif(_included IN_LIST _allowed_qt_headers OR _included IN_LIST _allowed_std_headers)
+                # Core value types and explicitly allowed standard vocabulary.
+            else()
+                list(APPEND _violations "${_header} includes non-allowlisted header ${_included}")
             endif()
         endif()
     endforeach()

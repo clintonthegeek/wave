@@ -283,11 +283,10 @@ void TestSeams::positionsAreOpaqueAndVersioned()
     QVERIFY(Position::null().token().isEmpty());
     QCOMPARE(describe(Position::null()), QStringLiteral("null"));
 
-    // A token from another world does not decode into a position; it decodes into
-    // the null position, which is the safe direction, because a null position is
-    // valid at every stage.
+    // Unknown tokens must remain intact, distinct from whole-block anchors.
     const QByteArray unversioned = QByteArrayLiteral("engine-bytes");
-    QVERIFY(Position::fromToken(unversioned).isNull());
+    QVERIFY2(!Position::fromToken(unversioned).isNull(), "unknown nonempty token must not become whole-block");
+    QCOMPARE(Position::fromToken(unversioned).token(), unversioned);
     QVERIFY(Position::fromToken(QByteArray()).isNull());
 
     // The version prefix is our contract, not the engine's. Round-tripping it is
@@ -370,7 +369,7 @@ void TestSeams::batchIdIdentifiesASubmissionNotTheContent()
     // first and silently applied nothing.
     QVERIFY2(first.batchId != second.batchId,
              "two submissions of identical operations must not share an id");
-    QCOMPARE(first.batchId.size(), 64);
+    QCOMPARE(first.batchId.size(), 36);
 
     // What §7.1 actually needs is the other direction: a *retry* of one batch
     // object carries the same id, because the retry is the same submission. That is

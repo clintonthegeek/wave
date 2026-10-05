@@ -2,18 +2,83 @@
 #include "wave/EventStore.h"
 
 #include "wave/Schema.h"
+#include "wave/ConversationProjection.h"
+#include <QDataStream>
+#include <QIODevice>
 
 #include <QDateTime>
 #include <QSqlError>
 #include <QSqlQuery>
 
 #include <atomic>
+#include <algorithm>
 
 namespace Wave
 {
 
 namespace
 {
+
+QByteArray encodeOutcomes(const QList<OperationOutcome> &outcomes)
+{
+    QByteArray bytes;
+    QDataStream stream(&bytes, QIODevice::WriteOnly);
+    stream.setVersion(QDataStream::Qt_6_0);
+    stream << quint32(1) << quint32(outcomes.size());
+    for (const auto &outcome : outcomes) {
+        stream << quint8(outcome.index());
+        if (const auto *applied = std::get_if<Applied>(&outcome)) {
+            stream << qint64(applied->seq.value);
+        } else if (const auto *rejected = std::get_if<Rejected>(&outcome)) {
+            stream << quint8(rejected->reason) << rejected->detail;
+        } else if (const auto *failed = std::get_if<Failed>(&outcome)) {
+            stream << failed->reason << failed->retryMeaningful;
+        }
+    }
+    return bytes;
+}
+
+QList<OperationOutcome> decodeOutcomes(const QByteArray &bytes)
+{
+    QDataStream stream(bytes);
+    stream.setVersion(QDataStream::Qt_6_0);
+    quint32 version = 0, count = 0;
+    stream >> version >> count;
+    QList<OperationOutcome> outcomes;
+    if (version != 1 || count > quint32(bytes.size())) {
+        return {Failed{QStringLiteral("invalid retained batch results"), false}};
+    }
+    for (quint32 i = 0; i < count; ++i) {
+        quint8 kind = 255;
+        stream >> kind;
+        if (kind == 0) {
+            qint64 seq = 0;
+            stream >> seq;
+            outcomes.append(Applied{Seq{seq}});
+        } else if (kind == 1) {
+            quint8 reason = 255;
+            QString detail;
+            stream >> reason >> detail;
+            if (reason > quint8(Rejected::Reason::NotAMember)) {
+                return {Failed{QStringLiteral("invalid retained rejection"), false}};
+            }
+            outcomes.append(Rejected{Rejected::Reason(reason), detail});
+        } else if (kind == 2) {
+            outcomes.append(Refusal::instance());
+        } else if (kind == 3) {
+            QString reason;
+            bool retry = false;
+            stream >> reason >> retry;
+            outcomes.append(Failed{reason, retry});
+        } else {
+            return {Failed{QStringLiteral("invalid retained outcome tag"), false}};
+        }
+    }
+    if (stream.status() != QDataStream::Ok || !stream.atEnd()) {
+        return {Failed{QStringLiteral("truncated or trailing retained results"), false}};
+    }
+    return outcomes;
+}
 
 QString uniqueConnectionName()
 {
@@ -65,22 +130,79 @@ std::optional<Failed> EventStore::open()
     // Foreign keys are off by default in SQLite, and the schema's foreign keys —
     // including the deferred one from `event` onto `conversation`, which only
     // means anything if something enforces it — would otherwise be decoration.
-    query.exec(QStringLiteral("PRAGMA foreign_keys = ON"));
-    query.exec(QStringLiteral("PRAGMA busy_timeout = 5000"));
-    query.exec(QStringLiteral("PRAGMA journal_mode = WAL"));
+    if (!query.exec(QStringLiteral("PRAGMA foreign_keys = ON"))
+        || !query.exec(QStringLiteral("PRAGMA busy_timeout = 5000"))
+        || !query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))) {
+        return Failed{QStringLiteral("cannot configure SQLite: %1").arg(query.lastError().text()), true};
+    }
 
+    // Version 1 had globally keyed threads and no final batch results. Only
+    // disposable projections change; canonical event bytes and receipts survive.
+    if (!query.exec(QStringLiteral("PRAGMA user_version")) || !query.next()) {
+        return Failed{QStringLiteral("cannot read schema version: %1").arg(query.lastError().text()), false};
+    }
+    const int version = query.value(0).toInt();
+    if (version > 2) {
+        db.close();
+        return Failed{QStringLiteral("database schema is newer than this build"), false};
+    }
+    if (!db.transaction()) {
+        return Failed{db.lastError().text(), true};
+    }
+    if (version < 2) {
+        if (!query.exec(QStringLiteral("DROP VIEW IF EXISTS thread_order"))) {
+            db.rollback();
+            return Failed{query.lastError().text(), false};
+        }
+        for (const auto &table : ConversationProjection::projectionTables()) {
+            if (!query.exec(QStringLiteral("DROP TABLE IF EXISTS %1").arg(QString::fromUtf8(table)))) {
+                db.rollback();
+                return Failed{query.lastError().text(), false};
+            }
+        }
+        if (!query.exec(QStringLiteral("PRAGMA table_info(applied_batch)"))) {
+            db.rollback();
+            return Failed{query.lastError().text(), false};
+        }
+        bool existingBatchTable = false;
+        bool hasResults = false;
+        while (query.next()) {
+            existingBatchTable = true;
+            hasResults |= query.value(1).toString() == QStringLiteral("results");
+        }
+        if (existingBatchTable && !hasResults) {
+            if (!query.exec(QStringLiteral("ALTER TABLE applied_batch ADD COLUMN conversation_id TEXT"))
+                || !query.exec(QStringLiteral("ALTER TABLE applied_batch ADD COLUMN content_hash TEXT"))
+                || !query.exec(QStringLiteral("ALTER TABLE applied_batch ADD COLUMN results BLOB"))) {
+                db.rollback();
+                return Failed{query.lastError().text(), false};
+            }
+        }
+    }
     const QByteArray ddl =
         Schema::waveDbDdl() + QByteArrayLiteral("\n") + Schema::threadOrderViewDdl();
     // Not `query.exec(ddl)`: a query object refuses more than one statement at a
     // time, and the schema is a script. `EventStore::exec` splits it.
     if (!exec(query, ddl)) {
         const QString detail = query.lastError().text();
+        db.rollback();
         db.close();
-        QSqlDatabase::removeDatabase(m_connectionName);
         return Failed{QStringLiteral("cannot apply schema to %1: %2").arg(m_path, detail), false};
     }
 
+    if (!query.exec(QStringLiteral("PRAGMA user_version = 2")) || !db.commit()) {
+        db.rollback();
+        return Failed{QStringLiteral("cannot commit schema upgrade: %1").arg(db.lastError().text()), true};
+    }
     m_open = true;
+    // Startup recovery is independent of whatever caches survived a crash.
+    for (const auto &conversation : conversations()) {
+        ConversationProjection projection(db, {});
+        if (!projection.rebuild(*this, conversation)) {
+            m_open = false;
+            return Failed{QStringLiteral("cannot recover projection: %1").arg(projection.lastError()), false};
+        }
+    }
     return std::nullopt;
 }
 
@@ -290,6 +412,7 @@ BatchAppend EventStore::appendBatch(const QString &batchId,
             const QString why = query.lastError().text();
             db.rollback();
             result.assignments.clear();
+            result.committed.clear();
             result.failure =
                 QStringLiteral("event insert failed at seq %1 (event_id %2): %3")
                     .arg(seq.value)
@@ -303,17 +426,29 @@ BatchAppend EventStore::appendBatch(const QString &batchId,
 
     const Seq lastSeq = Seq{seq.value - 1};
     query.prepare(QStringLiteral(
-        "INSERT INTO applied_batch (actor, batch_id, received_at, first_seq, last_seq, outcome)"
-        " VALUES (?, ?, ?, ?, ?, 'applied')"));
+        "INSERT INTO applied_batch (actor, batch_id, received_at, first_seq, last_seq, outcome, conversation_id, content_hash, results)"
+        " VALUES (?, ?, ?, ?, ?, 'applied', ?, ?, ?)"));
     query.addBindValue(actor.address);
     query.addBindValue(batchId);
     query.addBindValue(receivedAt);
     query.addBindValue(static_cast<qlonglong>(firstSeq.value));
     query.addBindValue(static_cast<qlonglong>(lastSeq.value));
+    query.addBindValue(conversation.value);
+    QList<Operation> operations;
+    for (const auto &event : events) {
+        operations.append(event.operation);
+    }
+    query.addBindValue(Canonical::batchContentHash(conversation, operations));
+    QList<OperationOutcome> finalOutcomes;
+    for (const auto &assignment : result.assignments) {
+        finalOutcomes.append(assignment);
+    }
+    query.addBindValue(encodeOutcomes(finalOutcomes));
     if (!query.exec()) {
         const QString why = query.lastError().text();
         db.rollback();
         result.assignments.clear();
+        result.committed.clear();
         result.failure = QStringLiteral("applied_batch insert failed: %1").arg(why);
         return result;
     }
@@ -325,10 +460,12 @@ BatchAppend EventStore::appendBatch(const QString &batchId,
         " committed_seq = MAX(committed_seq, excluded.committed_seq)"));
     frontier.addBindValue(conversation.value);
     frontier.addBindValue(static_cast<qlonglong>(lastSeq.value));
-    if (!frontier.exec() || !db.commit()) {
-        const QString why = frontier.lastError().text();
+    const bool frontierWritten = frontier.exec();
+    if (!frontierWritten || !db.commit()) {
+        const QString why = frontierWritten ? db.lastError().text() : frontier.lastError().text();
         db.rollback();
         result.assignments.clear();
+        result.committed.clear();
         result.failure = QStringLiteral("cannot advance the committed frontier: %1").arg(why);
         return result;
     }
@@ -339,35 +476,39 @@ BatchAppend EventStore::appendBatch(const QString &batchId,
     return result;
 }
 
-void EventStore::recordBatchOutcome(const QString &batchId,
-                                    const Actor &actor,
-                                    qint64 receivedAt,
-                                    const QString &outcome,
-                                    Seq firstSeq,
-                                    Seq lastSeq)
+std::optional<Failed> EventStore::recordBatchOutcome(const OperationBatch &batch,
+                                                    const Actor &actor,
+                                                    qint64 receivedAt,
+                                                    const QList<OperationOutcome> &outcomes)
 {
     if (!m_open) {
-        return;
+        return Failed{QStringLiteral("store is not open"), true};
     }
+    const bool refused = std::any_of(outcomes.cbegin(), outcomes.cend(), [](const auto &outcome) {
+        return std::holds_alternative<Refusal>(outcome);
+    });
     QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
     query.prepare(QStringLiteral(
-        "INSERT INTO applied_batch (actor, batch_id, received_at, first_seq, last_seq, outcome)"
-        " VALUES (?, ?, ?, ?, ?, ?)"
-        " ON CONFLICT(actor, batch_id) DO NOTHING"));
+        "INSERT INTO applied_batch (actor, batch_id, received_at, first_seq, last_seq, outcome, conversation_id, content_hash, results)"
+        " VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?) ON CONFLICT(actor, batch_id) DO NOTHING"));
     query.addBindValue(actor.address);
-    query.addBindValue(batchId);
+    query.addBindValue(batch.batchId);
     query.addBindValue(receivedAt);
-    query.addBindValue(static_cast<qlonglong>(firstSeq.value));
-    query.addBindValue(static_cast<qlonglong>(lastSeq.value));
-    query.addBindValue(outcome);
-    query.exec();
+    query.addBindValue(refused ? QStringLiteral("refused") : QStringLiteral("rejected"));
+    query.addBindValue(batch.conversation.value);
+    query.addBindValue(Canonical::batchContentHash(batch.conversation, batch.operations));
+    query.addBindValue(encodeOutcomes(outcomes));
+    if (!query.exec()) {
+        return Failed{QStringLiteral("cannot retain batch result: %1").arg(query.lastError().text()), true};
+    }
+    return std::nullopt;
 }
 
 std::optional<BatchRecord> EventStore::batchRecord(const QString &batchId, const Actor &actor) const
 {
     QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
     query.prepare(QStringLiteral(
-        "SELECT batch_id, actor, received_at, first_seq, last_seq, outcome"
+        "SELECT batch_id, actor, received_at, first_seq, last_seq, outcome, conversation_id, results, content_hash"
         " FROM applied_batch WHERE actor = ? AND batch_id = ?"));
     query.addBindValue(actor.address);
     query.addBindValue(batchId);
@@ -381,6 +522,19 @@ std::optional<BatchRecord> EventStore::batchRecord(const QString &batchId, const
     record.firstSeq = Seq{query.value(3).toLongLong()};
     record.lastSeq = Seq{query.value(4).toLongLong()};
     record.outcome = query.value(5).toString();
+    record.conversation = ConversationId{query.value(6).toString()};
+    record.contentHash = query.value(8).toString();
+    if (!query.isNull(7)) {
+        record.outcomes = decodeOutcomes(query.value(7).toByteArray());
+    } else if (record.committed()) {
+        // Version-1 receipts recorded only committed ranges, sufficient to
+        // reconstruct the original Applied results without revalidation.
+        for (qint64 seq = record.firstSeq.value; seq <= record.lastSeq.value; ++seq) {
+            record.outcomes.append(Applied{Seq{seq}});
+        }
+    } else {
+        record.outcomes = {Failed{QStringLiteral("legacy receipt lacks final results; resynchronise"), false}};
+    }
     return record;
 }
 
@@ -477,13 +631,9 @@ Seq EventStore::lastSeq(const ConversationId &conversation) const
 
 Seq EventStore::committedSeq(const ConversationId &conversation) const
 {
-    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
-    query.prepare(QStringLiteral("SELECT committed_seq FROM conversation_state WHERE conversation_id = ?"));
-    query.addBindValue(conversation.value);
-    if (!query.exec() || !query.next() || query.value(0).isNull()) {
-        return NoSeq;
-    }
-    return Seq{query.value(0).toLongLong()};
+    // The SQLite transaction has committed before a row is visible here. The
+    // projection frontier is disposable and may lag or disappear after a crash.
+    return lastSeq(conversation);
 }
 
 QList<ConversationId> EventStore::conversations() const

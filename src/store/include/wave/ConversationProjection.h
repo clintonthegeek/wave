@@ -57,7 +57,7 @@ namespace Wave
 
 /// One block as §5's read model holds it.
 ///
-/// `sortKey` is here because this is `Document`'s physical storage (§5, schema
+/// `sortKey` is here because this is the manifest projection's physical storage (§5, schema
 /// §0 rule 3), and conversation-model code must not read it. It is not the field
 /// any query above this type should touch; it is the field `ORDER BY` needs.
 struct BlockProjection
@@ -66,7 +66,7 @@ struct BlockProjection
     ThreadId thread;
     /// Defaulted to a null key, via the same factory the decoder uses. `SortKey`
     /// deliberately has no public constructor so that *conversation-model* code
-    /// cannot invent one; this is `Document`'s physical storage (§5, schema §0
+    /// cannot invent one; this is the manifest projection's physical storage (§5, schema §0
     /// rule 3), and a row genuinely has no key yet for the moment between
     /// insertion and assignment. No new public surface, and `isNull()` already
     /// exists for the gap.
@@ -249,27 +249,24 @@ public:
     /// Folds a range in submission order, as a batch commits (§7.1).
     ProjectionState applyAll(const QList<Event> &events);
 
+    /// SQL failures leave both the stored and in-memory projection unchanged.
+    QString lastError() const { return m_error; }
+
     const ProjectionState &state() const { return m_state; }
     Seq appliedSeq() const { return m_state.seqHighWater; }
     bool isLive() const { return m_live; }
 
-    /// Drops every projection table for `conversation` and replays its log from
-    /// `seq 1`.
-    ///
-    /// §5: "A rebuild MUST be achievable by dropping the derived tables and
-    /// replaying. There MUST be a test that does exactly this." `conversation` is
-    /// *not* a projection and is not dropped — schema §0 rule 2 — so the rebuild
-    /// reads the log through a store that still knows who the conversation belongs
-    /// to.
-    ///
-    /// Returns false if the tables cannot be recreated, and in that case the
-    /// conversation has no usable projection rather than a stale one.
+    /// Transactionally replaces only this conversation's projection rows from
+    /// verified history. Failure leaves its previous rows/state intact; lastError
+    /// carries the diagnosis. Other conversations and canonical rows are untouched.
     bool rebuild(const EventStore &store, const ConversationId &conversation);
 
     /// The tables this class owns, in the order the byte-comparison test walks them.
     static QList<QByteArray> projectionTables();
 
 private:
+    ProjectionState applyUnchecked(const Event &event);
+    QString m_error;
     /// Upserts `conversation_state`. One row, whole-row replace, because the fold
     /// owns all three of its columns and a partial update would be a second writer.
     void writeConversationState();

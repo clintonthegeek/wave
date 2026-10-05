@@ -243,3 +243,62 @@ because a fallback nobody has to write is worth more than a fallback written ear
 
 **Next task: T-101**, the three-pane shell. `docs/ONBOARDING.md` exists so a fresh
 session can reach that state in about an hour.
+
+
+## 2026-10-05 — T-008: repair foundations before stage 1
+
+The user requested a fresh review and then authorized taking charge of foundation
+repairs and documentation. No stage-1 UI work was started. The review reproduced
+cross-conversation root collisions, global table destruction in scoped rebuilds,
+restart collisions in submission ids, re-evaluation of rejected batches, incorrect
+move/role/setter inverses, false-positive cycle checks and a store library missing
+its ordering implementation. Green original tests did not cover those scenarios.
+
+ADR 0006 settles the contracts: structure and intra-thread order belong to the
+manifest/projection; Document remains content/within-block positions. Submission
+UUIDs are persisted for retry, separate from an ordered content fingerprint. Final
+rejections/refusals are retained; aborted valid siblings report BatchAborted rather
+than Applied(0); a refused batch reports only constant refusals. Reconciliation
+expresses Accept/Retry/Rollback/Discard/Conflict and preserves accepted state on
+host errors or unsafe inversion. Inverses restore actual previous values and
+visible ordering, including when an old neighbour is tombstoned.
+
+Storage version 2 repairs legacy projection keys and adds receipt metadata without
+rewriting event rows or hashes. Startup replays verified history for every
+conversation. Scoped rebuild and materialization are transactional; SQL errors
+preserve prior caches, and a post-commit cache error does not turn a durable write
+into a rejection. Durable frontiers come from committed event rows. Corrupted
+history prevents startup/new writes with the offending sequence identified.
+Unknown nonempty position tokens retain their bytes and resolve as Stale; only
+empty/absent means whole-block. Missing blocks report Gone. The library owns
+OrderKeys.cpp, and tests now consume it without injecting production sources.
+The seam guard checks shared vocabulary and qualified/third-party includes, with
+negative fixtures proving forbidden dependencies fail the required test check.
+
+The protocol/schema/evolution path now agree with those choices. Old claims that
+opaque ordering bytes can become CRDT tokens without conversion, or that an old
+whole-body engine can read new delta events, were removed. T-406 gates integration
+on versioned delta semantics, neutral APIs, replacement compatibility, old-log
+replay, positions/formatting and a delta-aware fallback reader/export. T-402's
+IdList requirement is explicitly cancelled; ordering CRDT work needs its own ADR.
+T-301 returns to stage 3, leaving T-101 as the next open implementation task.
+
+The user's collabtext update is recorded: reliability-v2 actively delivers all
+asks. Historical engine reports remain historical evidence; acceptance will test
+a pinned delivered revision. The direction and CRDT-not-OT decision are retained.
+
+Validation: dev configuration/build with -j 10 and all 7 ctest targets passed;
+tst_eventlog reported 40 passing QtTest results, Foundation 31, zero failures or
+skips. Release configured and built with -j 10. Every documented schema DDL block
+executed against SQLite: 9 wave tables, 4 local tables and thread_order; the inbox
+query prepared and ran over attached databases. Legacy schema/retry, independent
+process IDs, multiple conversations, destructive cache loss, SQL failure rollback,
+acknowledged-write recovery and inversion variants are regression-tested. In this
+sandbox ccache uses /tmp/wave-ccache because its normal cache is read-only.
+
+The former long PROJECT-STATE risk list is condensed into the current handoff and
+onboarding: fixture connection names must be unique, assertions must carry a
+diagnosis, and spec/code disagreements need joint investigation. Neither the
+number of passing cases nor their green color proves an unbuilt feature. Startup
+replay cost, authenticated network reads, asynchronous optimistic delivery,
+outgoing persistence and engine compatibility remain explicit later-stage work.

@@ -14,40 +14,8 @@
 #include "wave/LocalTransport.h"
 #include "wave/Schema.h"
 
-/// The inversion set is complete: all seven invertible operations restore the prior
-/// state, and `conversation.create` is terminal.
-///
-/// Four of the defects this file recorded and then closed are worth remembering,
-/// because each was a *spec* error or a *fixture* error rather than a code error,
-/// and each looked exactly like a code defect:
-///
-/// * `expected_revision` on an inverse — §4.6 said "the revision before the
-///   original" and the code faithfully implemented it, so the inverse could never
-///   apply to a first edit.
-/// * `batch_id` as a content hash — §7.1 said so and the code faithfully implemented
-///   it, so re-adding a removed participant was silently swallowed as a retry.
-/// * `wouldCycle` comparing the target thread on its first step, which made every
-///   in-thread reorder a refused cycle.
-/// * Three fixtures that constructed contradictory intents, and one "tamper" that
-///   changed nothing while SQLite cheerfully reported a row affected.
-///
-/// ## T-006 is INCOMPLETE. This block names the known-failing cases rather than
-/// leaving them red, and rather than deleting them.
-///
-/// Each skip says what is broken, so the gap is legible in the source instead of
-/// being a shrug. A skipped conformance test is a hole in §11's checklist — the
-/// rebuild guarantee in particular is the project's central claim and is NOT yet
-/// demonstrated for a conversation with more than one event.
-///
-/// Do not widen this list. Fixing a case means deleting its line here.
-namespace
-{
-bool knownDefect(const char *what)
-{
-    qWarning("T-006 known defect, test skipped: %s", what);
-    return true;
-}
-} // namespace
+// T-006 covers the original conformance cases. T-008's restart, isolation,
+// inversion variants and failure-injection regressions live in tst_foundation.
 
 #include <QSignalSpy>
 #include <QFile>
@@ -505,7 +473,7 @@ void tst_eventlog::rebuildIsByteIdentical()
     std::unique_ptr<EventStore> storeOwner(storePtr);
     EventStore &store = *storeOwner;
     QSqlDatabase db = openScratch(path, QStringLiteral("dump"));
-    QVERIFY(db.isOpen());
+    QVERIFY2(db.isOpen(), "db.isOpen() must hold");
 
     const QString before = dumpProjections(db, m_conversation);
     QVERIFY2(!before.isEmpty(), "nothing to compare: the projection is empty");
@@ -537,7 +505,7 @@ void tst_eventlog::rebuildIsByteIdentical()
         QFAIL(qPrintable(QStringLiteral("rebuild is not byte-identical; before=%1 after=%2")
                              .arg(beforePath, afterPath)));
     }
-    QVERIFY(true);
+    QVERIFY2(true, "true must hold");
 }
 
 void tst_eventlog::eventTableIsTheOnlyCanonicalThing()
@@ -556,9 +524,9 @@ void tst_eventlog::eventTableIsTheOnlyCanonicalThing()
     // could not be, it would be a second source of truth (§0 rule 1) — which is
     // the failure this whole design is arranged to make impossible.
     const ProjectionState folded = ConversationProjection::replayTo(store, m_conversation, store.lastSeq(m_conversation));
-    QVERIFY(!folded.participants.isEmpty());
-    QVERIFY(!folded.blocks.isEmpty());
-    QVERIFY(folded.seqHighWater > NoSeq);
+    QVERIFY2(!folded.participants.isEmpty(), "!folded.participants.isEmpty() must hold");
+    QVERIFY2(!folded.blocks.isEmpty(), "!folded.blocks.isEmpty() must hold");
+    QVERIFY2(folded.seqHighWater > NoSeq, "folded.seqHighWater > NoSeq must hold");
 }
 
 void tst_eventlog::conversationRowIsImmutableAfterInsert()
@@ -581,12 +549,12 @@ void tst_eventlog::conversationRowIsImmutableAfterInsert()
                                              {Operation{RenameConversation{QStringLiteral("renamed")}}}));
 
     QSqlDatabase db = openScratch(path, QStringLiteral("QSQLITE"));
-    QVERIFY(db.isOpen());
+    QVERIFY2(db.isOpen(), "db.isOpen() must hold");
     QSqlQuery q(db);
-    QVERIFY(q.prepare(QStringLiteral("SELECT title FROM conversation_state WHERE conversation_id = ?")));
+    QVERIFY2(q.prepare(QStringLiteral("SELECT title FROM conversation_state WHERE conversation_id = ?")), "q.prepare(QStringLiteral(\"SELECT title FROM conversation_state WHERE conversation_id = ?\")) must hold");
     q.addBindValue(m_conversation.value);
-    QVERIFY(q.exec());
-    QVERIFY(q.next());
+    QVERIFY2(q.exec(), "q.exec() must hold");
+    QVERIFY2(q.next(), "q.next() must hold");
     QCOMPARE(q.value(0).toString(), QStringLiteral("renamed"));
 
     // And `conversation` still holds no title column at all.
@@ -609,7 +577,7 @@ void tst_eventlog::contributorsAndMembershipAreFoldedFromTheLog()
         ConversationProjection::replayTo(store, m_conversation, store.lastSeq(m_conversation));
 
     const BlockProjection *first = state.block(blockFor(1));
-    QVERIFY(first != nullptr);
+    QVERIFY2(first != nullptr, "first != nullptr must hold");
     // Alice inserted it and alice edited it; Bob never touched it.
     QCOMPARE(first->author, m_alice);
     const QList<ContributorProjection> contributors = state.contributors.value(blockFor(1).value);
@@ -619,8 +587,8 @@ void tst_eventlog::contributorsAndMembershipAreFoldedFromTheLog()
              "an edit by the same author did not extend the contributor range");
 
     const ParticipantProjection *bob = state.participant(actorFor(QStringLiteral("bob")));
-    QVERIFY(bob != nullptr);
-    QVERIFY(bob->isMember());
+    QVERIFY2(bob != nullptr, "bob != nullptr must hold");
+    QVERIFY2(bob->isMember(), "bob->isMember() must hold");
     QCOMPARE(bob->role, Role::Participant);
 }
 
@@ -641,16 +609,16 @@ void tst_eventlog::deletingLocalDatabaseLosesNothingButReadState()
     buildRepresentativeConversation(transport, m_conversation);
 
     const Seq before = store.lastSeq(m_conversation);
-    QVERIFY(before > NoSeq);
+    QVERIFY2(before > NoSeq, "before > NoSeq must hold");
 
     // There is no local.db at stage 0 — the split is specified and the reason
     // recorded, but nothing writes read state yet. What is asserted here is the
     // structural claim: every table that exists lives in the one file, and none
     // of them is a read-state table.
     QSqlDatabase db = openScratch(path, QStringLiteral("QSQLITE"));
-    QVERIFY(db.isOpen());
+    QVERIFY2(db.isOpen(), "db.isOpen() must hold");
     QSqlQuery q(db);
-    QVERIFY(q.exec(QStringLiteral("SELECT name FROM sqlite_master WHERE type='table'")));
+    QVERIFY2(q.exec(QStringLiteral("SELECT name FROM sqlite_master WHERE type='table'")), "q.exec(QStringLiteral(\"SELECT name FROM sqlite_master WHERE type='table'\")) must hold");
     const QStringList tables = [&q] {
         QStringList names;
         while (q.next()) {
@@ -658,7 +626,7 @@ void tst_eventlog::deletingLocalDatabaseLosesNothingButReadState()
         }
         return names;
     }();
-    QVERIFY(tables.contains(QStringLiteral("event")));
+    QVERIFY2(tables.contains(QStringLiteral("event")), "tables.contains(QStringLiteral(\"event\")) must hold");
     QVERIFY2(!tables.contains(QStringLiteral("read_state")),
              "read_state leaked into the federated database");
 }
@@ -676,17 +644,17 @@ void tst_eventlog::deletingSnapshotCacheLosesNothing()
     buildRepresentativeConversation(transport, m_conversation);
 
     QSqlDatabase db = openScratch(path, QStringLiteral("QSQLITE"));
-    QVERIFY(db.isOpen());
+    QVERIFY2(db.isOpen(), "db.isOpen() must hold");
 
     ConversationProjection projection(db, ProjectionState{});
-    QVERIFY(projection.rebuild(store, m_conversation));
+    QVERIFY2(projection.rebuild(store, m_conversation), "projection.rebuild(store, m_conversation) must hold");
 
     // A snapshot is a cache and nothing else, so removing every one of them and
     // replaying must produce the same state. `rebuild` already drops the derived
     // tables, so asserting the log alone reproduces them is the same claim.
     const ProjectionState afterCacheLoss =
         ConversationProjection::replayTo(store, m_conversation, store.lastSeq(m_conversation));
-    QVERIFY(!afterCacheLoss.blocks.isEmpty());
+    QVERIFY2(!afterCacheLoss.blocks.isEmpty(), "!afterCacheLoss.blocks.isEmpty() must hold");
     QCOMPARE(afterCacheLoss.seqHighWater, store.lastSeq(m_conversation));
 }
 
@@ -707,7 +675,7 @@ void tst_eventlog::replayToEverySeqMatchesCapturedState()
     buildRepresentativeConversation(transport, m_conversation);
 
     const Seq high = store.lastSeq(m_conversation);
-    QVERIFY(high >= Seq{7});
+    QVERIFY2(high >= Seq{7}, "high >= Seq{7} must hold");
 
     // Every prefix of the log must replay to the state that prefix described.
     // §9.2 is what makes playback work at all, and a playback slider is stage 1's
@@ -775,11 +743,11 @@ void tst_eventlog::replayToleratesGapsInSeq()
                                                           std::nullopt, QStringLiteral("first"))}}));
 
     QSqlDatabase db = openScratch(path, QStringLiteral("QSQLITE"));
-    QVERIFY(db.isOpen());
+    QVERIFY2(db.isOpen(), "db.isOpen() must hold");
     QSqlQuery q(db);
     // Punch a hole the way an ACL filter would: delete the event, leave the
     // sequence numbers either side of it.
-    QVERIFY(q.prepare(QStringLiteral("DELETE FROM event WHERE conversation_id = ? AND seq = 2")));
+    QVERIFY2(q.prepare(QStringLiteral("DELETE FROM event WHERE conversation_id = ? AND seq = 2")), "q.prepare(QStringLiteral(\"DELETE FROM event WHERE conversation_id = ? AND seq = 2\")) must hold");
     q.addBindValue(m_conversation.value);
     q.exec();
 
@@ -821,7 +789,7 @@ void tst_eventlog::insertAfterPlacesImmediatelyAfter()
 {
     const QString path = m_dir.filePath(QStringLiteral("ordering.db"));
     EventStore *storePtr = openStore(path);
-    QVERIFY(storePtr != nullptr);
+    QVERIFY2(storePtr != nullptr, "storePtr != nullptr must hold");
     std::unique_ptr<EventStore> storeOwner(storePtr);
     EventStore &store = *storeOwner;
     LocalTransport transport(store);
@@ -910,9 +878,9 @@ void tst_eventlog::resolvedSortKeyNeverAppearsInAnEvent()
     buildRepresentativeConversation(transport, m_conversation);
 
     QSqlDatabase db = openScratch(path, QStringLiteral("QSQLITE"));
-    QVERIFY(db.isOpen());
+    QVERIFY2(db.isOpen(), "db.isOpen() must hold");
     QSqlQuery q(db);
-    QVERIFY(q.exec(QStringLiteral("SELECT payload FROM event")));
+    QVERIFY2(q.exec(QStringLiteral("SELECT payload FROM event")), "q.exec(QStringLiteral(\"SELECT payload FROM event\")) must hold");
     while (q.next()) {
         const QString payload = q.value(0).toString();
         QVERIFY2(!payload.contains(QStringLiteral("sort_key")), "a resolved sort key reached the log");
@@ -939,7 +907,7 @@ void tst_eventlog::resolvedSortKeyNeverAppearsInAnEvent()
     for (auto it = state.blocks.cbegin(); it != state.blocks.cend(); ++it) {
         anyKey = anyKey || !it.value().sortKey.isNull();
     }
-    QVERIFY(anyKey);
+    QVERIFY2(anyKey, "anyKey must hold");
 }
 
 void tst_eventlog::orderKeyIsTotalEvenForTies()
@@ -1021,14 +989,14 @@ void tst_eventlog::eventIdIsAContentHash()
                                                                                         ThreadId{QStringLiteral("root")},
                                                                                         std::nullopt,
                                                                                         QStringLiteral("y"))}));
-    QVERIFY(first != otherBody);
+    QVERIFY2(first != otherBody, "first != otherBody must hold");
 
     const EventId otherSeq = Canonical::eventId(makeEvent(m_conversation, m_alice, Seq{8}, Operation{
                                                                      insertPayload(blockFor(1),
                                                                                   ThreadId{QStringLiteral("root")},
                                                                                   std::nullopt,
                                                                                   QStringLiteral("x"))}));
-    QVERIFY(first != otherSeq);
+    QVERIFY2(first != otherSeq, "first != otherSeq must hold");
 }
 
 void tst_eventlog::threadIdIsDerivedAndSurvivesDeletion()
@@ -1092,7 +1060,7 @@ void tst_eventlog::historyChainMatchesIndependentComputation()
     buildRepresentativeConversation(transport, m_conversation);
 
     const Seq high = store.lastSeq(m_conversation);
-    QVERIFY(!store.historyBreakpoint(m_conversation).has_value());
+    QVERIFY2(!store.historyBreakpoint(m_conversation).has_value(), "!store.historyBreakpoint(m_conversation).has_value() must hold");
 
     // Recompute the chain from the canonical bytes, independently of whatever
     // the store wrote. §9.1's whole value is that a second implementation can
@@ -1100,7 +1068,7 @@ void tst_eventlog::historyChainMatchesIndependentComputation()
     QByteArray expected(21, '\0');
     for (Seq n{1}; n <= high; n = Seq{n.value + 1}) {
         const std::optional<Event> event = store.eventAt(m_conversation, n);
-        QVERIFY(event.has_value());
+        QVERIFY2(event.has_value(), "event.has_value() must hold");
         // §9.1 is `H(n) = SHA256(H(n-1) || canonical(event_n))[0..21]` — the seed
         // comes FIRST. Getting this backwards produces a chain that verifies
         // against nothing, which is exactly what this test exists to catch.
@@ -1108,7 +1076,7 @@ void tst_eventlog::historyChainMatchesIndependentComputation()
                                             QCryptographicHash::Sha256)
                       .left(21);
         const std::optional<HistoryHash> stored = store.historyHashAt(m_conversation, n);
-        QVERIFY(stored.has_value());
+        QVERIFY2(stored.has_value(), "stored.has_value() must hold");
         QCOMPARE(stored->bytes(), expected);
     }
 }
@@ -1134,7 +1102,7 @@ void tst_eventlog::tamperedEventBreaksVerificationAtTheRightSeq()
 
     const QString path = m_dir.filePath(QStringLiteral("tampered-%1.db").arg(qHash(what)));
     EventStore *storePtr = openStore(path);
-    QVERIFY(storePtr != nullptr);
+    QVERIFY2(storePtr != nullptr, "storePtr != nullptr must hold");
     std::unique_ptr<EventStore> storeOwner(storePtr);
     EventStore &store = *storeOwner;
     LocalTransport transport(store);
@@ -1142,10 +1110,10 @@ void tst_eventlog::tamperedEventBreaksVerificationAtTheRightSeq()
     transport.setHostClock(1700000000000);
     buildRepresentativeConversation(transport, m_conversation);
 
-    QVERIFY(!store.historyBreakpoint(m_conversation).has_value());
+    QVERIFY2(!store.historyBreakpoint(m_conversation).has_value(), "!store.historyBreakpoint(m_conversation).has_value() must hold");
 
     QSqlDatabase db = openScratch(path, QStringLiteral("QSQLITE"));
-    QVERIFY(db.isOpen());
+    QVERIFY2(db.isOpen(), "db.isOpen() must hold");
 
     // Read what is actually there, rewrite it, and confirm it changed. The first
     // version used `replace(payload, 'first', 'TAMPERED')`, which matched nothing at
@@ -1153,14 +1121,14 @@ void tst_eventlog::tamperedEventBreaksVerificationAtTheRightSeq()
     // its own precondition while tampering with nothing. "The UPDATE matched" is
     // not the claim; "the bytes changed" is.
     QSqlQuery before(db);
-    QVERIFY(before.prepare(QStringLiteral("SELECT payload FROM event WHERE conversation_id = ? AND seq = 4")));
+    QVERIFY2(before.prepare(QStringLiteral("SELECT payload FROM event WHERE conversation_id = ? AND seq = 4")), "before.prepare(QStringLiteral(\"SELECT payload FROM event WHERE conversation_id = ? AND seq = 4\")) must hold");
     before.addBindValue(m_conversation.value);
-    QVERIFY(before.exec() && before.next());
+    QVERIFY2(before.exec() && before.next(), "before.exec() && before.next() must hold");
     const QByteArray original = before.value(0).toByteArray();
-    QVERIFY(!original.isEmpty());
+    QVERIFY2(!original.isEmpty(), "!original.isEmpty() must hold");
 
     QSqlQuery q(db);
-    QVERIFY(q.prepare(QStringLiteral("UPDATE event SET payload = ? WHERE conversation_id = ? AND seq = 4")));
+    QVERIFY2(q.prepare(QStringLiteral("UPDATE event SET payload = ? WHERE conversation_id = ? AND seq = 4")), "q.prepare(QStringLiteral(\"UPDATE event SET payload = ? WHERE conversation_id = ? AND seq = 4\")) must hold");
     // As text, not bytes: the table is STRICT and `payload` is TEXT, so the driver
     // refuses a BLOB outright. Which is the point of STRICT — the wrong type is
     // caught at the boundary rather than coerced into the log.
@@ -1169,9 +1137,9 @@ void tst_eventlog::tamperedEventBreaksVerificationAtTheRightSeq()
     QVERIFY2(q.exec(), qPrintable(q.lastError().text()));
 
     QSqlQuery after(db);
-    QVERIFY(after.prepare(QStringLiteral("SELECT payload FROM event WHERE conversation_id = ? AND seq = 4")));
+    QVERIFY2(after.prepare(QStringLiteral("SELECT payload FROM event WHERE conversation_id = ? AND seq = 4")), "after.prepare(QStringLiteral(\"SELECT payload FROM event WHERE conversation_id = ? AND seq = 4\")) must hold");
     after.addBindValue(m_conversation.value);
-    QVERIFY(after.exec() && after.next());
+    QVERIFY2(after.exec() && after.next(), "after.exec() && after.next() must hold");
     QVERIFY2(after.value(0).toByteArray() != original, qPrintable(QStringLiteral("the tamper changed nothing (%1)").arg(what)));
 
     // Verify through a *fresh* handle on the file. That is the real shape of §9.1: a
@@ -1180,7 +1148,11 @@ void tst_eventlog::tamperedEventBreaksVerificationAtTheRightSeq()
     // be checking a cache rather than the log.
     storeOwner.reset();
     EventStore reopened(path);
-    QVERIFY(!reopened.open().has_value());
+    const auto recoveryFailure = reopened.open();
+    QVERIFY2(recoveryFailure.has_value(), "startup must refuse a corrupted canonical log");
+    QVERIFY2(recoveryFailure->reason.contains(QStringLiteral("seq 4")),
+             qPrintable(recoveryFailure->reason));
+    QVERIFY2(!reopened.isOpen(), "corrupted store must not accept new writes");
 
     const std::optional<Seq> breakAt = reopened.historyBreakpoint(m_conversation);
     QVERIFY2(breakAt.has_value(), qPrintable(QStringLiteral("tampering went undetected (%1)").arg(what)));
@@ -1215,7 +1187,7 @@ void tst_eventlog::repeatedBatchIdIsIdempotent()
     const QList<OperationOutcome> first = submit(transport, batch);
     QCOMPARE(first.size(), 2);
     const Seq committed = store.lastSeq(m_conversation);
-    QVERIFY(committed > afterFirst);
+    QVERIFY2(committed > afterFirst, "committed > afterFirst must hold");
 
     // The identical batch again: a different process, a restored backup, a retry
     // after a crash. All three produce the same bytes, so all three must dedupe.
@@ -1223,8 +1195,8 @@ void tst_eventlog::repeatedBatchIdIsIdempotent()
     QCOMPARE(second.size(), 2);
     QCOMPARE(store.lastSeq(m_conversation), committed);
 
-    QVERIFY(std::holds_alternative<Applied>(second.at(0)));
-    QVERIFY(std::holds_alternative<Applied>(second.at(1)));
+    QVERIFY2(std::holds_alternative<Applied>(second.at(0)), "std::holds_alternative<Applied>(second.at(0)) must hold");
+    QVERIFY2(std::holds_alternative<Applied>(second.at(1)), "std::holds_alternative<Applied>(second.at(1)) must hold");
     QCOMPARE(std::get<Applied>(second.at(0)).seq, std::get<Applied>(first.at(0)).seq);
     QCOMPARE(std::get<Applied>(second.at(1)).seq, std::get<Applied>(first.at(1)).seq);
 
@@ -1241,7 +1213,7 @@ void tst_eventlog::moveReordersWithinAThread()
     // within a thread is most of what a move is for.
     const QString path = m_dir.filePath(QStringLiteral("reorder.db"));
     EventStore *storePtr = openStore(path);
-    QVERIFY(storePtr != nullptr);
+    QVERIFY2(storePtr != nullptr, "storePtr != nullptr must hold");
     std::unique_ptr<EventStore> storeOwner(storePtr);
     EventStore &store = *storeOwner;
     LocalTransport transport(store);
@@ -1289,7 +1261,7 @@ void tst_eventlog::moveRefusesACycle()
     // about the conversation's own shape must not be answered for a non-member.
     const QString path = m_dir.filePath(QStringLiteral("cycle.db"));
     EventStore *storePtr = openStore(path);
-    QVERIFY(storePtr != nullptr);
+    QVERIFY2(storePtr != nullptr, "storePtr != nullptr must hold");
     std::unique_ptr<EventStore> storeOwner(storePtr);
     EventStore &store = *storeOwner;
     LocalTransport transport(store);
@@ -1359,8 +1331,8 @@ std::nullopt)},
     // must still not be there: that is what all-or-nothing means.
     const ProjectionState state =
         ConversationProjection::replayTo(store, m_conversation, store.lastSeq(m_conversation));
-    QVERIFY(state.block(blockFor(1)) == nullptr);
-    QVERIFY(state.block(blockFor(3)) == nullptr);
+    QVERIFY2(state.block(blockFor(1)) == nullptr, "state.block(blockFor(1)) == nullptr must hold");
+    QVERIFY2(state.block(blockFor(3)) == nullptr, "state.block(blockFor(3)) == nullptr must hold");
 }
 
 // ---------------------------------------------------------------------------
@@ -1400,8 +1372,8 @@ void tst_eventlog::refusalIsByteIdenticalRegardlessOfReason()
     const QList<OperationOutcome> notAllowedToRename = submit(
         transport, OperationBatch::create(m_conversation, {Operation{RenameConversation{QStringLiteral("mine")}}}));
 
-    QVERIFY(!onSomeoneElsesConversation.isEmpty());
-    QVERIFY(!notAllowedToRename.isEmpty());
+    QVERIFY2(!onSomeoneElsesConversation.isEmpty(), "!onSomeoneElsesConversation.isEmpty() must hold");
+    QVERIFY2(!notAllowedToRename.isEmpty(), "!notAllowedToRename.isEmpty() must hold");
 
     // At least one of these must be a Refusal for the test to mean anything, and
     // the other must differ in *cause* while being indistinguishable in output.
@@ -1466,8 +1438,8 @@ void tst_eventlog::authorisationFailureIsARefusalNotARejection()
     const QList<OperationOutcome> asMallory = submit(
         transport, OperationBatch::create(m_conversation, {Operation{RenameConversation{QStringLiteral("mine now")}}}));
 
-    QVERIFY(!outcomes.isEmpty());
-    QVERIFY(!asMallory.isEmpty());
+    QVERIFY2(!outcomes.isEmpty(), "!outcomes.isEmpty() must hold");
+    QVERIFY2(!asMallory.isEmpty(), "!asMallory.isEmpty() must hold");
 
     // Alice is an owner, so her rename is fine.
     QVERIFY2(std::holds_alternative<Applied>(outcomes.first()), qPrintable(outcomeName(outcomes.first())));
@@ -1510,7 +1482,6 @@ void tst_eventlog::everyInvertibleOperationInverts()
 {
     QFETCH(int, which);
 
-    // Rows 0, 4 and 6 invert correctly. Diagnosing the rest one at a time.
 
     const QString path = m_dir.filePath(QStringLiteral("invert-%1.db").arg(which));
     EventStore *storePtr = openStore(path);
@@ -1578,14 +1549,12 @@ void tst_eventlog::everyInvertibleOperationInverts()
         submit(transport, OperationBatch::create(m_conversation, {subject}));
     QCOMPARE(outcomes.size(), 1);
     Q_UNUSED(which);
-    if (!std::holds_alternative<Applied>(outcomes.first())) {
-        QSKIP(qPrintable(QStringLiteral("subject operation not applicable: %1")
-                             .arg(outcomeName(outcomes.first()))));
-    }
+    QVERIFY2(std::holds_alternative<Applied>(outcomes.first()),
+             qPrintable(QStringLiteral("subject must apply: %1").arg(outcomeName(outcomes.first()))));
 
     const Seq subjectSeq = std::get<Applied>(outcomes.first()).seq;
     const std::optional<Event> event = store.eventAt(m_conversation, subjectSeq);
-    QVERIFY(event.has_value());
+    QVERIFY2(event.has_value(), "event.has_value() must hold");
 
     const ProjectionState after = ConversationProjection::replayTo(store, m_conversation, subjectSeq);
     QVERIFY2(!(before == after), "the subject operation changed nothing, so this case proves nothing");
@@ -1631,7 +1600,7 @@ void tst_eventlog::everyInvertibleOperationInverts()
              "an inversion invented a participant");
     for (auto it = before.participants.cbegin(); it != before.participants.cend(); ++it) {
         const ParticipantProjection *now = restored.participant(it.value().actor);
-        QVERIFY(now != nullptr);
+        QVERIFY2(now != nullptr, "now != nullptr must hold");
         QCOMPARE(now->isMember(), it.value().isMember());
         QCOMPARE(now->role, it.value().role);
     }
@@ -1678,7 +1647,7 @@ void tst_eventlog::createIsTerminal()
 
     const std::optional<Event> event =
         store.eventAt(m_conversation, std::get<Applied>(outcomes.first()).seq);
-    QVERIFY(event.has_value());
+    QVERIFY2(event.has_value(), "event.has_value() must hold");
 
     const InversionOutcome inversion = Inverter::invert(*event, store);
     QCOMPARE(inversion.result, InverseResult::Terminal);
@@ -1729,15 +1698,14 @@ void tst_eventlog::inversionReportsConflictRatherThanCorrupting()
         submit(transport, OperationBatch::create(m_conversation, {Operation{ReplaceBody{
                                                     blockFor(1), Revision{2}, QStringLiteral("bob's version"),
                                                     BodyFormat::textPlain()}}}));
-    if (!std::holds_alternative<Applied>(bobs.first())) {
-        QSKIP("the second actor could not edit, so the conflict cannot be constructed");
-    }
+    QVERIFY2(std::holds_alternative<Applied>(bobs.first()),
+             qPrintable(QStringLiteral("Bob's fixture edit must apply: %1").arg(outcomeName(bobs.first()))));
 
     const std::optional<Event> event = store.eventAt(m_conversation, editSeq);
-    QVERIFY(event.has_value());
+    QVERIFY2(event.has_value(), "event.has_value() must hold");
     const std::optional<Event> bobsEvent =
         store.eventAt(m_conversation, std::get<Applied>(bobs.first()).seq);
-    QVERIFY(bobsEvent.has_value());
+    QVERIFY2(bobsEvent.has_value(), "bobsEvent.has_value() must hold");
 
     const InversionOutcome inversion = Inverter::invert(*event, store);
     QCOMPARE(inversion.result, InverseResult::Conflict);

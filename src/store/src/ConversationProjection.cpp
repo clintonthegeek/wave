@@ -13,12 +13,21 @@
 
 #include <algorithm>
 #include <variant>
+#include <stdexcept>
+#include <QSet>
 
 namespace Wave
 {
 
 namespace
 {
+
+void checkedExec(QSqlQuery &query)
+{
+    if (!query.exec()) {
+        throw std::runtime_error(query.lastError().text().toStdString());
+    }
+}
 
 constexpr auto kRootThread = "root";
 
@@ -65,7 +74,7 @@ void syncRows(QSqlDatabase &db,
                                QString::fromUtf8(columns),
                                placeholders.join(QLatin1Char(','))));
         bind(query, it.key(), it.value());
-        query.exec();
+        checkedExec(query);
     }
 }
 
@@ -84,7 +93,7 @@ void syncContributors(QSqlDatabase &db,
         }
         query.prepare(QStringLiteral("DELETE FROM block_contributor WHERE block_id = ?"));
         query.addBindValue(it.key());
-        query.exec();
+        checkedExec(query);
         for (const auto &row : it.value()) {
             query.prepare(QStringLiteral(
                 "INSERT INTO block_contributor (block_id, actor, first_seq, last_seq)"
@@ -93,7 +102,7 @@ void syncContributors(QSqlDatabase &db,
             query.addBindValue(row.actor.address);
             query.addBindValue(static_cast<qlonglong>(row.firstSeq.value));
             query.addBindValue(static_cast<qlonglong>(row.lastSeq.value));
-            query.exec();
+            checkedExec(query);
         }
     }
 }
@@ -182,38 +191,22 @@ QList<ThreadId> ProjectionState::visibleThreads() const
 
 bool ProjectionState::wouldCycle(const BlockId &moved, const ThreadId &target) const
 {
-    const BlockProjection *row = block(moved);
-    if (row == nullptr) {
-        return false;
-    }
-    // §4.7: "A block being moved may not be an ancestor of its new parent thread."
-    // The block's own thread is its anchor block's thread, so walking up from the
-    // target thread answers exactly that question.
-    // Walk up from `target` looking for the moved block's own thread.
-    //
-    // The first step is NOT a comparison. `target == row->thread` means the block is
-    // being reordered *within its own thread*, which is a reorder and not a cycle —
-    // and reordering within a thread is most of what `block.move` is for. Comparing
-    // on the first step made every such move a refused cycle, so `block.move` could
-    // only ever re-parent and never reorder.
-    //
-    // A cycle is `target` being a *proper* descendant of the block's thread: a
-    // thread anchored, transitively, to the block being moved would put the block
-    // inside its own reply thread.
     ThreadId at = target;
-    bool firstStep = true;
-    int guard = 0;
-    while (!at.isNull() && guard++ <= threads.size() + 1) {
-        if (!firstStep && at == row->thread) {
-            return true;
+    QSet<QString> visited;
+    while (!at.isNull()) {
+        if (visited.contains(at.value)) {
+            return true; // already malformed structure: never extend a cycle
         }
-        firstStep = false;
-        const ThreadProjection *parentThread = thread(at);
-        if (parentThread == nullptr || !parentThread->anchorBlock) {
+        visited.insert(at.value);
+        const ThreadProjection *parent = thread(at);
+        if (!parent || !parent->anchorBlock) {
             return false;
         }
-        const BlockProjection *anchor = block(*parentThread->anchorBlock);
-        if (anchor == nullptr) {
+        if (*parent->anchorBlock == moved) {
+            return true;
+        }
+        const BlockProjection *anchor = block(*parent->anchorBlock);
+        if (!anchor) {
             return false;
         }
         at = anchor->thread;
@@ -436,7 +429,7 @@ ProjectionState ConversationProjection::replayTo(const EventStore &store,
     return state;
 }
 
-ProjectionState ConversationProjection::apply(const Event &event)
+ProjectionState ConversationProjection::applyUnchecked(const Event &event)
 {
     const ProjectionState before = m_state;
     m_state = fold(before, event);
@@ -505,44 +498,81 @@ ProjectionState ConversationProjection::apply(const Event &event)
     return m_state;
 }
 
+ProjectionState ConversationProjection::apply(const Event &event)
+{
+    return applyAll({event});
+}
+
 ProjectionState ConversationProjection::applyAll(const QList<Event> &events)
 {
-    for (const auto &event : events) {
-        apply(event);
+    m_error.clear();
+    const ProjectionState before = m_state;
+    if (m_live && !m_database.transaction()) {
+        m_error = m_database.lastError().text();
+        return m_state;
+    }
+    try {
+        for (const auto &event : events) {
+            applyUnchecked(event);
+        }
+        if (m_live && !m_database.commit()) {
+            throw std::runtime_error(m_database.lastError().text().toStdString());
+        }
+    } catch (const std::exception &error) {
+        if (m_live) {
+            m_database.rollback();
+        }
+        m_state = before;
+        m_error = QString::fromUtf8(error.what());
     }
     return m_state;
 }
 
 bool ConversationProjection::rebuild(const EventStore &store, const ConversationId &conversation)
 {
+    m_error.clear();
     if (!m_live) {
+        m_error = QStringLiteral("cannot materialise a throwaway projection");
         return false;
     }
-    auto &db = m_database;
-
-    // The view references `block`, and a dropped table leaves a view that cannot be
-    // used. Dropping and recreating both is the only ordering SQLite accepts.
-    QSqlQuery query(db);
-    query.exec(QStringLiteral("DROP VIEW IF EXISTS thread_order"));
-    for (const auto &table : projectionTables()) {
-        if (!query.exec(QStringLiteral("DROP TABLE IF EXISTS %1").arg(QString::fromUtf8(table)))) {
-            return false;
+    if (const auto broken = store.historyBreakpoint(conversation)) {
+        m_error = QStringLiteral("history does not verify at seq %1").arg(broken->value);
+        return false;
+    }
+    if (!m_database.transaction()) {
+        m_error = m_database.lastError().text();
+        return false;
+    }
+    const ProjectionState before = m_state;
+    try {
+        QSqlQuery query(m_database);
+        // Only this conversation's caches are replaced. Event and receipt rows
+        // remain intact; deleting a cache cannot alter the durable frontier.
+        query.prepare(QStringLiteral("DELETE FROM block_contributor WHERE block_id IN"
+                                     " (SELECT block_id FROM block WHERE conversation_id = ?)"));
+        query.addBindValue(conversation.value);
+        checkedExec(query);
+        for (const auto &table : projectionTables()) {
+            if (table == QByteArrayLiteral("block_contributor")) {
+                continue;
+            }
+            query.prepare(QStringLiteral("DELETE FROM %1 WHERE conversation_id = ?")
+                              .arg(QString::fromUtf8(table)));
+            query.addBindValue(conversation.value);
+            checkedExec(query);
         }
-    }
-    // Through `Schema::applyDdl`, because these are multi-statement scripts and a
-    // query object will only run one statement at a time.
-    if (!Schema::applyDdl(query, Schema::waveDbDdl())) {
+        m_state = ProjectionState();
+        for (const auto &event : store.eventsAfter(conversation, NoSeq)) {
+            applyUnchecked(event);
+        }
+        if (!m_database.commit()) {
+            throw std::runtime_error(m_database.lastError().text().toStdString());
+        }
+    } catch (const std::exception &error) {
+        m_database.rollback();
+        m_state = before;
+        m_error = QString::fromUtf8(error.what());
         return false;
-    }
-    if (!Schema::applyDdl(query, Schema::threadOrderViewDdl())) {
-        return false;
-    }
-
-    // Replay from seq 1 (§5). The `conversation` row is untouched, so the foreign
-    // keys from the projection tables have something to point at.
-    m_state = ProjectionState();
-    for (const auto &event : store.eventsAfter(conversation, NoSeq)) {
-        apply(event);
     }
     return true;
 }
@@ -554,12 +584,12 @@ void ConversationProjection::writeConversationState()
         "INSERT INTO conversation_state (conversation_id, title, seq_high_water, committed_seq)"
         " VALUES (?, ?, ?, ?)"
         " ON CONFLICT(conversation_id) DO UPDATE SET title = excluded.title,"
-        " seq_high_water = excluded.seq_high_water, committed_seq = excluded.committed_seq"));
+        " seq_high_water = excluded.seq_high_water, committed_seq = MAX(committed_seq, excluded.committed_seq)"));
     query.addBindValue(m_state.conversation.value);
     query.addBindValue(m_state.title);
     query.addBindValue(static_cast<qlonglong>(m_state.seqHighWater.value));
     query.addBindValue(static_cast<qlonglong>(m_state.committedSeq.value));
-    query.exec();
+    checkedExec(query);
 }
 
 } // namespace Wave

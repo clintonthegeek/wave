@@ -21,6 +21,7 @@ set(wavestore_PUBLIC_HEADERS
 
 add_library(wavestore STATIC
     ${wavestore_PUBLIC_HEADERS}
+    src/OrderKeys.cpp
     src/Schema.cpp
     src/Canonical.cpp
     src/EventStore.cpp

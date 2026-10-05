@@ -85,6 +85,7 @@ struct Rejected
         AmbiguousTarget,      // §4.5, not exactly one of parent_thread_id/anchor_block_id
         UnregisteredFormat,   // §4.5.3, a `body_format` outside the closed registry
         DuplicateEvent,       // §7.1, `event_by_id` already holds these exact bytes
+        BatchAborted,         // sibling failed validation; nothing committed
         NotAMember,           // §4.4, removing somebody who is not a current member
     };
 

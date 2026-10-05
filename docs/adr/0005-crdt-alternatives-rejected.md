@@ -4,6 +4,12 @@
 [ADR 0004](0004-crdt-engine-gated-not-chosen.md) · **Affects:** stage 4, T-304,
 T-401, T-902
 
+> **Amended by [ADR 0006](0006-foundation-contracts.md), 2026-10-05:** order stays
+> in the manifest, compatibility requires explicit tests and a delta-aware fallback
+> reader after deployment. Historical engine findings below remain evidence for
+> the measured revisions. reliability-v2 is actively delivering all asks; its
+> delivered revision must be evaluated independently.
+
 Evidence: [`../reference-notes/reports/2026-10-04-crdt-alternatives-automerge-yrs-loro.md`](../reference-notes/reports/2026-10-04-crdt-alternatives-automerge-yrs-loro.md)
 and [`../reference-notes/reports/2026-10-04-collabtext-engine-appraisal.md`](../reference-notes/reports/2026-10-04-collabtext-engine-appraisal.md)
 

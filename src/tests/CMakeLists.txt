@@ -36,6 +36,18 @@ set_tests_properties(tst_mainwindow PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offs
 # where the event log and the reducer live.
 add_executable(tst_eventlog tst_eventlog.cpp)
 target_link_libraries(tst_eventlog PRIVATE Wave::Store Qt6::Sql Qt6::Test)
-target_sources(tst_eventlog PRIVATE ${CMAKE_SOURCE_DIR}/src/store/src/OrderKeys.cpp)
 add_test(NAME tst_eventlog COMMAND tst_eventlog)
 set_tests_properties(tst_eventlog PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# Foundation regression scenarios consume the real library without source injection.
+add_executable(tst_foundation tst_foundation.cpp)
+target_link_libraries(tst_foundation PRIVATE Wave::Store Qt6::Test)
+add_test(NAME tst_foundation COMMAND tst_foundation)
+
+add_test(NAME tst_seam_guard
+    COMMAND ${CMAKE_COMMAND}
+        -DSOURCE_HEADERS=${CMAKE_SOURCE_DIR}/src/core/include
+        -DFIXTURE_DIR=${CMAKE_CURRENT_BINARY_DIR}/seam-guard-fixture
+        -DGUARD_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/check_seam_independence.cmake
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/test_seam_guard.cmake
+)

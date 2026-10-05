@@ -9,8 +9,8 @@ tempts to be approached, and deliberately so. See `wave-impetus.md` for the
 argument; `docs/reference-notes/why-not-ot.md` for the decision this ordering
 protects.
 
-**Stage 0 is not code.** It is the protocol and schema that every later stage
-must not invalidate. That is the first task in `TASKLIST.md`.
+**Stage 0 establishes contracts and executable foundations before the UI.**
+Its protocol, schema, seams and local event log constrain every later stage.
 
 ---
 
@@ -19,10 +19,10 @@ must not invalidate. That is the first task in `TASKLIST.md`.
 > Almost every hard subsystem replaces an intentionally stupid subsystem behind
 > the same interface.
 
-At every stage boundary, a later mechanism is swapped in underneath an unchanged
-interface. The prototype is never thrown away. If you find yourself rewriting
-the conversation model, the interface boundary is in the wrong place — stop and
-fix the boundary instead.
+At stage boundaries, mechanisms are replaced behind engine-neutral interfaces.
+Missing capabilities require a spec/ADR amendment before integration; opacity is
+not a substitute for migration and replay tests (ADR 0006). Preserve the product
+model and canonical history while upgrading adapters and disposable caches.
 
 ---
 
@@ -44,14 +44,12 @@ leaks upward.
 **Gate:** the spec exists, is internally consistent, and a reader can implement
 a client and a server from it without asking a question it does not answer.
 
-> **✅ Gate passed 2026-10-04.** 8 operations, 13 tables across two databases, a
-> closed batch rule, invertibility stated for all eight operations, and an evolution
-> path. The event log implements them: **40 conformance tests, none skipped** —
-> rebuild byte-identical for conversations of 0/1/2/7/40/120 events, §7.1 validation
-> and atomicity and idempotency enforced, all seven inversions restoring prior state,
-> and §9.1 verification catching both a well-formed divergence and an undecodable
-> payload. Specs are `docs/specs/0001`–`0003`; the gate review is in
-> `docs/decisions-archive.md`.
+> **Gate passed 2026-10-04; repaired and reviewed by T-008 on 2026-10-05.**
+> Eight operations, thirteen tables across two databases, replay/inversion and
+> retained atomic batch results. The original 40 event-log results are supplemented
+> by restart, conversation-isolation, migration and failure-injection regressions.
+> ADR 0006 resolves ordering ownership and states later compatibility obligations;
+> stage-0 tests do not certify unbuilt network or CRDT features.
 
 **Must survive:** the choice of CRDT engine (stage 4) and of federation
 transport (stage 7) are both *substitutions behind interfaces*. Say so explicitly
@@ -109,21 +107,20 @@ to be decided while the consequences are still theoretical. It is T-301.
 
 ## Stage 4 — Real collaborative editing
 
-**Deliverable:** `Blip.body` changes internally from "a rich-text value" to "a
-shared document". Block order becomes an `IdList`, block text becomes a
-`Buffer`. `ReplaceBody` survives as a compatibility operation. Block-id anchors
-upgrade to CRDT-relative positions, which resolve locally with no server
-round-trip — better than Wave's offset-plus-version anchoring, which needed one.
+**Deliverable:** block bodies become shared text behind `Document`; structural
+order remains in the manifest projection (ADR 0006). `ReplaceBody` survives as a
+compatibility operation with explicit concurrent-edit semantics. Within-block
+anchors gain relative positions under the policy decided by T-301.
 
-**Gate:** two people edit the same paragraph simultaneously and both edits
-survive.
+**Gate:** two people edit the same paragraph simultaneously and both edits survive.
 
-**Decision point — and the answer is now known.** ADR 0005 records the evaluation of
-four engines, all by building and running them. None is chosen. The stage-4 plan may
-assume either a working CRDT or the whole-block `ReplaceBody` fallback, and both are
-supported without a rewrite; T-301 has already decided the anchor policy. What
-remains open is only *which* engine, and only if the collabtext maintainers ship
-W1–W6.
+**Integration gate:** T-406 specifies versioned deltas, neutral APIs, old-log
+replay, replacement semantics, persistent positions/formatting and fallback.
+ADR 0005's reports cover historical revisions; collabtext reliability-v2 is
+actively delivering the asks. T-305 evaluates a pinned delivered revision.
+Whole-block replacement remains the pre-delta fallback; after delta deployment,
+fallback needs a tested compatibility reader/export path. No engine is chosen
+until that evidence exists, and no engine types escape into the conversation model.
 
 ## Stage 5 — Local-first and offline
 
@@ -190,8 +187,9 @@ Deliverable, in rough value order:
 1. **Stages are ordered, but tasks within a stage are not strictly serial.** Two
    agents can work different tasks in the same stage concurrently as long as they
    touch disjoint files and neither changes a published interface.
-2. **A published interface is frozen once tasks outside its own stage depend on
-   it.** Changing one is an ADR, not a drive-by fix.
+2. **Published interfaces change only through an ADR and compatibility plan.**
+   Correct missing capabilities before consumers depend on them; never expose
+   engine or substrate types to work around a seam.
 3. **No stage may start before the previous stage's gate passes**, with one
    exception: stage 8's search work may be prototyped early against the event log
    if it does not constrain anything.

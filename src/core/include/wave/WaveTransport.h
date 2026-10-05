@@ -98,17 +98,9 @@ public:
     /// retries internally or it emits an outcome of `Failed`; "queued nowhere,
     /// reported to no one" is the one behaviour this interface forbids.
     ///
-    /// **An open question in the spec, flagged rather than guessed at.** §7.1
-    /// says a batch is atomic — all operations applied, or none — while §7.2
-    /// step 4 has the host answer *per operation*. Both cannot be literally
-    /// true: a strict all-or-nothing batch produces exactly one non-applied
-    /// outcome no matter how many operations it held. This interface therefore
-    /// asks for one outcome per submitted operation, in order, and leaves the
-    /// question of what a partially-rejected atomic batch reports to whoever
-    /// writes the first host (T-201). Do not quietly pick one: T-201 should
-    /// amend §7.1 or §7.2, because whichever reading is chosen becomes a
-    /// cross-implementation compatibility obligation from the first release,
-    /// which is the mistake §4 exists to prevent.
+    /// One final outcome per operation. An aborted batch has no Applied outcomes:
+    /// valid siblings report Rejected(BatchAborted). A refusal makes every
+    /// outcome the constant refusal. Retries replay retained results (§7.1).
     virtual void submit(const OperationBatch &batch) = 0;
 
     /// Asks for events after `afterSeq`, optionally quoting the history hash the

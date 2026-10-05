@@ -48,16 +48,17 @@ CREATE INDEX        IF NOT EXISTS event_by_type ON event(conversation_id, type, 
 -- §1.3 idempotency. Retained after the fact so a retried batch gets the
 -- *original* answer rather than a fresh evaluation.
 CREATE TABLE IF NOT EXISTS applied_batch (
-    -- §7.1: the record is keyed by (actor, batch_id), not by batch_id alone. A
-    -- batch id is a content hash and two actors can legitimately submit identical
-    -- bytes, so an unscoped key would hand one actor another's outcome — and turn
-    -- an authorisation failure into somebody else's success.
+    -- Final outcomes are retained per actor/submission, including refusals and
+    -- rejections. Identical contents may represent distinct submissions.
     actor          TEXT    NOT NULL,
-    batch_id       TEXT    NOT NULL,  -- content hash of the batch
+    batch_id       TEXT    NOT NULL,  -- persisted submission id
     received_at    INTEGER NOT NULL,
     first_seq      INTEGER NOT NULL,
     last_seq       INTEGER NOT NULL,
     outcome        TEXT    NOT NULL CHECK (outcome IN ('applied', 'rejected', 'refused')),
+    conversation_id TEXT,             -- NULL only for legacy receipts
+    content_hash    TEXT,             -- NULL only for legacy receipts
+    results         BLOB,             -- versioned final per-operation outcomes
     PRIMARY KEY (actor, batch_id)
 ) STRICT;
 
@@ -73,10 +74,11 @@ CREATE TABLE IF NOT EXISTS conversation_state (
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS thread (
-    thread_id         TEXT    NOT NULL PRIMARY KEY,  -- 'root' or 't:<16 hex>'
+    thread_id         TEXT    NOT NULL,  -- 'root' or 't:<16 hex>'
     conversation_id   TEXT    NOT NULL,
     anchor_block_id   TEXT,                          -- NULL for the root thread
     created_seq       INTEGER NOT NULL,
+    PRIMARY KEY (conversation_id, thread_id),
     FOREIGN KEY (conversation_id) REFERENCES conversation(id) ON DELETE CASCADE
 ) STRICT;
 
@@ -86,7 +88,7 @@ CREATE TABLE IF NOT EXISTS block (
     block_id          TEXT    NOT NULL PRIMARY KEY,
     conversation_id   TEXT    NOT NULL,
     thread_id         TEXT    NOT NULL,
-    sort_key          TEXT    NOT NULL,          -- Document-owned; see §0 rule 3
+    sort_key          TEXT    NOT NULL,          -- manifest projection-owned; ADR 0006
     body              TEXT    NOT NULL DEFAULT '',
     body_format       TEXT    NOT NULL DEFAULT 'text/plain',
     attrs             TEXT    NOT NULL DEFAULT '{}',
@@ -103,7 +105,7 @@ CREATE TABLE IF NOT EXISTS block (
     CHECK (json_valid(attrs))
 ) STRICT;
 
-CREATE INDEX IF NOT EXISTS block_by_thread ON block(thread_id, sort_key, block_id);
+CREATE INDEX IF NOT EXISTS block_by_thread ON block(conversation_id, thread_id, sort_key, block_id);
 CREATE INDEX IF NOT EXISTS block_by_conv   ON block(conversation_id, last_changed_seq);
 
 CREATE TABLE IF NOT EXISTS block_contributor (

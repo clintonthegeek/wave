@@ -73,44 +73,26 @@ struct InversionOutcome
 /// authorisation mechanism and MUST NOT be used as one — applying-then-reversing a
 /// membership change discloses that a conversation exists.
 ///
-/// So there are two things a client can do, and they are not the same thing:
-///
-///   * `Rollback` — a rejection. The actor was entitled, the projection is wrong,
-///     and applying the stored inverse is the correct rendering repair.
-///   * `Discard` — a refusal, or a terminal operation. The optimistic application is
-///     removed. There is no inverse to apply and, for a refusal, applying anything
-///     would be the reversal the spec forbids.
+/// Reconciliation preserves provisional work on host failure, accepts committed
+/// work, and never automatically applies an inverse reported as Conflict.
 enum class Reconciliation : std::uint8_t {
+    Accept,   // committed: reconcile provisional entries with host events
+    Retry,    // host failed: preserve provisional work
     Rollback,
     Discard,
+    Conflict, // preserve current state; ask for conflict resolution
 };
 
 /// Computes inverses against the log.
 class Inverter
 {
 public:
-    /// The inverse of `event`, computed against the projection as of `event.seq - 1`,
-    /// **and** reported as `Conflict` if any later event touched the same object
-    /// (§11). This is the overload callers want: it is the only one that can honour
-    /// the conflict rule, and a caller that used the pure overload would silently get
-    /// `Applied` for an inversion that discards somebody else's edit.
-    ///
-    /// The pure overload below computes only the operation; it cannot see later
-    /// events, so its result is `Applied` whenever the operation itself is invertible.
-    /// Use this one unless you are testing the arithmetic.
-    ///
-    /// §4.6 says where the inverse comes from and this is that place: the state
-    /// *before* the event, which the caller got by replaying. Passing it in rather
-    /// than reading it here is what lets a test construct the situation §11 describes
-    /// — an inverse, and a later event touching the same object — without a database.
+    /// Pure inverse computation against the pre-event state. This overload
+    /// cannot detect later changes; use the store overload for reconciliation.
     static InversionOutcome invert(const Event &event, const ProjectionState &before);
 
-    /// The inverse of `event`, with the state before it reconstructed from `store`.
-    ///
-    /// Convenience over `replayTo`, and the shape a client actually has at
-    /// reconcile time. A batch's inverses are computed from *one* replay to the
-    /// batch's first `seq - 1` and then folded forward, rather than by replaying the
-    /// log once per operation.
+    /// Reconstructs the pre-event state and checks later changes to both the
+    /// subject and any placement neighbour needed by the inverse.
     static InversionOutcome invert(const Event &event, const EventStore &store);
 
     /// §11's conflict test, stated once: did `later` touch the object `subject`
@@ -129,9 +111,8 @@ public:
     static Reconciliation reconciliationFor(const OperationOutcome &outcome,
                                             const Operation &operation);
 
-    /// The same decision for an inversion: a `Conflict` is still rolled back if the
-    /// inverse is safe to apply, and is marked conflicted if not. `Terminal` is a
-    /// discard.
+    /// Applied -> Rollback; Conflict -> Conflict (no automatic write);
+    /// Terminal -> Discard.
     static Reconciliation reconciliationFor(const InversionOutcome &inversion);
 };
 

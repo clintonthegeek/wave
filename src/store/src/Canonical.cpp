@@ -383,11 +383,10 @@ ThreadId threadIdForAnchor(const BlockId &anchor)
     return ThreadId{QStringLiteral("t:") + QString::fromLatin1(digest.left(8).toHex())};
 }
 
-QString batchId(const ConversationId &conversation, const QList<Operation> &operations)
+QString batchContentHash(const ConversationId &conversation, const QList<Operation> &operations)
 {
-    // §7.1: a deterministic hash of the batch's contents, and specifically of the
-    // *sorted* operation set. Sorting is what makes it a content hash rather than
-    // a transcript of one particular submission order.
+    // Protect immutable submission intent. Order is significant; this digest
+    // detects a reused id with changed contents and never serves as the id itself.
     QList<QByteArray> lines;
     lines.reserve(operations.size());
     for (const auto &operation : operations) {
@@ -396,7 +395,6 @@ QString batchId(const ConversationId &conversation, const QList<Operation> &oper
         line.append(payloadBytes(operation));
         lines.append(line);
     }
-    std::sort(lines.begin(), lines.end());
 
     QByteArray out;
     out.append(QByteArrayLiteral("wave-batch-v1\n"));

@@ -122,14 +122,6 @@ private:
 /// implicitly, and a tombstoned anchor still anchors (§4.5.1) — which is the
 /// behaviour that makes inline threading survive deletion.
 ///
-/// Note the wording tension the spec does not resolve: §4.5's preconditions say
-/// an `anchor_block_id` "MUST exist and MUST NOT be deleted", while §4.5.1
-/// immediately says a deleted block still anchors. The reading this header
-/// assumes is that a *new* reply may not anchor to a deleted block, and an
-/// *existing* reply thread outlives it — which is the only reading under which
-/// §4.5.1's "inline threading survives deletion" means anything. Worth an
-/// amendment to §4.5 rather than leaving two sentences to disagree.
-///
 /// `body` and `bodyFormat` are the *protocol's* view of a body, not the
 /// document engine's. That separation is load-bearing: §10 keeps
 /// `block.replace_body` forever, applied as a whole-document replacement through
@@ -180,7 +172,7 @@ struct MoveBlock
 };
 
 /// `block.set_deleted` (§4.8). A boolean setter rather than a `delete`, because
-/// its inverse is itself with the flag negated and it leaves content retained
+/// its inverse restores the previous flag and it leaves content retained
 /// rather than erased — which is what lets anything anchored to the block keep
 /// resolving. Deleting a block does not delete its replies; they stay anchored
 /// to the tombstone.
@@ -224,41 +216,15 @@ bool isInvertible(OperationType type);
 // ---------------------------------------------------------------------------
 // Batches (§7.1)
 // ---------------------------------------------------------------------------
-/// A batch of operations submitted atomically: all applied, or none.
-///
-/// `batchId` is a deterministic content hash of the batch's contents, not a
-/// random id. XEP-0198 §4 concedes "there is no way to prevent" duplicate
-/// resend, and a random id only dedupes retries inside one process's lifetime;
-/// a content hash also dedupes a batch retried from a restored backup or after
-/// a crash. The host MUST treat a repeated `batchId` as success and return the
-/// original result.
+/// A submission committed atomically. Its id identifies intent, not content.
+/// Persist the id with pending work and reuse it unchanged on retry (§7.1).
 struct OperationBatch
 {
     ConversationId conversation;
     QString batchId;
     QList<Operation> operations;
 
-    /// Builds a batch and computes its content hash.
-    ///
-    /// Builds a batch and assigns it a `batchId`.
-    ///
-    /// **The id identifies a *submission*, not the content.** That distinction is
-    /// load-bearing and was got wrong first: a pure content hash makes two genuinely
-    /// different submissions indistinguishable, because the same operations can
-    /// legitimately be sent twice with different intent. Re-adding a participant
-    /// that was just removed serialises to exactly the same bytes as adding them
-    /// the first time, so the host saw the second as a *retry* of the first and
-    /// silently applied nothing. The rollback looked like it worked and nothing had
-    /// happened.
-    ///
-    /// So the id mixes a per-process submission counter with the content hash: two
-    /// `create` calls always differ, and a retry of *one* batch object reuses its
-    /// id, which is the property §7.1 actually needs.
-    ///
-    /// The canonical rendering behind `batchId` is provisional: T-002 owns the
-    /// frozen form, and nothing has ever persisted a batch id, so changing it
-    /// today costs nothing. The day something does persist one it is a wire
-    /// change, and that is the right time to stop.
+    /// Assigns a new UUIDv4 submission id, unique across processes and devices.
     static OperationBatch create(const ConversationId &conversation, const QList<Operation> &operations);
 
     bool isEmpty() const { return operations.isEmpty(); }

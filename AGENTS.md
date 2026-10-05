@@ -3,12 +3,9 @@
 > **This file is the contract.** `CLAUDE.md` is a one-line pointer to it. If you
 > are an agent, this is what you read. If you change it, change it here.
 >
-> **State of the world (2026-10-04):** stage 0 is **complete and green**. Specs,
-> schema, Qt scaffold, three seams, and a working event log with **40 conformance
-> tests passing and none skipped**. Stage 1 (the three-pane shell) has not
-> started. **Next task: T-101.** See
-> [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md) for where we are and
-> [`docs/ONBOARDING.md`](docs/ONBOARDING.md) if you are new to the project.
+> **State of the world:** see [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md).
+> Stage 0 includes the T-008 foundation repair; stage 1 has not started.
+> **Next task: T-101.** New here: read [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
 
 ---
 
@@ -147,9 +144,9 @@ cmake --build --preset dev -j 10        # always -j 10; serial builds are slow
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-Baseline 2026-10-04: **5/5 ctest targets pass**, of which `tst_eventlog` is 40
-cases with none skipped. `tst_seam_independence` is a CMake script that **fails the
-build** if a seam header reaches another seam or a non-allowlisted Qt header — it is
+Baseline after T-008: **7/7 ctest targets pass**; `tst_eventlog` and
+`tst_foundation` cover conformance plus isolation, restart and failure recovery. `tst_seam_independence` is a CMake script that **fails the
+required test suite** if a seam header reaches another seam or a non-allowlisted Qt header — it is
 a guard, not a test with a tolerance.
 
 `cmake --preset release` also configures and builds; it is checked, not assumed.
@@ -162,7 +159,7 @@ Established by T-005 and T-003. They go here and nowhere else.
 - Targets: `wavecore` (aliases `Wave::Core`) holds the three seams and links
   `Qt6::Core` **only** — no database, no widgets. `wavestore` (`Wave::Store`) holds
   the event log and links `Wave::Core` + `Qt6::Sql`. The dependency runs one way
-  only, and that is enforced by `tst_seam_independence`.
+  only, and the header boundary is guarded by `tst_seam_independence`.
 - `cmake --build --preset dev -j 10` — always pass `-j 10`; serial builds are slow
 - GUI tests need `QT_QPA_PLATFORM=offscreen`
 - `i18n()` for all user-visible strings; never a bare string literal in UI code

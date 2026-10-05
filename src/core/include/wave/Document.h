@@ -106,7 +106,7 @@ QString bodyWriteResultId(BodyWriteResult result);
 ///
 /// ## What may appear behind this interface
 ///
-/// A RGA buffer, an `IdList`, garbage-collection bookkeeping, a Lamport clock, a
+/// A shared text buffer, garbage-collection bookkeeping, a Lamport clock, a
 /// durable-format writer, a formatting tree, whatever the chosen engine needs.
 /// The engine's own types must not escape: `anchorAt` hands back *our*
 /// `Position` and an adapter maps `Crdt::Anchor` onto it inside the
@@ -178,8 +178,8 @@ public:
     ///
     /// Deliberately whole-body even after the CRDT arrives: §10 keeps
     /// `block.replace_body` forever as a compatibility operation, so this method
-    /// does not become a delta entry point. Intra-block edits go through the
-    /// engine's own path, added at stage 4.
+    /// does not become a delta entry point. Stage-4 edits require an
+    /// engine-neutral capability amendment under T-406; never bypass this seam.
     virtual BodyWriteResult setBody(const BlockId &block, Revision expectedRevision, const BlockBody &body) = 0;
 
     /// Takes an editor offset in `block` and returns a stable address for it.
@@ -197,8 +197,8 @@ public:
     /// without a server round-trip. That is the entire reason anchors are not
     /// integer offsets: Wave's offset-plus-version anchoring needed one.
     ///
-    /// A null `Position` resolves to 0, which is the consistent reading of "the
-    /// whole block" (§1).
+    /// A null `Position` resolves to 0 for an existing block. A missing block
+    /// reports Gone; unsupported nonempty positions report Stale.
     ///
     /// **Failure MUST be reported, never encoded as an offset.** A `Stale`
     /// position — one whose referent was collected or compacted — is not the same

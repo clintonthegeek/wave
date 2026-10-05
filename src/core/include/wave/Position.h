@@ -33,25 +33,24 @@ namespace Wave
 ///     the protocol, not of any engine. ADR 0004's integration rule 3 applies:
 ///     anything we persist must be our own encoding, versioned by us.
 ///   * No constructor from an engine type. `fromToken` is the only way in, and
-///     it rejects anything it does not recognise, so an unversioned token can
-///     never reach a log.
+///     it preserves unknown bytes for history verification. Adapters must
+///     report unsupported tokens as Stale, never reinterpret them.
 class Position
 {
 public:
     /// The version prefix of a serialised Position. Bump the digit and the
-    /// engine writes a new encoding; old tokens keep decoding to null, which
-    /// is the safe direction (§12: anchors remain valid while position is null).
+    /// adapter writes a new encoding. Unknown tokens remain non-null and intact;
+    /// an adapter that cannot resolve them must return Stale, never whole-block.
     static QByteArray versionPrefix();
 
     /// "The whole block." The overwhelmingly common case before stage 4.
     static Position null() { return Position(); }
 
-    /// Decodes a token previously produced by `token()`. An absent, empty or
-    /// unversioned token is the null Position rather than an error: a
-    /// conversation written before positions existed must still replay (§10).
+    /// Preserves a persisted token, including unknown encodings. Only absent or
+    /// empty means whole-block. Unknown nonempty tokens must resolve as Stale.
     static Position fromToken(const QByteArray &token);
 
-    bool isNull() const { return m_body.isEmpty(); }
+    bool isNull() const { return m_token.isEmpty(); }
 
     /// The canonical serialisation, or an empty QByteArray for the null
     /// Position. Opaque to callers.
@@ -67,9 +66,8 @@ private:
     // Private so that "no position" is only ever spelled `Position::null()`, and
     // so there is no default-constructed Position to accidentally anchor to.
     Position() = default;
-    explicit Position(const QByteArray &body) : m_body(body) { }
-
-    QByteArray m_body;
+    QByteArray m_body; // decoded payload for the current wrapper version only
+    QByteArray m_token; // preserved serialization, including unknown versions
 };
 
 /// Which side of the offset an anchor sticks to when the text around it moves.

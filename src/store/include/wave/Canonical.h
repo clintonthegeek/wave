@@ -147,24 +147,9 @@ HistoryHash genesisHash();
 /// implementations agree without agreeing on a UUID parser first.
 ThreadId threadIdForAnchor(const BlockId &anchor);
 
-/// `"t:" + first 16 hex of sha256(canonical bytes)`, truncated to 32 hex chars.
-///
-/// §7.1 calls a `batch_id` a *content hash of the sorted operation set*, so the
-/// operations are sorted by their `(type name, canonical payload bytes)` before
-/// hashing. Two consequences, both intended: a batch retried after being
-/// reassembled in a different order is recognised as the same batch, and two
-/// batches that differ only in the order of the same set of operations are the
-/// same batch — which is what "set" means in the sentence, and which is safe
-/// because §7.1's commit is atomic, so order within a batch cannot produce a
-/// different committed history. It does mean order-*sensitive* operations inside
-/// one batch need care: `block.insert {after: X}` where `X` is created earlier in
-/// the same batch relies on §7.1's per-operation validation seeing its
-/// predecessor, which `HostValidator` arranges.
-///
-/// This is deliberately **not** `OperationBatch::batchId`, which hashes a
-/// QDataStream rendering. That one is process-local and provisional; a batch id
-/// that reaches the log has to be recomputable by a second implementation.
-QString batchId(const ConversationId &conversation, const QList<Operation> &operations);
+/// SHA-256 over the conversation and ordered operation contents. This guards
+/// against changing the intent behind an existing id; it is NOT a submission id.
+QString batchContentHash(const ConversationId &conversation, const QList<Operation> &operations);
 
 // ---------------------------------------------------------------------------
 // The JSON primitives the rules above are written in terms of. Exposed because

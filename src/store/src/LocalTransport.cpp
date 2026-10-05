@@ -6,6 +6,7 @@
 
 #include <QLoggingCategory>
 #include <QSqlDatabase>
+#include <algorithm>
 
 namespace Wave
 {
@@ -15,11 +16,8 @@ namespace
 Q_LOGGING_CATEGORY(lcLocalTransport, "wave.transport.local")
 }
 
-/// Deliberately a fixed clock until a caller sets one. A log assembled from a
-/// wall clock cannot be reproduced byte-for-byte, and §9.1's hash chain means a
-/// test that varies by a millisecond per run cannot assert on history hashes at
-/// all. A host that has no opinion about time yet (stage 1 has exactly one
-/// process and one user) says so rather than inventing an answer.
+/// A zero override lets EventStore stamp its host wall clock. Tests can set a
+/// nonzero value for byte-reproducible history.
 static constexpr qint64 kUnsetHostClock = 0;
 
 LocalTransport::LocalTransport(EventStore &store, QObject *parent)
@@ -73,11 +71,13 @@ ConversationProjection &LocalTransport::projectionFor(const ConversationId &conv
 {
     auto it = m_projections.find(conversation.value);
     if (it == m_projections.end()) {
-        ProjectionState state =
-            ConversationProjection::replayTo(m_store, conversation, m_store.lastSeq(conversation));
-        it = m_projections.emplace(conversation.value,
-                                   std::make_unique<ConversationProjection>(connection(), std::move(state)))
-                 .first;
+        auto projection = std::make_unique<ConversationProjection>(connection(), ProjectionState{});
+        projection->rebuild(m_store, conversation);
+        it = m_projections.emplace(conversation.value, std::move(projection)).first;
+    } else if (!it->second->lastError().isEmpty()) {
+        // A failed cache rebuild is retryable once the underlying SQL failure
+        // clears. Do not retain an unusable cache forever.
+        it->second->rebuild(m_store, conversation);
     }
     return *it->second;
 }
@@ -90,16 +90,16 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
     // `BlockAlreadyExists` — the operation is not wrong, it has already been done.
     // Idempotency is a property of the batch id, so it is decided by the id.
     if (const auto existing = m_store.batchRecord(batch.batchId, actor)) {
-        if (existing->committed()) {
-            // The original per-operation sequence numbers, which is what §7.1 means
-            // by "return the original result" — not a fresh evaluation against a
-            // world that has moved since.
-            QList<OperationOutcome> replayed;
-            for (qsizetype seq = existing->firstSeq.value; seq <= existing->lastSeq.value; ++seq) {
-                replayed.append(Applied{Seq{seq}});
-            }
-            return replayed;
+        if ((!existing->conversation.isNull() && existing->conversation != batch.conversation)
+            || (!existing->contentHash.isEmpty()
+                && existing->contentHash != Canonical::batchContentHash(batch.conversation, batch.operations))) {
+            return QList<OperationOutcome>(batch.operations.size(), Refusal::instance());
         }
+        if (existing->outcomes.size() != batch.operations.size()) {
+            return QList<OperationOutcome>(batch.operations.size(),
+                Failed{QStringLiteral("retained receipt does not match operation count"), false});
+        }
+        return existing->outcomes;
     }
 
     QList<OperationOutcome> outcomes;
@@ -118,13 +118,20 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
     // then exists in the log and in every replay, but not in the live tables, which
     // is exactly how "replay disagrees with live" happens.
     ConversationProjection &projection = projectionFor(batch.conversation);
+    if (!projection.lastError().isEmpty()) {
+        return QList<OperationOutcome>(batch.operations.size(), Failed{projection.lastError(), true});
+    }
     ProjectionState working = projection.state();
 
     QList<Event> staged;
     staged.reserve(batch.operations.size());
 
     for (const Operation &operation : batch.operations) {
-        const OperationOutcome outcome = HostValidator::validate(operation, actor, working);
+        const auto *create = std::get_if<CreateConversation>(&operation);
+        const OperationOutcome outcome = create && create->conversation != batch.conversation
+            ? OperationOutcome{Rejected{Rejected::Reason::MalformedIdentifier,
+                QStringLiteral("create identity does not match batch conversation")}}
+            : HostValidator::validate(operation, actor, working);
         outcomes.append(outcome);
 
         if (!std::holds_alternative<Applied>(outcome)) {
@@ -148,6 +155,7 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
         event.operation = operation;
         // `occurred_at` is a client clock and informational only (§2); the host
         // stamps its own into `recorded_at` at append.
+        event.seq = Seq{working.seqHighWater.value + 1};
         staged.append(event);
         working = ConversationProjection::throwaway(working).apply(event);
     }
@@ -156,6 +164,19 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
     // commits nothing, and the batch is recorded so a retry gets this same
     // answer rather than a fresh evaluation against a world that has moved.
     if (!HostValidator::commits(outcomes) || staged.isEmpty()) {
+        const bool refused = std::any_of(outcomes.cbegin(), outcomes.cend(), [](const auto &outcome) {
+            return std::holds_alternative<Refusal>(outcome);
+        });
+        for (auto &outcome : outcomes) {
+            if (refused) {
+                outcome = Refusal::instance();
+            } else if (std::holds_alternative<Applied>(outcome)) {
+                outcome = Rejected{Rejected::Reason::BatchAborted, QStringLiteral("batch did not commit")};
+            }
+        }
+        if (const auto failure = m_store.recordBatchOutcome(batch, actor, m_hostClock, outcomes)) {
+            return QList<OperationOutcome>(batch.operations.size(), *failure);
+        }
         return outcomes;
     }
 
@@ -188,6 +209,12 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
     // `seq == 0`. Folding those writes a projection whose sequence numbers are all
     // zero, and the divergence only shows up later as "replay disagrees with live".
     projection.applyAll(appended.committed);
+    if (!projection.lastError().isEmpty()) {
+        // History is already committed: acknowledge it, invalidate the cache and
+        // repair it on next use. Never ask the caller to undo a durable edit.
+        qCWarning(lcLocalTransport) << "projection update failed:" << projection.lastError();
+        m_projections.erase(batch.conversation.value);
+    }
 
     // Replace the provisional `Applied`s with the sequence numbers the store
     // actually assigned. A repeat batch (§7.1) hands back the original
@@ -238,7 +265,7 @@ void LocalTransport::submit(const OperationBatch &batch)
     if (!m_store.isOpen()) {
         Q_EMIT batchResolved(batch.conversation,
                              batch.batchId,
-                             QList<OperationOutcome>{Failed{QStringLiteral("store is not open")}});
+                             QList<OperationOutcome>(batch.operations.size(), Failed{QStringLiteral("store is not open")}));
         return;
     }
 
