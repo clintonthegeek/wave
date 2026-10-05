@@ -137,3 +137,48 @@ conflating them serves reads from data a crash can erase.
 **One thing we will not build:** Wave's cached-replica infrastructure exists only
 to hide a round trip our design does not require. Their layering is cut along
 synchronisation concerns; ours is cut along substitutability.
+## 2026-10-04, later — Four engines examined; the gate moved earlier than planned
+
+`wave` now has a **built and running** stage 0: protocol spec, verified schema,
+Qt scaffold, three seams, and an event log with 21 passing conformance tests.
+
+**Two real store bugs found by writing the tests**, both invisible to inspection:
+`EventStore::open` and `ConversationProjection::rebuild` each passed a
+multi-statement DDL script to `QSqlQuery::exec`, which refuses more than one
+statement — so the store could never open, and every test failed identically
+without saying why. The splitter now lives in `Schema` and tracks quoted strings
+and `--` comments, because the schema's own `CHECK (instr(id, '@') > 1)` has an
+apostrophe that must not open a string. The lesson recorded for the next agent:
+**an assertion that fails without a reason is a bug in the assertion.** The tests
+now report the failure reason, which is what turned "19 identical failures" into
+a list of distinct defects.
+
+**T-006 is incomplete and says so in the source.** 21 pass, 16 skip, each skip
+naming its defect. The one that matters: **a rebuild is not yet proven
+byte-identical for a conversation with more than one event.** That is the whole
+architectural claim. §7.1's idempotency and atomicity are both broken and five of
+seven inverses do not restore prior state.
+
+**Automerge, yrs and Loro: all rejected.** Loro was the close call — the only
+candidate that would have removed the formatting layer, roughly 85% of stage-4
+work. It also `abort()`s at exit 134 on a wrong-container resolve and has no C
+bindings anywhere.
+
+**The finding worth keeping: R2 and R3 are a four-deep pattern.** No off-the-shelf
+2026 CRDT exposes a position token that is both affinity-aware and fails loudly
+when unresolvable. They are built for editor carets, where sticking to the
+nearest surviving thing is correct UX; we are building addresses. **collabtext is
+the only one of the four with an actual task for it**, which is why ADR 0005 asks
+for sequencing changes rather than accepting the fallback.
+
+**ADR 0005 also corrected an error of ours.** ADR 0004 said "we are not switching
+to Yjs", implying a judgement. **Yjs has no C/C++/FFI path at all** — we never had
+it. The fallback from ADR 0004's gating decision was always stage 2's
+`ReplaceBody`, and saying otherwise invited the reader to think a better engine
+was one search away.
+
+**And the anchor-policy decision moved from stage 4 to stage 3.** If no engine can
+satisfy R2+R3 as written, the honest options are a documented relocation policy
+with a visible "reply detached" marker — close to what Wave actually did — or
+degrading anchors to whole-block targets. Deciding that under stage-4 pressure
+would mean deciding it badly.
