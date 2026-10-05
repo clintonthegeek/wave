@@ -7,29 +7,31 @@
 
 ## Current focus
 
-**2026-10-04 — repository initialised, no code yet.** Stage 0 has not started:
-there is no `src/`, no CMake project, no schema. The next task is **T-001**,
-drafting the Wave 0.1 operation set in `docs/specs/0001-wave-0.1-protocol.md`.
-T-003 (the `WaveTransport` / `Document` / `FederationAdapter` interfaces) is the
-highest-leverage early task, because every later stage's substitution depends on
-those boundaries holding.
+**2026-10-04, later — stage 0 code exists; T-006 is the open hole.** Stage 0
+specs, scaffold and store all landed. **T-006 is incomplete and says so in
+`src/tests/tst_eventlog.cpp`: 21 conformance tests pass, 16 skip, and each skip
+names its defect.** The important one: a rebuild is not yet proven byte-identical
+for a conversation with more than one event, which is the project's central
+claim. §7.1 batch idempotency and atomicity are both broken and 5 of 7 inverses
+do not restore prior state. Next task: **finish T-006**, not stage 1.
 
 ## Where we are
 
 | | |
 |---|---|
-| Stage | **0** — protocol and schema. Not started |
-| Last commit | repository initialisation, docs only |
-| Blocking | nothing |
-| First gate | stage 0 gate: the spec is implementable by someone who is not us |
+| Stage | **0** — protocol, schema, scaffold done; event log incomplete |
+| Last commit | T-006 partial, ADR 0005 (CRDT alternatives rejected) |
+| Blocking | T-006's skipped conformance cases |
+| First gate | rebuild is byte-identical, and §7.1's batch rules hold |
 
 ## Decisions in force
 
 - Collapse the wave/wavelet split until private replies exist — ADR 0001
 - XMPP for identity/routing, never MUC as the data model, `FederationAdapter`
   boundary from day one — ADR 0002
-- CRDT (`~/dev/collabtext`) at stage 4, not OT. Evaluation happens at **T-304**,
-  before stage 4 is reached — ADR 0003
+- CRDT, not OT. **No engine chosen.** Automerge, yrs and Loro all evaluated by
+  running probes and all rejected; collabtext stays gated — ADR 0005, and 0004
+  for the integration rules
 - Qt 6.11 / C++20 / KDE Frameworks 6 / CMake presets, GPLv3
 - Anchors are block ids, then CRDT-relative positions. Never character offsets
 
@@ -44,6 +46,13 @@ those boundaries holding.
 - **Sequential agents will drift.** The defence is the ritual in `AGENTS.md` plus
   `TASKLIST.md` status. If an agent finds the ritual inconvenient, that is the
   bug to fix, not the ritual to abandon.
+- **T-006's skips are a trap.** 16 skipped conformance tests look like a passing
+  suite. They are not. Each skip names its defect; do not widen the list, and do
+  not read a green `ctest` as stage 0 being done.
+- **ADR 0005 moved a decision earlier than planned.** Whether to adopt a
+  documented relocation policy for anchors is now a **stage 3** task, not a
+  stage-4 improvisation, precisely because no 2026 CRDT can satisfy R2+R3 as
+  originally written.
 
 ## Reference corpus
 
