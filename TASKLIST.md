@@ -51,12 +51,14 @@ disagree, the roadmap is right; fix this file.
   *Why it matters:* the transport leaking upward is the failure mode ADR 0002
   exists to prevent. Cheap now, a rewrite later.
 
-- [~] **T-004 — State the evolution path explicitly.**
-  A section in T-001's spec (or its own note) showing, operation by operation, how
-  it changes when CRDT deltas arrive at stage 4 and when XMPP federation arrives at
-  stage 7 — with the data-model breaks that must *not* happen.
+- [x] **T-004 — State the evolution path explicitly.**
+  `docs/specs/0003-wave-0.1-evolution-path.md` — operation by operation, what
+  changes when CRDT deltas arrive at stage 4 and XMPP federation at stage 7, with
+  the data-model breaks that must *not* happen, plus the seven-question audit the
+  stage-gate review runs.
   *Done when:* a reviewer can point at each later stage and say which stage-0
-  decision constrains it.
+  decision constrains it. **Done 2026-10-04.** Note it also fixed a dangling link:
+  the protocol spec referenced this file before it existed.
 
 - [~] **T-005 — Scaffold the Qt project.**
   CMake presets (`dev`, `release`), C++20, Qt 6.11, KDE Frameworks 6, `AGENTS.md`
