@@ -36,7 +36,8 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-**Stage 0 complete and green. Stage 1 not started. Next task: T-101.**
+**Stage 0 complete. Stage 1 started: the three-pane shell exists. Next task:
+T-102, the block model and local store.**
 
 ```bash
 cmake --preset dev
@@ -44,7 +45,8 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-7/7 targets pass; event-log 40 + foundation 31 QtTest results, none skipped.
+8/8 targets pass; shell 26 + mainwindow 6 + seams 13 + event-log 40 + foundation 31
+QtTest results, none skipped.
 
 ## Reading order
 
@@ -78,6 +80,7 @@ Read in this order. Do not skip to the code — the ordering *is* the argument.
 | [0004](adr/0004-crdt-engine-gated-not-chosen.md) | The engine integration rules *(superseded, rules retained)* |
 | [0005](adr/0005-crdt-alternatives-rejected.md) | Historical engine evaluation; collabtext remains gated |
 | [0006](adr/0006-foundation-contracts.md) | Manifest owns order; reliable retries/recovery; explicit CRDT compatibility gates |
+| [0007](adr/0007-gui-reads-through-a-conversation-source.md) | The GUI reads through `ConversationSource`, never through storage |
 
 ### Correspondence
 
@@ -96,9 +99,9 @@ Digests live in [`reference-notes/`](reference-notes/); research reports in
 [`reference-notes/reports/`](reference-notes/reports/). You do not need the raw
 specs for most tasks.
 
-## The three seams
+## The four seams
 
-`wavecore` holds three abstractions and links `Qt6::Core` only — no database, no
+`wavecore` holds four abstractions and links `Qt6::Core` only — no database, no
 widgets:
 
 - **`WaveTransport`** — how operations travel. `LocalTransport` (stage 1),
@@ -106,10 +109,26 @@ widgets:
 - **`Document`** — block content and within-block anchor resolution.
   `WholeDocumentDocument` (1–3), a CRDT later (4).
 - **`FederationAdapter`** — provider-to-provider. A no-op until stage 7.
+- **`ConversationSource`** — what the GUI reads: the wave list, one open
+  conversation, and the change notice that invalidates both. ADR 0007.
+  `EmptyConversationSource` now, `StoreConversationSource` at T-102.
 
-**If a change requires conversation-model code to know what transport or engine it
-is talking to, the boundary is wrong.** Fix the boundary; do not work around it.
-`tst_seam_independence` fails the required tests if a seam header reaches another seam.
+**If a change requires conversation-model or GUI code to know what transport,
+engine or store it is talking to, the boundary is wrong.** Fix the boundary; do not
+work around it. `tst_seam_independence` fails the required tests if a seam header
+reaches another seam, and it names `EventStore.h` in the read side separately,
+because "the middle pane is a database view" is the exact failure ADR 0007 prevents.
+
+## The shell
+
+`src/shell/` is `waveshell` (`Wave::Shell`): the window and the three panes, with
+only `ShellWindow.h` exported. It links `Wave::Core` and Qt Widgets and deliberately
+does **not** link `Wave::Store`. `main.cpp` constructs the source and injects it, so
+construction policy stays out of the widget layer and the tests drive the same wiring
+the application runs.
+
+Read `src/tests/tst_shell.cpp` next. It is where T-101's real behaviour is, and the
+comments explain the three defects the tests found rather than just the passing state.
 
 ## Two things that will waste your time if nobody tells you
 
@@ -152,12 +171,14 @@ explicit delta-aware reader/export path (ADR 0006 and evolution §2).
 
 ```text
 src/
-├── core/          wavecore — the three seams and the vocabulary types
+├── core/          wavecore — the four seams and the vocabulary types
 │   ├── include/wave/   public headers (Types, Position, Operation, Event, …)
 │   └── src/            implementations
 ├── store/         wavestore — the event log, the reducer, LocalTransport
-├── app/           the `wave` executable. Stage 0 has a window and nothing else
-└── tests/         tst_seams, tst_seam_independence, tst_eventlog
+├── shell/         waveshell — MainWindow and the three panes. No Wave::Store
+├── app/           the `wave` executable: main.cpp and nothing else
+└── tests/         tst_seams, tst_seam_independence, tst_eventlog, tst_foundation,
+                   tst_shell, tst_mainwindow
 ```
 
 `src/core/README.md` states the seam rules in one place. Read it before adding
@@ -166,4 +187,5 @@ anything that crosses a boundary.
 Start with `src/tests/tst_eventlog.cpp`. It is the specification made executable,
 together with `tst_foundation.cpp`. The latter covers multiple conversations,
 process boundaries, schema upgrades, inversion variants and SQL failure recovery.
-Counts describe coverage; they do not establish unbuilt network/CRDT guarantees.
+Then read `tst_shell.cpp` for how the GUI is expected to behave. Counts describe
+coverage; they do not establish unbuilt network/CRDT guarantees.

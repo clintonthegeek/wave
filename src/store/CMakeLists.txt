@@ -6,7 +6,7 @@
 # log is the one place a QSqlDatabase is allowed to exist, so it lives here.
 #
 # The dependency runs one way only: wavestore knows about wavecore's vocabulary
-# types and its three seams, and wavecore knows nothing about storage. A seam
+# types and its four seams, and wavecore knows nothing about storage. A seam
 # that needed SQLite would be a seam that had stopped being a seam.
 
 set(wavestore_PUBLIC_HEADERS

@@ -1,4 +1,4 @@
-# wavecore — the three seams, and nothing else
+# wavecore — the four seams, and nothing else
 #
 # This target deliberately contains no conversation model, no event log and no
 # storage. It holds the vocabulary types the protocol spec names, the three
@@ -13,8 +13,14 @@ set(wavecore_PUBLIC_HEADERS
     include/wave/WaveTransport.h
     include/wave/Document.h
     include/wave/FederationAdapter.h
+    include/wave/ConversationSource.h
+    # Navigation filtering over the read side's summaries. In wavecore rather than
+    # in the shell so "which waves are in my inbox" has exactly one
+    # implementation and is testable without a widget.
+    include/wave/ConversationFilter.h
     include/wave/WholeDocumentDocument.h
     include/wave/LocalFederationAdapter.h
+    include/wave/EmptyConversationSource.h
 )
 
 add_library(wavecore STATIC
@@ -26,8 +32,11 @@ add_library(wavecore STATIC
     src/WaveTransport.cpp
     src/Document.cpp
     src/FederationAdapter.cpp
+    src/ConversationSource.cpp
+    src/ConversationFilter.cpp
     src/WholeDocumentDocument.cpp
     src/LocalFederationAdapter.cpp
+    src/EmptyConversationSource.cpp
 )
 add_library(Wave::Core ALIAS wavecore)
 

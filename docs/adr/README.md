@@ -13,6 +13,7 @@ advice.** If your change contradicts one, stop and follow the
 | [0005](0005-crdt-alternatives-rejected.md) | CRDT alternatives rejected; the gate itself needs revisiting | accepted |
 
 | [0006](0006-foundation-contracts.md) | Foundation contracts before stage 1 | accepted |
+| [0007](0007-gui-reads-through-a-conversation-source.md) | The GUI reads through `ConversationSource`, not storage | accepted |
 
 ## How to write one
 

@@ -4,8 +4,8 @@
 > are an agent, this is what you read. If you change it, change it here.
 >
 > **State of the world:** see [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md).
-> Stage 0 includes the T-008 foundation repair; stage 1 has not started.
-> **Next task: T-101.** New here: read [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
+> Stage 0 passed its gate and T-008 repaired the foundations; stage 1 is under
+> way. **Next task: T-102.** New here: read [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
 
 ---
 
@@ -65,11 +65,11 @@ In this order. Do not skip to the code.
 
 ## Rules that are not negotiable
 
-**The interfaces are the product.** `WaveTransport`, `Document` and
-`FederationAdapter` (T-003) are what let hard subsystems be swapped
-underneath. If your change requires the conversation model to know what transport
-or engine it is talking to, **the boundary is wrong — fix the boundary.** Do not
-work around it.
+**The interfaces are the product.** `WaveTransport`, `Document`,
+`FederationAdapter` (T-003) and `ConversationSource` (T-101, ADR 0007) are what
+let hard subsystems be swapped underneath. If your change requires the
+conversation model to know what transport, engine or store it is talking to,
+**the boundary is wrong — fix the boundary.** Do not work around it.
 
 **Never mutate state outside the event log.** The log is canonical; snapshots
 are a cache over replay. Any code path that writes conversation state without
@@ -156,10 +156,13 @@ a guard, not a test with a tolerance.
 Established by T-005 and T-003. They go here and nowhere else.
 
 - C++20, Qt 6.11, KDE Frameworks 6, CMake presets `dev` and `release`
-- Targets: `wavecore` (aliases `Wave::Core`) holds the three seams and links
+- Targets: `wavecore` (aliases `Wave::Core`) holds the four seams and links
   `Qt6::Core` **only** — no database, no widgets. `wavestore` (`Wave::Store`) holds
-  the event log and links `Wave::Core` + `Qt6::Sql`. The dependency runs one way
-  only, and the header boundary is guarded by `tst_seam_independence`.
+  the event log and links `Wave::Core` + `Qt6::Sql`. `waveshell` (`Wave::Shell`)
+  holds the window and the three panes, links `Wave::Core` + `Qt6::Widgets`, and
+  **must not** link `Wave::Store` — if it needs to, the read boundary is wrong.
+  The dependency runs one way only, and the header boundary is guarded by
+  `tst_seam_independence`.
 - `cmake --build --preset dev -j 10` — always pass `-j 10`; serial builds are slow
 - GUI tests need `QT_QPA_PLATFORM=offscreen`
 - `i18n()` for all user-visible strings; never a bare string literal in UI code

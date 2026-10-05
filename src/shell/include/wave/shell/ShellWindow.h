@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "wave/ConversationSource.h"
+
+#include <QMainWindow>
+
+#include <optional>
+
+// The panes are forward-declared and handed back by pointer. A consumer of the
+// shell asks the window for its panes; it does not include them, construct them or
+// arrange them itself. That is what keeps "the three panes are wired to the source
+// in one place" a property rather than a convention — the accessors are the only
+// way in, and the window is what built them.
+//
+// It also means the pane headers stay private to the shell. Nothing outside this
+// library can subclass or reassemble the layout, so a consumer cannot build a
+// two-pane window and call it the shell.
+class QSplitter;
+
+namespace Wave
+{
+
+class ConversationListPane;
+class ConversationPane;
+class NavigationPane;
+
+/// The stage-1 shell: navigation left, conversation list and inbox in the middle,
+/// the open conversation right.
+///
+/// ## Why it takes a source rather than making one
+///
+/// `main.cpp` constructs the source and outlives the window. That keeps
+/// construction policy out of the widget layer, and it is what lets `tst_shell`
+/// drive the real wiring through a synthetic source — the same path the
+/// application uses, rather than a parallel one that only the test can reach.
+///
+/// A null source is legal and renders the empty state, because "no conversations"
+/// is a state and not a failure.
+///
+/// ## Why a splitter
+///
+/// Wave's three columns were resizable, and a reader's window size is not knowable
+/// at construction. Each pane also keeps a minimum width, so no column can be
+/// dragged to an unlabelled sliver.
+class MainWindow : public QMainWindow
+{
+    Q_OBJECT
+
+public:
+    /// Takes a source it does not own. `source` must outlive the window.
+    explicit MainWindow(ConversationSource *source, QWidget *parent = nullptr);
+    ~MainWindow() override;
+
+    NavigationPane *navigationPane() const { return m_navigation; }
+    ConversationListPane *conversationListPane() const { return m_list; }
+    ConversationPane *conversationPane() const { return m_conversation; }
+
+    /// The conversation currently open, or nothing.
+    std::optional<ConversationId> openConversation() const { return m_open; }
+
+    /// Opens `conversation`, updating both panes. The one place the selection and
+    /// the right pane are set together, so they cannot disagree.
+    void openConversationIn(const std::optional<ConversationId> &conversation);
+
+    ConversationSource *source() const { return m_source; }
+
+    /// The status bar's current text. Exposed so a test asserts what the user is
+    /// told about what is behind the window, rather than trusting that a message
+    /// was posted.
+    QString statusText() const;
+
+private:
+    void buildUi();
+    void onConversationActivated(const ConversationId &conversation);
+    void onSourceChanged();
+
+    ConversationSource *m_source = nullptr;
+    QSplitter *m_splitter = nullptr;
+    NavigationPane *m_navigation = nullptr;
+    ConversationListPane *m_list = nullptr;
+    ConversationPane *m_conversation = nullptr;
+    std::optional<ConversationId> m_open;
+};
+
+} // namespace Wave

@@ -1,6 +1,6 @@
 # The seam tests and the harness.
 #
-# Everything here is about the three interfaces holding, not about the protocol
+# Everything here is about the four interfaces holding, not about the protocol
 # working: that each is abstract, that each can be implemented on its own, and
 # that the types make §7.3's rules impossible to violate by accident.
 
@@ -22,15 +22,37 @@ add_test(NAME tst_seam_independence
 
 # The window has to exist and has to carry the dev identity; a stage-0 build with
 # no runnable binary is not a scaffold.
+# The window, through the library the executable uses. Stage 0 injected
+# MainWindow.cpp by hand, which meant the test compiled a hand-written copy of the
+# executable's source list — the same class of harness bug that made a scratch
+# connection read the previous test's database. Linking Wave::Shell removes the
+# possibility of the two drifting.
 add_executable(tst_mainwindow tst_mainwindow.cpp)
-target_link_libraries(tst_mainwindow PRIVATE Wave::Core Qt6::Widgets Qt6::Test KF6::I18n)
-target_sources(tst_mainwindow PRIVATE ${CMAKE_SOURCE_DIR}/src/app/MainWindow.cpp)
-if(WAVE_DEV_BUILD)
-    target_compile_definitions(tst_mainwindow PRIVATE WAVE_DEV_BUILD)
-endif()
-target_include_directories(tst_mainwindow PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+target_link_libraries(tst_mainwindow PRIVATE Wave::Shell Qt6::Widgets Qt6::Test)
 add_test(NAME tst_mainwindow COMMAND tst_mainwindow)
 set_tests_properties(tst_mainwindow PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# The three-pane shell's behaviour. This is the T-101 suite and it is where the
+# shell's real wiring is checked: panes present and ordered, the empty state
+# honest, and selection/search/inbox filtering exercised end to end through a
+# synthetic ConversationSource — the same path `main.cpp` uses.
+add_executable(tst_shell tst_shell.cpp)
+target_link_libraries(tst_shell PRIVATE
+    Wave::Shell
+    Wave::Core
+    Qt6::Widgets
+    Qt6::Test
+    KF6::I18n
+)
+# The pane headers are private to the shell library by design; this test includes
+# them to assert on pane behaviour, so it needs the same private include path the
+# shell's own sources use.
+target_include_directories(tst_shell PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/shell/src
+    ${CMAKE_SOURCE_DIR}/src/shell/include/wave/shell
+)
+add_test(NAME tst_shell COMMAND tst_shell)
+set_tests_properties(tst_shell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # The protocol conformance suite (spec §11). Needs the store, since that is
 # where the event log and the reducer live.

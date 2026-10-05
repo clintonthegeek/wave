@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "MainWindow.h"
-
 #include <KAboutData>
 #include <KLocalizedString>
 
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QIcon>
+
+#include "wave/ConversationSource.h"
+#include "wave/EmptyConversationSource.h"
+#include "wave/shell/ShellWindow.h"
 
 namespace
 {
@@ -21,9 +23,7 @@ namespace
 ///     dev       ~/.config/wave-dev    ~/.local/share/wave-dev
 ///
 /// so a debug build cannot read, migrate or corrupt a released build's
-/// conversations. `MainWindow` appends the matching "[Dev]" title. Nothing here
-/// creates those directories; the store (T-002) will, and until then a dev build
-/// leaves nothing behind.
+/// conversations. `ShellWindow` appends the matching "[Dev]" title.
 QString componentName()
 {
 #ifdef WAVE_DEV_BUILD
@@ -79,7 +79,17 @@ int main(int argc, char *argv[])
     parser.addOption(selfTestOption);
     parser.process(app);
 
-    MainWindow window;
+    // The source is constructed here and outlives the window, which is the whole
+    // point of injecting it (ADR 0007): construction policy stays out of the widget
+    // layer, and T-102 replaces this one line with a store-backed source without
+    // touching the shell.
+    //
+    // `EmptyConversationSource` rather than a placeholder list of fake waves. There
+    // is no conversation model until T-102 and no block rendering until T-103, and
+    // an invented conversation is indistinguishable from a real one on screen.
+    Wave::EmptyConversationSource source;
+
+    Wave::MainWindow window(&source);
     window.show();
 
     if (parser.isSet(selfTestOption)) {

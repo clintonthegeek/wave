@@ -302,3 +302,79 @@ diagnosis, and spec/code disagreements need joint investigation. Neither the
 number of passing cases nor their green color proves an unbuilt feature. Startup
 replay cost, authenticated network reads, asynchronous optimistic delivery,
 outgoing persistence and engine compatibility remain explicit later-stage work.
+
+## 2026-10-05 — T-101: the shell reads through a source, and reads nothing else
+
+The three-pane shell needed a source for its rows, and `EventStore::conversations()`
+was one call away. Taking it would have made the middle pane a database view and
+shipped the wrong boundary at the moment it was cheapest to get right, so ADR 0007
+introduces `ConversationSource` as a fourth seam in `wavecore` and
+`EmptyConversationSource` as its honest stage-1 implementation.
+
+Three pressures drove that, and each one would have been a bug later rather than
+now. A conversation list is derived from *every* conversation the user participates
+in, so maintaining it from one conversation's `operationsDelivered` has no
+invalidation rule for the others — which is precisely the situation stage 2 creates
+when somebody else can change a wave this client is not watching. `unread` is a
+derived fact, and `wave-impetus.md` is explicit that it means activity past
+`last_seen_event_seq`, so a widget comparing two integers would turn T-110 into a UI
+bug; the source now answers it and the GUI only asks. And sort keys must never
+travel: `ConversationView` hands over ordered block ids, so no `SortKey` ends up one
+field away from a `QTreeWidget`.
+
+The seam count is now four, which is a real cost and is recorded as one in the ADR.
+It was accepted because the existing three cannot answer "what conversations exist
+and which are unread" without either asking the network a question whose answer is
+already on disk or turning the transport into a cache.
+
+Structurally, `MainWindow` moved out of `src/app` into a new `waveshell`
+(`Wave::Shell`) target with `main.cpp` reduced to construction. That is what lets
+`tst_mainwindow` and the new `tst_shell` exercise the same window the binary runs,
+instead of stage 0's hand-written copy of the executable's source list — the same
+class of harness bug that once made a scratch connection read the previous test's
+database. `waveshell` deliberately does not link `Wave::Store`, so the shell cannot
+reach SQLite even by accident.
+
+The right pane renders the conversation *header* and nothing else. Block rendering
+is T-103 and manifest structure is ADR 0006's, so doing either here would put it in
+the wrong task and produce something that looks like stage 1 while skipping the part
+that makes stage 1 hard. Its empty state names the missing task rather than saying
+"No messages yet", which would be a false statement — this build cannot render
+messages at all, which is a different fact from a conversation having none.
+
+Three defects were found by the tests rather than by reading, and each is a note
+worth keeping:
+
+- `NavigationPane::setFilter` assigned `m_filter` before moving the selection, so
+  the `currentChanged` handler saw no change and stayed silent. The pane moved, the
+  list did not. The fix is that only the handler writes `m_filter`.
+- The model emitted `selectionInvalidated` before `beginResetModel`, so a listener
+  asking the model what it now holds was answered from the pre-reset list and
+  concluded that a removed conversation was still there. Emitting after
+  `endResetModel` is load-bearing and is now commented as such.
+- The pane checked `currentIndex()` to decide whether its conversation survived a
+  rebuild. A model reset invalidates that index, so the check always said "nothing
+  selected". It now asks `rowOfConversation` and compares identities, which also
+  re-points the highlight when a filter or reorder moves the row.
+
+Two harness faults in the new test were found the same way, and both are recorded
+at their fix site: conversation ids were built with `leftJustified`, producing
+`1…00` instead of `0…01`, and the scripted source used `QHash::value`, which
+default-constructs a `ConversationView` and returns an *engaged* optional for every
+id — making "the source has content for this" true for a wave that has none.
+
+`ConversationFilter` lives in `wavecore` rather than in the shell so "which waves are
+in my inbox" has exactly one implementation and is testable without a widget, and
+the seam guard now knows an implementation may include the interface it implements
+by explicit mapping rather than by pattern. `CreatedByMe` is defined in the enum and
+handled by the filter but is not offered in the navigation pane: `ConversationSummary`
+carries no creator, so listing it would be a control that filters to nothing.
+
+Validation: dev configure and build with -j 10, all 8 ctest targets passed;
+tst_shell 26, tst_mainwindow 6, tst_seams 13, tst_eventlog 40, Foundation 31, zero
+failures or skips. Release configured and built with -j 10. `wave --self-test` exits
+0 under `QT_QPA_PLATFORM=offscreen`, and an offscreen grab of the real window was
+inspected to confirm three columns in Wave's order with honest empty states. The
+seam guard's self-test now covers six injected violations including the read side
+reaching for `EventStore.h`. No conversation is created, read or rendered by this
+task, so none of stage 1's content properties are established by it.

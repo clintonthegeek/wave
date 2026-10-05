@@ -102,9 +102,19 @@ later stage may and may not change.
 
 ## Stage 1 — The fake Wave
 
-- [ ] **T-101 — Three-pane shell.**
-  Navigation/search left, conversation list and inbox middle, open conversation
-  right. Read-only over empty state.
+- [x] **T-101 — Three-pane shell.** **Done 2026-10-05.** Navigation/search left,
+  conversation list and inbox middle, open conversation right. Read-only over empty
+  state. ADR 0007 adds `ConversationSource` as a fourth seam, so the shell reads
+  through `EmptyConversationSource` rather than through `EventStore`, and
+  `waveshell` deliberately does not link `Wave::Store`.
+  *Done when:* the window opens with three panes over `ConversationSource`
+  (ADR 0007); `EmptyConversationSource` renders an honest empty state with no
+  mock conversation; selection, search and inbox filtering are exercised end to
+  end through a synthetic source; the seam guard covers the read side.
+  *Evidence:* 8/8 ctest targets; shell 26 + mainwindow 6 QtTest results, none
+  skipped; dev/release builds; `--self-test` and an offscreen grab of the real
+  window inspected. No conversation is created, read or rendered — T-103 does
+  blocks, T-104 creates them.
 - [ ] **T-102 — Block model and local store.**
   Conversations, participants, blocks, anchors, read state — T-002's schema, with
   all writes going through the event log.

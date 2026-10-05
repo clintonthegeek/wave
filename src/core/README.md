@@ -1,28 +1,35 @@
-# wavecore — the three seams
+# wavecore — the four seams
 
 This directory is the only thing the conversation model is allowed to be built
-against. It contains the protocol's vocabulary, the three interfaces, and one
-trivial implementation of two of them.
+against. It contains the protocol's vocabulary, four interfaces, and one trivial
+implementation of each.
 
 ## The rule
 
-> The conversation model may depend on `WaveTransport`, `Document` and
-> `FederationAdapter`, and on nothing else that has a behaviour.
+> The conversation model may depend on `WaveTransport`, `Document`,
+> `FederationAdapter` and `ConversationSource`, and on nothing else that has a
+> behaviour.
 >
-> **If a change requires the conversation model to name a transport or an
-> engine, the boundary is wrong. Fix the boundary. Do not work around it.**
+> **If a change requires the conversation model or the GUI to name a transport,
+> an engine or a store, the boundary is wrong. Fix the boundary. Do not work
+> around it.**
 
-That is `AGENTS.md`'s first non-negotiable rule, and the reason these three
-headers exist at all rather than being written when the first real transport
-arrives. The interfaces cost almost nothing now and a rewrite later.
+That is `AGENTS.md`'s first non-negotiable rule, and the reason these four headers
+exist at all rather than being written when the first real transport arrives. The
+interfaces cost almost nothing now and a rewrite later.
 
-## The three
+## The four
 
 | Header | The seam | Implements now | Next |
 |---|---|---|---|
 | `wave/WaveTransport.h` | operations and events in and out of the authoritative host | `LocalTransport` (Wave::Store) | `WebSocketTransport` (T-202), `XmppTransport` (T-705) |
 | `wave/Document.h` | block content and positions within a block | `WholeDocumentDocument` | CRDT-backed (T-401) |
 | `wave/FederationAdapter.h` | invalidation notices between providers | `LocalFederationAdapter` | XMPP (T-706) |
+| `wave/ConversationSource.h` | what the GUI reads: the wave list, one open conversation, and change notices (T-101, ADR 0007) | `EmptyConversationSource` | `StoreConversationSource` (T-102) |
+
+`ConversationFilter.h` sits beside the read side rather than being a seam: it is
+the navigation filter rule, it takes and returns `ConversationSummary`, and it
+holds the only implementation of "which waves are in my inbox".
 
 Each header states, in its own doc comment, what may appear behind it and what
 must not. Read those before adding a method.
@@ -45,9 +52,15 @@ must not. Read those before adding a method.
   factories, neither of them "make me one" (§1.2).
 - **`body_format` is a closed registry.** There is no way to name a format the
   spec does not define (§4.5.3).
-- **The three headers do not include each other.** `tst_seam_independence` fails
-  the required test suite if one of them ever does; they share `Types.h`, `Position.h`,
-  `Operation.h` and `Refusal.h`, which are vocabulary and carry no behaviour.
+- **The four headers do not include each other.** `tst_seam_independence` fails
+  the required test suite if one of them ever does; they share `Types.h`,
+  `Position.h`, `Operation.h` and `Refusal.h`, which are vocabulary and carry no
+  behaviour. An implementation may include the interface it implements, and the
+  guard knows that mapping explicitly rather than by pattern.
+- **`ConversationSource` may not reach for storage.** It is the GUI's read side,
+  and `EventStore` is one call away — which is exactly why the guard names that
+  include separately: "the middle pane is a database view" is the specific failure
+  ADR 0007 exists to prevent.
 - **No order, no structure, no membership in `Document`.** Those live in the
   projection, because §4.7 is explicit that a move is a manifest event.
 
@@ -61,8 +74,13 @@ must not. Read those before adding a method.
   of events would be a second event log, and two event logs is the failure this
   project is about.
 - **A conversation model.** Stage 1 composes these seams with a manifest read
-  model exposing ordered block ids. That manifest owns structure/order (ADR 0006);
-  the GUI must never construct physical ordering keys.
+  model exposing ordered block ids, behind `ConversationSource`. That manifest owns
+  structure/order (ADR 0006); the GUI must never construct physical ordering keys,
+  which is why `ConversationView` carries no `SortKey`.
+- **Any store-backed source.** `EmptyConversationSource` reports nothing and that is
+  its whole job. `StoreConversationSource` arrives with T-102 and belongs in
+  `wavestore`, not here — this target links no SQL, which is what keeps the GUI from
+  reaching a database handle even by accident.
 
 ## Dependencies
 
