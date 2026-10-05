@@ -20,6 +20,7 @@
 #include "wave/EmptyConversationSource.h"
 #include "wave/shell/ShellWindow.h"
 
+#include "ConversationBody.h"
 #include "ConversationListModel.h"
 #include "ConversationListPane.h"
 #include "ConversationPane.h"
@@ -157,6 +158,55 @@ public:
         return view;
     }
 
+    /// Replaces `id`'s content with a root thread of `bodies` plus one reply thread
+    /// per entry in `repliesTo` (an index into `bodies`), the way the log folds them:
+    /// root blocks and reply threads are separate threads, joined only by the anchor.
+    ///
+    /// Built through the manifest's shape rather than through nested blocks on
+    /// purpose. A fixture that nested them would let a renderer that nested them pass,
+    /// which is the exact confusion T-103 exists to prevent.
+    ConversationView &setContent(const QString &id,
+                                 const QStringList &bodies,
+                                 const QList<int> &repliesTo = {})
+    {
+        ConversationView &view = mutateView(id);
+        view.threads.clear();
+
+        ThreadSummary root;
+        root.id = ThreadId{QStringLiteral("root")};
+        for (int i = 0; i < bodies.size(); ++i)
+            root.blocks.append(makeBlock(i, bodies.at(i)));
+        view.threads.append(root);
+
+        // §4.5.1: a reply thread's id is derived from its anchor block, so two replies
+        // to one block *share* a thread. Grouping here mirrors that, and reusing the
+        // same thread id for the same anchor is what makes it so.
+        QHash<int, int> threadForAnchor;
+        for (int i = 0; i < repliesTo.size(); ++i) {
+            const int anchor = repliesTo.at(i);
+            if (!threadForAnchor.contains(anchor)) {
+                const int index = view.threads.size();
+                ThreadSummary reply;
+                reply.id = ThreadId{QStringLiteral("t:reply%1").arg(anchor, 2, 10, QLatin1Char('0'))};
+                reply.anchorBlock = makeBlock(anchor, QString()).id;
+                threadForAnchor.insert(anchor, index);
+                view.threads.append(reply);
+            }
+            view.threads[threadForAnchor.value(anchor)]
+                .blocks.append(makeBlock(100 + i, QStringLiteral("reply to %1").arg(anchor + 1)));
+        }
+        return view;
+    }
+
+    static BlockSummary makeBlock(int n, const QString &body)
+    {
+        BlockSummary block;
+        block.id = BlockId{QStringLiteral("0000%1-4000-4000-8000-000000000000").arg(n, 4, 16, QLatin1Char('0'))};
+        block.body = body;
+        block.author = Actor{QStringLiteral("clinton@waves.local")};
+        return block;
+    }
+
 private:
     QList<ConversationSummary> m_conversations;
     QHash<QString, ConversationView> m_views;
@@ -190,6 +240,18 @@ private Q_SLOTS:
     void openingProgrammaticallyMovesTheSelection();
     void closingClearsBothPanes();
     void renameIsReflectedWithoutRestart();
+
+    // --- rendering blocks, T-103 ---
+    void rendersEveryBlockInManifestOrder();
+    void rendersNothingButAnEmptyStateForANewConversation();
+    void rendersAReplyIndentedUnderItsAnchor();
+    void rendersNestedRepliesAtIncreasingDepth();
+    void rendersRepliesAsSiblingsNotNestedWidgets();
+    void repliesSurviveTextInsertedBeforeTheirAnchor();
+    void rendersADeletedBlockStruckThroughAndKeepsItsIdentity();
+    void aDeletedAnchorStillShowsItsReply();
+    void clearsTheBodyWhenTheConversationCloses();
+    void reRendersWhenTheConversationChanges();
 
     // --- read state, protocol §6 ---
     void openingAConversationMarksItRead();
@@ -462,6 +524,266 @@ void TestShell::renameIsReflectedWithoutRestart()
                          .data(ConversationListModel::TitleRole)
                          .toString();
     QCOMPARE(row, QStringLiteral("Roadmap 2026"));
+}
+
+// ---------------------------------------------------------------------------
+// Rendering blocks, T-103
+// ---------------------------------------------------------------------------
+
+void TestShell::rendersEveryBlockInManifestOrder()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("first"), QStringLiteral("second"), QStringLiteral("third")});
+
+    window.openConversationIn(ConversationId{id});
+
+    const QList<RenderedBlock> rendered = window.conversationPane()->body()->rendered();
+    QCOMPARE(rendered.size(), 3);
+
+    // In the order the read side resolved, not the order the fixture happened to
+    // write. §1.2's `(sort_key, block_id COLLATE BINARY)` is a *total* order, so this
+    // is a fact two replicas must agree on — a renderer that reordered would look
+    // fine locally and diverge under replication.
+    const QStringList expected{QStringLiteral("first"), QStringLiteral("second"), QStringLiteral("third")};
+    for (int i = 0; i < rendered.size(); ++i) {
+        QVERIFY2(rendered.at(i).body == expected.at(i),
+                 qPrintable(QStringLiteral("rendered block %1 reads '%2', expected '%3'; the manifest order was not preserved")
+                                .arg(i)
+                                .arg(rendered.at(i).body, expected.at(i))));
+    }
+}
+
+void TestShell::rendersNothingButAnEmptyStateForANewConversation()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+
+    // A conversation that exists and has no blocks yet. §4.1 creates it; T-104 is what
+    // will put a contribution in it.
+    ConversationView &view = source.mutateView(id);
+    view.title = QStringLiteral("Fresh");
+    window.openConversationIn(ConversationId{id});
+
+    QCOMPARE(window.conversationPane()->body()->blockCount(), 0);
+    QVERIFY2(!window.conversationPane()->emptyStateText().isEmpty(),
+             "an empty conversation shows no explanation, so it is indistinguishable from a failed render");
+}
+
+void TestShell::rendersAReplyIndentedUnderItsAnchor()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("the anchor")}, {0});
+
+    window.openConversationIn(ConversationId{id});
+
+    const QList<RenderedBlock> rendered = window.conversationPane()->body()->rendered();
+    QCOMPARE(rendered.size(), 2);
+    QCOMPARE(rendered.at(0).depth, 0);
+    QVERIFY2(rendered.at(1).depth == 1,
+             qPrintable(QStringLiteral("a reply is at depth %1; it should be indented under its anchor")
+                            .arg(rendered.at(1).depth)));
+}
+
+void TestShell::rendersNestedRepliesAtIncreasingDepth()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+
+    // A reply to block 0, and a reply thread anchored to the *reply* block. §4.5.1
+    // allows a reply thread to hold a block that another thread anchors to, and depth
+    // is a function of that tree.
+    ConversationView &view = source.setContent(id, {QStringLiteral("root block")}, {0});
+    const BlockId replyBlock = view.threads.at(1).blocks.first().id;
+
+    ThreadSummary deeper;
+    deeper.id = ThreadId{QStringLiteral("t:deeper")};
+    deeper.anchorBlock = replyBlock;
+    BlockSummary nested;
+    nested.id = BlockId{QStringLiteral("00000099-4000-4000-8000-000000000000")};
+    nested.body = QStringLiteral("nested reply");
+    deeper.blocks.append(nested);
+    view.threads.append(deeper);
+
+    window.openConversationIn(ConversationId{id});
+
+    QCOMPARE(window.conversationPane()->body()->maxDepth(), 2);
+}
+
+void TestShell::rendersRepliesAsSiblingsNotNestedWidgets()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("root block")}, {0});
+
+    window.openConversationIn(ConversationId{id});
+    window.conversationPane()->body()->ensurePolished();
+
+    // AGENTS.md: structure is separate from content; replies must not be modelled as
+    // nested containers in the canonical shape, "it may be a *rendering* of structure,
+    // never the structure itself". A widget tree is the hardest place to keep that
+    // honest, because nesting there looks exactly like the structure being encoded.
+    //
+    // So the assertion is on the *widget tree*: every block row is a direct child of
+    // the body's layout, and no row contains another. Indentation is a number.
+    auto *body = window.conversationPane()->body();
+    int rows = 0;
+    int nestedRows = 0;
+    const QList<QWidget *> children = body->findChildren<QWidget *>(QStringLiteral("blockRow"));
+    for (QWidget *row : std::as_const(children)) {
+        ++rows;
+        // A row that itself contained a row would be a nested shape.
+        if (!row->findChildren<QWidget *>(QStringLiteral("blockRow")).empty())
+            ++nestedRows;
+    }
+
+    QCOMPARE(rows, 2);
+    QVERIFY2(nestedRows == 0,
+             qPrintable(QStringLiteral("%1 block rows contain other block rows; replies are rendered as nested widgets, which is the structure itself")
+                            .arg(nestedRows)));
+}
+
+void TestShell::repliesSurviveTextInsertedBeforeTheirAnchor()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+
+    source.setContent(id, {QStringLiteral("anchor"), QStringLiteral("after")}, {0});
+
+    // Insert text *before* the anchor block. With a character-offset anchor this is
+    // the classic detachment: the offset now points at the wrong place. With a block
+    // id the reply cannot move, because nothing about it refers to a position.
+    source.setContent(id,
+                      {QStringLiteral("inserted before"), QStringLiteral("anchor"), QStringLiteral("after")},
+                      {1});
+
+    window.openConversationIn(ConversationId{id});
+
+    const QList<RenderedBlock> rendered = window.conversationPane()->body()->rendered();
+    QCOMPARE(rendered.size(), 4);
+
+    // The reply is still indented exactly once, and it follows the anchor it names.
+    QVERIFY2(rendered.at(3).depth == 1,
+             qPrintable(QStringLiteral("after inserting a block before the anchor, the reply is at depth %1 rather than 1")
+                            .arg(rendered.at(3).depth)));
+    QVERIFY2(rendered.at(3).body.startsWith(QLatin1String("reply to")),
+             "the rendered reply no longer follows its anchor, so it detached when text was inserted above it");
+}
+
+void TestShell::rendersADeletedBlockStruckThroughAndKeepsItsIdentity()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+
+    ConversationView &view = source.setContent(id, {QStringLiteral("kept"), QStringLiteral("doomed")});
+    view.threads[0].blocks[1].deleted = true;
+
+    window.openConversationIn(ConversationId{id});
+
+    const QList<RenderedBlock> rendered = window.conversationPane()->body()->rendered();
+    QCOMPARE(rendered.size(), 2);
+    QVERIFY2(rendered.at(1).deleted, "the deleted block is not marked deleted in the rendered output");
+    QVERIFY2(!rendered.at(1).id.isNull(),
+             "the deleted block lost its identity, which is what its replies anchor to");
+
+    // §4.8: content is retained, not erased, so the body is still readable underneath
+    // the strike-through. Wave used this to re-parent; we keep every reply.
+    QVERIFY2(rendered.at(1).body == QStringLiteral("doomed"),
+             "the deleted block's content is gone from the rendered output; §4.8 retains it");
+}
+
+void TestShell::aDeletedAnchorStillShowsItsReply()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+
+    ConversationView &view = source.setContent(id, {QStringLiteral("anchor")}, {0});
+    view.threads[0].blocks[0].deleted = true;
+
+    window.openConversationIn(ConversationId{id});
+
+    const QList<RenderedBlock> rendered = window.conversationPane()->body()->rendered();
+
+    // §4.8 is explicit: deleting a block does not delete its replies, and they remain
+    // anchored to a tombstone. Wave destroyed inline replies in the same action; we do
+    // not. If this fails, the anchoring is wrong rather than the rendering.
+    QCOMPARE(rendered.size(), 2);
+    QVERIFY2(!rendered.at(1).body.isEmpty(), "the reply to a deleted anchor was dropped");
+    QVERIFY2(rendered.at(1).depth == 1,
+             "a reply to a tombstoned anchor is rendered at the root, so the nesting no longer expresses the thread");
+}
+
+void TestShell::clearsTheBodyWhenTheConversationCloses()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("a"), QStringLiteral("b")});
+
+    window.openConversationIn(ConversationId{id});
+    QCOMPARE(window.conversationPane()->body()->blockCount(), 2);
+
+    window.openConversationIn(std::nullopt);
+
+    // Cleared, not hidden. A stale body behind the empty page is reachable by
+    // scrolling, and "nothing is open" with the last conversation's blocks still in
+    // the widget tree is a bug rather than a cosmetic detail.
+    QCOMPARE(window.conversationPane()->body()->blockCount(), 0);
+}
+
+void TestShell::reRendersWhenTheConversationChanges()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("first")});
+    window.openConversationIn(ConversationId{id});
+    QCOMPARE(window.conversationPane()->body()->blockCount(), 1);
+
+    // T-105 will edit a body; T-104 appends one. Either way the pane must follow,
+    // because the read model is a projection with an invalidation rule (ADR 0007).
+    source.setContent(id, {QStringLiteral("first"), QStringLiteral("second")});
+    source.announceContentChange(id);
+
+    QVERIFY2(window.conversationPane()->body()->blockCount() == 2,
+             qPrintable(QStringLiteral("the body still shows %1 block(s) after the conversation changed")
+                            .arg(window.conversationPane()->body()->blockCount())));
 }
 
 // ---------------------------------------------------------------------------

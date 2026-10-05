@@ -472,3 +472,76 @@ none of stage 1's content properties are proven here. Read state is stored and r
 correctly, but T-110 is still the task that pins the semantics across edits and
 participant changes, and this task's tests cover those cases only where they interact
 with the read side.
+
+## 2026-10-05 — T-103: structure is a rendering, and the widget tree proves it
+
+`ConversationBody` renders a conversation's blocks. The design decision is not the
+rendering — it is that **nothing nests**.
+
+Every block is a sibling row in one `QVBoxLayout`. Nesting depth is a number on
+`RenderedBlock`, used for indentation only. `AGENTS.md` forbids modelling replies as
+nested containers in the canonical shape, "it may be a *rendering* of structure, never
+the structure itself", and a widget tree is the one place that rule is hardest to
+keep: a nested `QWidget` looks exactly like the structure it is forbidden to encode.
+A `QTreeWidget` would be worse, because a tree model makes "is this nested?" the
+default answer for every future question — including "where does a new block go?" and
+"what happens to this subtree when I delete it?" — and neither stage-1 hard part needs
+a tree to express. If a later stage wants collapse/expand, that is a view concern laid
+over the same flat list.
+
+The test asserts it structurally rather than by comparing output. It walks
+`findChildren("blockRow")` and requires that no row contains another. That was checked
+by deliberately breaking the renderer: injecting a layout that added each reply into
+its anchor's row made the test fail with the intended diagnosis, which is the only way
+to know a guard guards.
+
+Depth comes from the manifest's thread tree, resolved in the widget and nowhere else.
+§4.5.1 makes a reply thread's id *derived* from its anchor block, so a thread's parent
+is found by looking up which thread its anchor block sits in — a lookup, never a parse,
+because the `t:` prefix is opaque and shared by every reply to the same block. Schema
+§3.2 is explicit that no depth column exists and that a cached depth "is a lie waiting
+for a `block.move`", so depth is derived at render time and the threads are placed by
+repeatedly resolving a parent that is already placed. §4.7's cycle check makes that a
+forest, so it terminates; a thread whose anchor is not in this view lands at depth 0
+and is still rendered, because dropping it would lose content a reply already holds.
+
+Two properties are pinned because they are the ones that distinguish this from an
+offset-anchored design, and both are the reason `wave-model.md` calls our block-id
+rule *closer* to what Wave shipped than the offset pathology it rejected:
+
+- **A reply survives text inserted before its anchor.** Inserting a block above the
+  anchor changes the anchor's position and nothing else; with an integer offset this
+  is the classic detachment.
+- **A reply survives deletion of its anchor.** §4.8 retains content and sets a
+  tombstone precisely so anchored things keep resolving. Wave destroyed inline replies
+  in the same action and used `deleted="true"` only to re-parent non-inline ones; we
+  keep every reply, and the test would fail on the anchoring rather than the rendering.
+
+A deleted block is *struck through and still drawn*, never dropped, because its
+identity is what a reply anchors to. The body notice says so in the empty state too.
+
+Three defects, one of which only a screenshot could find:
+
+- `ConversationBody`'s placeholder was a member added to the layout in the constructor,
+  and `renderThreads` destroys every widget in that layout — so the second render left
+  a dangling pointer. The placeholder is now created on demand and the class holds no
+  widget it does not own for the current render.
+- `m_layout->itemAt(i)->setSizePolicy(...)` does not compile: `QLayoutItem` has no size
+  policy. Set on the widget.
+- **The rows were stretched.** Every block was correct and the test suite passed; the
+  pane distributed surplus height across six rows and put a hand's width of nothing
+  between consecutive lines. `addStretch(1)` plus a fixed vertical size policy on each
+  row fixes it. An offscreen grab was the only thing that showed this, which is a
+  fact worth keeping: assertions cover what is true, not what is readable.
+
+Validation: dev configure and build with -j 10, all 9 ctest targets passed; tst_shell
+40 (up from 30), tst_store_source 26, tst_mainwindow 6, tst_seams 13, tst_eventlog 40,
+Foundation 31, zero failures or skips. Release configured and built with -j 10. A log
+seeded with two root threads, two levels of replies and a second conversation was read
+by the real window and an offscreen grab inspected: blocks in manifest order, replies
+indented one and two levels, correct bodies.
+
+What this does *not* establish: nothing can be written yet, so editing, appending and
+replying are T-104 through T-107. The rendered structure is read-only, and the depth
+computation is exercised against synthetic threads — a real `block.move` at stage 4
+must not be able to contradict it, which is why nothing caches a depth.

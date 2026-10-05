@@ -36,8 +36,8 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-**Stage 0 complete. Stage 1: the three-pane shell exists and reads a real event log.
-Next task: T-103, reading and rendering a conversation.**
+**Stage 0 complete. Stage 1: the shell reads a real event log and renders its blocks.
+Next task: T-104, the first write — creating a contribution.**
 
 ```bash
 cmake --preset dev
@@ -45,8 +45,8 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-9/9 targets pass; store-source 26 + shell 30 + mainwindow 6 + seams 13 + event-log 40
-+ foundation 31 QtTest results, none skipped.
+9/9 targets pass; shell 40 + store-source 26 + mainwindow 6 + seams 13 + event-log 40 +
+foundation 31 QtTest results, none skipped.
 
 ## Reading order
 

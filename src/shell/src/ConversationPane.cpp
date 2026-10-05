@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ConversationPane.h"
 
+#include "ConversationBody.h"
+
 #include <KLocalizedString>
 
 #include <QFont>
 #include <QLabel>
+#include <QScrollArea>
 #include <QStackedWidget>
 #include <QVBoxLayout>
 
@@ -15,25 +18,6 @@ namespace
 {
 
 /// The notice that stands in for the block list.
-///
-/// It names the tasks that build it. That is a deliberate choice over
-/// "no messages yet", which would be a false statement — a conversation with no
-/// messages and a renderer that draws nothing are different facts, and only one
-/// of them is true in this build. The stage-0 placeholder note in `MainWindow`
-/// says the same thing about a mock-up: it is indistinguishable from progress.
-QString bodyNotice()
-{
-    // Says what this build cannot do, not that there is nothing here. "No
-    // conversation is open" was wrong the moment one was: the pane above it was
-    // showing a title, so the body contradicted its own header. Naming the missing
-    // subsystem is the honest version — it is also what makes the next task's
-    // arrival visible.
-    return i18n("This is the stage-1 shell: navigation, the wave list and the\n"
-                "conversation header.\n\n"
-                "Reading and rendering a conversation's blocks is T-103; creating\n"
-                "a contribution is T-104.");
-}
-
 QString emptyNotice()
 {
     return i18n("Select a wave to read it.");
@@ -105,17 +89,25 @@ void ConversationPane::buildUi()
     openLayout->addWidget(m_creator);
     openLayout->addSpacing(8);
 
-    // --- the body placeholder -------------------------------------------------
-    m_bodyNotice = new QLabel(bodyNotice(), m_openPage);
-    m_bodyNotice->setObjectName(QStringLiteral("conversationBodyNotice"));
-    m_bodyNotice->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-    m_bodyNotice->setWordWrap(true);
-    // Tinted rather than centred: this is a persistent area that block rendering
-    // replaces, not a dialog to be dismissed.
-    m_bodyNotice->setFrameShape(QFrame::StyledPanel);
-    m_bodyNotice->setMargin(12);
+    // --- the body -------------------------------------------------------------
+    //
+    // A scrolling area, because a conversation is a long column of contributions and
+    // the pane is the flexible one. `ConversationBody` itself is flat and
+    // non-scrolling; scrolling is this pane's business so that the header stays put
+    // while the body moves.
+    auto *scroll = new QScrollArea(m_openPage);
+    scroll->setObjectName(QStringLiteral("conversationBodyScroll"));
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    // Wave let the reading column breathe rather than scrolling with a visible
+    // trough, and a horizontal bar here would mean something is too wide.
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
-    openLayout->addWidget(m_bodyNotice, 1);
+    m_body = new ConversationBody(scroll);
+    m_body->setObjectName(QStringLiteral("conversationBody"));
+    scroll->setWidget(m_body);
+
+    openLayout->addWidget(scroll, 1);
 
     m_stack->addWidget(m_emptyPage);
     m_stack->addWidget(m_openPage);
@@ -162,6 +154,11 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
                            ? QString()
                            : i18n("Started by %1", m_view->creator.address));
 
+    // The blocks, in the manifest's order, with nesting as indentation. Re-rendered
+    // whole on every change: the list is small and a diff would be a second thing to
+    // keep in step with the view.
+    m_body->renderThreads(m_view->threads);
+
     m_stack->setCurrentWidget(m_openPage);
 }
 
@@ -170,6 +167,10 @@ void ConversationPane::showNothing()
     m_title->clear();
     m_participants->clear();
     m_creator->clear();
+    // Cleared, not merely hidden. A stale body behind the empty page would be
+    // reachable by scrolling, and "nothing is open" with the last conversation's
+    // blocks still in the widget tree is a bug waiting to be seen.
+    m_body->renderThreads({});
     m_stack->setCurrentWidget(m_emptyPage);
 }
 
@@ -190,12 +191,14 @@ QString ConversationPane::renderedCreator() const
 
 QString ConversationPane::emptyStateText() const
 {
-    // Whichever page is showing, the text a user reads with nothing open. Taken
-    // from the widget rather than recomputed, so a test asserts what is rendered.
-    auto *label = m_stack->currentWidget() == m_emptyPage
-                      ? m_emptyPage->findChild<QLabel *>(QStringLiteral("conversationEmptyLabel"))
-                      : nullptr;
-    return label ? label->text() : m_bodyNotice->text();
+    // The text a user reads when there is nothing to show, whichever page is current.
+    // Taken from the widgets rather than recomputed, so a test asserts what is
+    // rendered and the two cannot drift.
+    if (m_stack->currentWidget() == m_emptyPage) {
+        auto *label = m_emptyPage->findChild<QLabel *>(QStringLiteral("conversationEmptyLabel"));
+        return label ? label->text() : QString();
+    }
+    return m_body->emptyText();
 }
 
 } // namespace Wave

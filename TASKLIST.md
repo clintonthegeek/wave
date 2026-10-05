@@ -113,8 +113,8 @@ later stage may and may not change.
   end through a synthetic source; the seam guard covers the read side.
   *Evidence:* 8/8 ctest targets; shell 26 + mainwindow 6 QtTest results, none
   skipped; dev/release builds; `--self-test` and an offscreen grab of the real
-  window inspected. No conversation is created, read or rendered — T-103 does
-  blocks, T-104 creates them.
+  window inspected. Nothing was rendered at this point — T-103 does the blocks and
+  T-104 creates them.
 - [x] **T-102 — Block model and local store.** **Done 2026-10-05.**
   Conversations, participants, blocks, anchors, read state — T-002's schema, with
   all writes going through the event log. `LocalStore` holds `local.db` and §6's
@@ -127,9 +127,15 @@ later stage may and may not change.
   *Evidence:* 9/9 ctest targets; store-source 26 + shell 30 QtTest results, none
   skipped; dev/release builds; `--self-test` exits 0 with an actor and 2 without;
   an offscreen grab of the real window against a seeded store was inspected.
-- [ ] **T-103 — Read and render a conversation.**
-  Manifest-plus-blocks rendering. Nesting replies as DOM is forbidden as the
-  canonical shape; it may be a *rendering* of structure read from the event log.
+- [x] **T-103 — Read and render a conversation.** **Done 2026-10-05.**
+  Manifest-plus-blocks rendering. `ConversationBody` draws every block as a flat
+  sibling row and carries nesting depth as a number, so a reply is indentation and
+  never a nested widget — a test walks the widget tree to prove it.
+  *Done when:* blocks render in manifest order, replies indent under their anchor,
+  a reply survives text inserted above its anchor and deletion of that anchor, and
+  a deleted block is struck through but keeps its id.
+  *Evidence:* shell 40 QtTest results, none skipped; 9/9 ctest; dev/release builds;
+  an offscreen grab of the real window against a seeded log was inspected.
 - [ ] **T-104 — Create a contribution.**
   Append a block at the end of the root thread.
 - [ ] **T-105 — Edit an existing block.**

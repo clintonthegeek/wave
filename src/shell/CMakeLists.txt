@@ -26,6 +26,7 @@ set(waveshell_PRIVATE_HEADERS
     src/ConversationListPane.h
     src/ConversationListModel.h
     src/ConversationPane.h
+    src/ConversationBody.h
 )
 
 # Only ShellWindow.h is public. The panes are reached through ShellWindow's
@@ -43,6 +44,7 @@ add_library(waveshell STATIC
     src/ConversationListPane.cpp
     src/ConversationListModel.cpp
     src/ConversationPane.cpp
+    src/ConversationBody.cpp
 )
 add_library(Wave::Shell ALIAS waveshell)
 

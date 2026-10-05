@@ -11,20 +11,24 @@ class QStackedWidget;
 namespace Wave
 {
 
+class ConversationBody;
+
 /// The right pane: the header of the open conversation and its body.
 ///
-/// ## Why it renders a header and not blocks
+/// ## Structure is rendered, never nested
 ///
-/// T-101's brief is "read-only over empty state". Rendering blocks is T-103 and
-/// rendering structure from the manifest is ADR 0006's job; doing either here
-/// would put it in the wrong task and produce something that looks like stage 1
-/// while skipping the part that makes stage 1 hard.
+/// `ConversationBody` draws every block as a *sibling* row and carries nesting depth
+/// as a number. `AGENTS.md` forbids modelling replies as nested containers in the
+/// canonical shape; a widget tree is the one place that rule is hardest to enforce,
+/// because a nested `QWidget` looks exactly like the structure it is forbidden to
+/// encode. So the pane holds a flat list and an indent.
 ///
-/// So this pane shows what a conversation *is* — title, participants, creator —
-/// and, below it, an honest statement of what is not rendered yet. The empty
-/// states name the missing subsystem instead of showing a mock conversation,
-/// because a mock is indistinguishable from the finished thing and this repo has
-/// already lost a session to that.
+/// ## The header is part of the conversation, not content
+///
+/// Title, participants and creator are rendered here rather than as blocks, because
+/// `CreateConversation` and `RenameConversation` carry them (§4.1, §4.2) and there is
+/// no operation that turns a title into a block. Making the header a special first
+/// block would invent an ordering relationship the log does not have.
 class ConversationPane : public QWidget
 {
     Q_OBJECT
@@ -59,6 +63,11 @@ public:
     /// The "nothing open" text currently shown.
     QString emptyStateText() const;
 
+    /// The rendered body, for assertions about what a user can see. Exposed rather
+    /// than reaching for a child by object name, because the tests must assert on the
+    /// widget's own account of itself.
+    ConversationBody *body() const { return m_body; }
+
 private:
     void buildUi();
     void showNothing();
@@ -66,7 +75,7 @@ private:
     QLabel *m_title = nullptr;
     QLabel *m_participants = nullptr;
     QLabel *m_creator = nullptr;
-    QLabel *m_bodyNotice = nullptr;
+    ConversationBody *m_body = nullptr;
     QStackedWidget *m_stack = nullptr;
     QWidget *m_openPage = nullptr;
     QWidget *m_emptyPage = nullptr;
