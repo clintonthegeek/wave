@@ -1,9 +1,15 @@
 # PROJECT-STATE
 
-> Slim on purpose. ~30 lines. This is the file an agent reads first to know
-> where the project actually is. **Do not regrow it.** When a task closes, write
-> at most 3 sentences in § Current focus, replacing the previous top entry, and
-> the full reasoning into `decisions-archive.md` under a new dated heading.
+> This is the file an agent reads first to know where the project actually is.
+> **Do not regrow it.** When a task closes, write at most 3 sentences in
+> § Current focus, replacing the previous top entry, and the full reasoning into
+> `decisions-archive.md` under a new dated heading.
+>
+> It runs to ~65 lines rather than the ~30 originally aimed for, because the
+> § Known risks are the part a fresh session cannot reconstruct for itself and
+> deleting them to hit a line count would be the wrong trade. What must not grow is
+> § Current focus.
+>
 > New here? Read [`ONBOARDING.md`](ONBOARDING.md) first.
 
 ## Current focus
