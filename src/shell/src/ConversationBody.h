@@ -10,6 +10,7 @@
 
 class QLabel;
 class QPlainTextEdit;
+class QPushButton;
 class QVBoxLayout;
 class QWidget;
 
@@ -87,6 +88,10 @@ public:
     /// is the manifest's, resolved by the read side (§1.2's total order).
     QList<RenderedBlock> rendered() const { return m_rendered; }
 
+    /// The reply button for `block`, or nothing. The affordance itself, so a test can
+    /// press the button a user presses rather than synthesising a click at a coordinate.
+    QPushButton *replyButtonFor(const BlockId &block) const;
+
     /// How many blocks are shown. Zero is a legitimate answer for a conversation
     /// whose every block is deleted.
     int blockCount() const { return m_rendered.size(); }
@@ -110,12 +115,37 @@ public:
     /// something the host must refuse.
     bool startEditing(const BlockId &block);
 
+    /// Opens a reply editor in `anchor`'s own thread, immediately below that thread's
+    /// blocks.
+    ///
+    /// **The anchor is the whole of T-106.** There is no position argument and no way to
+    /// pass one: §4.5.1 derives the reply's thread from the anchor block's *id*, so
+    /// inserting text anywhere else in the conversation cannot move this reply, because
+    /// nothing about it refers to a place.
+    ///
+    /// Returns false when `anchor` is not on screen. Replying to a tombstone is legal
+    /// (§4.8) and is *not* refused here — the tombstone is still on screen, and refusing
+    /// would be the interesting behaviour to get wrong.
+    bool startReplying(const BlockId &anchor);
+
     /// Leaves edit mode without emitting anything. Used when the conversation closes or
     /// is re-read, where an in-flight edit has already been answered or abandoned.
     void cancelEditing();
 
+    /// Leaves reply mode without emitting anything, on the same terms as
+    /// `cancelEditing`. Nothing was sent, so nothing has to be withdrawn.
+    void cancelReplying();
+
     /// The block being edited, or nothing.
     std::optional<BlockId> editingBlock() const { return m_editing; }
+
+    /// The block a reply is being written to, or nothing. Separate from `editingBlock`
+    /// because the two are different operations on different objects, and conflating them
+    /// is how a reply ends up overwriting the thing it answers.
+    std::optional<BlockId> replyingTo() const { return m_replyingTo; }
+
+    /// The text in the reply editor.
+    QString replyText() const;
 
     /// The text currently in the editor, for a caller that needs it before the edit
     /// resolves. Empty when nothing is being edited.
@@ -139,6 +169,18 @@ Q_SIGNALS:
     /// The user abandoned an edit with Escape. Not an error and not a submission: the
     /// body was never sent, so nothing is withdrawn.
     void editCancelled(const Wave::BlockId &block);
+
+    /// The user asked to reply to `block`. The *pane* opens the editor rather than this
+    /// widget doing it itself, because the pane owns conversation-level state — whether
+    /// there is a writer, whether the block is still there — and a button that opened its
+    /// own editor would bypass all of it.
+    void replyRequested(const Wave::BlockId &block);
+
+    /// A reply was committed. Carries the **anchor** and the body — never a position.
+    void replyCommitted(const Wave::BlockId &anchor, const QString &body);
+
+    /// A reply was abandoned.
+    void replyCancelled(const Wave::BlockId &anchor);
 
 protected:
     /// The width changed, so every wrapped body has to be re-measured.
@@ -171,12 +213,18 @@ private:
     /// the same reason the pending blocks are keyed by conversation: a row index is
     /// invalidated by any re-render, and the block it pointed at is not.
     QHash<QString, QWidget *> m_rows;
+    /// The reply button per block, so the pane and the tests can reach the affordance
+    /// rather than the tests synthesising clicks on coordinates.
+    QHash<QString, QPushButton *> m_replyButtons;
     /// The live editor, or nothing. Held so `cancelEditing` and the commit path do not
     /// have to search for it, and so exactly one block can be in edit mode.
     QPlainTextEdit *m_editor = nullptr;
     QWidget *m_editorRow = nullptr;
     QLabel *m_editorReplaced = nullptr;
     std::optional<BlockId> m_editing;
+    /// The reply editor and the anchor it answers.
+    QPlainTextEdit *m_replyEditor = nullptr;
+    std::optional<BlockId> m_replyingTo;
 };
 
 } // namespace Wave

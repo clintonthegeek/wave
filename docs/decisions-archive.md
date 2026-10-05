@@ -698,3 +698,62 @@ Foundation 31, zero failures or skips. Release configured and built with -j 10.
 What this does *not* establish: nothing can be replied to or deleted yet (T-106, T-107),
 and the stale-revision path is exercised against a transport that refuses on demand — no
 real conflict has occurred, because there is only one client.
+
+## 2026-10-05 — T-106: a reply has an anchor and no position, and the signature says so
+
+`ConversationWriter::commitReply(anchor, body)` takes a `BlockId` and a `QString` and
+nothing else. **There is no position parameter to misuse** — not a rule about how to
+call it, but an absence. §0 rule 2 forbids character offsets and the temptation is to
+add "just this once, for inserting at the end" later; a signature without the parameter
+is the only version of that rule the compiler enforces.
+
+The optimistic copy is rendered as a **thread anchored to the same block**, which is the
+shape the host will fold it into. That is what makes it land in the right place by
+construction rather than by a special case in the renderer: §4.5.1 derives a reply's
+thread from its anchor's id, so an optimistic reply is already expressed the way the real
+one will be, and the existing nesting walk indents it with no knowledge of it existing.
+
+**Reply threads now render under the block they answer, not after the whole thread they
+belong to.** The manifest groups replies into a thread rather than nesting them per block
+(§4.5.1), so "render each thread as a unit after its parent thread" put a reply to the
+first of four blocks below all four. Wave put it directly under the sentence. The renderer
+now walks blocks and recurses into the threads that answer each block, which is the
+renderer *putting the structure back* — and is still a rendering: the canonical shape is
+unchanged, nothing nests, and the recursion carries a visited set so that the one thing
+§4.7 forbids (a cycle) degrades to rendering each thread once rather than hanging.
+
+A reply to a **tombstone is allowed**. §4.8 is explicit that replies remain anchored to
+a tombstone, and Wave destroyed inline replies in the same action; refusing locally would
+make the case the spec names the one this build cannot express.
+
+A **refused reply reopens its editor on the same anchor**. Putting the text back in an
+editor for a *different* block is how a retry ends up answering the wrong sentence — which
+is exactly the failure a position anchor would cause anyway.
+
+Two defects, and the second is the one worth remembering:
+
+- `renderBody` is in the *pane*, not the body; the first version of the pending-reply loop
+  was written into `ConversationBody.cpp` against a comment anchor that only existed
+  there, and silently did nothing. The optimistic reply simply did not appear.
+- **The Reply button was invisible.** `QLabel` shows itself when text is set on an empty
+  label — an accident that saved the block rows. `QPushButton` has no such accident, so
+  `new QPushButton(row)` started hidden, `addWidget` did not show it, and the one
+  affordance T-106 exists to add was laid out, measured, given a tooltip, and answered
+  to correctly by every test that asked for it *by name*. The tests could not see it
+  because they look it up by identity; an offscreen screenshot could, and did. Then the
+  row measurement was corrected to subtract the button's width, because the body had been
+  claiming space the button occupies and the last line of the last block was clipped.
+
+That pair — invisible control, invisible clipping — is the third time a screenshot has
+found something no assertion could. Assertions cover what is *true*; they do not cover
+what is *visible*, and the difference is exactly where a user meets the program.
+
+Validation: dev configure and build with -j 10, all 9 ctest targets passed; tst_shell 78
+(up from 69), tst_store_source 29, tst_mainwindow 6, tst_seams 13, tst_eventlog 40,
+Foundation 31, zero failures or skips. Release configured and built with -j 10. A reply
+typed into the real reply editor after pressing the real button came back out of
+`wave.db` as event 7 with `anchor_block_id` set to a block id and **no offset anywhere in
+the payload** — T-106's Done-when, satisfied through the application rather than a test.
+
+What this does *not* establish: deletion is T-107, and a reply's optimistic window is
+exercised against a transport that declines to answer rather than a real one.

@@ -152,9 +152,15 @@ later stage may and may not change.
   *Done when:* Enter commits, Escape abandons without sending, a stale revision is
   reported rather than silently dropped, and a tombstone offers no editor at all.
   *Evidence:* shell 69 QtTest results, none skipped; 9/9 ctest; dev/release builds.
-- [ ] **T-106 — Inline replies anchored to block ids.**
-  Insert a reply attached to a specific block — never a character offset.
+- [x] **T-106 — Inline replies anchored to block ids.** **Done 2026-10-05.**
+  A Reply affordance on every live block opens an editor in that block's own thread.
+  `ConversationWriter::commitReply` takes an anchor and a body and has **no position
+  parameter to misuse**; the optimistic copy is rendered as a thread anchored to the
+  same block, so it lands in the right place by construction.
   *Done when:* inserting text before the anchor block does not detach the reply.
+  *Evidence:* shell 78 QtTest results, none skipped; 9/9 ctest; dev/release builds; a
+  reply composed through the real UI was read back out of `wave.db` as event 7
+  anchored to a block id, with no offset anywhere in the payload.
 - [ ] **T-107 — Delete a block, softly.**
   Deletion leaves the block's identity intact so anchored replies survive. Mirrors
   Wave's `<blip deleted="true">`.

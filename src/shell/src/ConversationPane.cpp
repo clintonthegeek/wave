@@ -119,6 +119,9 @@ void ConversationPane::buildUi()
     connect(m_body, &ConversationBody::blockActivated, this, &ConversationPane::beginEditing);
     connect(m_body, &ConversationBody::editCommitted, this, &ConversationPane::commitEdit);
     connect(m_body, &ConversationBody::editCancelled, this, &ConversationPane::cancelEdit);
+    connect(m_body, &ConversationBody::replyRequested, this, &ConversationPane::beginReply);
+    connect(m_body, &ConversationBody::replyCommitted, this, &ConversationPane::commitReply);
+    connect(m_body, &ConversationBody::replyCancelled, this, &ConversationPane::cancelReply);
 
     m_composer = new ConversationComposer(nullptr, m_openPage);
     m_composer->setObjectName(QStringLiteral("conversationComposer"));
@@ -263,6 +266,12 @@ std::optional<Revision> ConversationPane::revisionFor(const BlockId &block) cons
 
 void ConversationPane::beginEditing(const BlockId &block)
 {
+    // An open reply editor goes first. Two editors at once — a block editor and a reply
+    // editor — is how a reply ends up overwriting the sentence it answers, so the pane's
+    // record of which one is open has to follow the body's.
+    m_body->cancelReplying();
+    m_replyingTo.reset();
+
     if (!m_writer) {
         m_composer->reportError(i18n("This client is read-only."));
         return;
@@ -330,6 +339,63 @@ QString ConversationPane::displayedBody(const BlockId &block) const
     return m_body->displayedBody(block);
 }
 
+void ConversationPane::beginReply(const BlockId &block)
+{
+    if (!m_writer) {
+        m_composer->reportError(i18n("This client is read-only."));
+        return;
+    }
+    if (!m_body->startReplying(block)) {
+        m_composer->reportError(i18n("That block is not here, so there is nothing to reply to."));
+        return;
+    }
+    m_replyingTo = block;
+    m_composer->reportError(QString());
+}
+
+void ConversationPane::cancelReply(const BlockId &)
+{
+    m_replyingTo.reset();
+}
+
+void ConversationPane::commitReply(const BlockId &anchor, const QString &body)
+{
+    const std::optional<ConversationId> conversation = m_view.has_value()
+                                                           ? std::optional<ConversationId>(m_view->id)
+                                                           : std::nullopt;
+    m_replyingTo.reset();
+
+    if (!m_writer || !conversation.has_value()) {
+        m_composer->reportError(i18n("That reply could not be sent, so it was not posted."));
+        return;
+    }
+
+    // Rendered before the submission, on the same reasoning as a contribution and with
+    // the same exception: a paragraph the user just wrote must not vanish into a round
+    // trip.
+    m_pendingReplies[conversation->value].append(PendingReply{anchor, body});
+    renderBody();
+
+    // The optimistic reply is *attached to a block*, never to a place. If the host
+    // refuses, it is withdrawn and the text is put back in a reply editor still anchored
+    // to the same block, so a retry cannot land on the wrong thing.
+    const std::optional<BlockId> created = m_writer->appendReply(*conversation, anchor, body);
+    if (m_writer->submission() == ConversationWriter::Submission::InFlight)
+        return;
+
+    m_pendingReplies[conversation->value].removeLast();
+    renderBody();
+
+    if (!created.has_value()) {
+        m_body->startReplying(anchor);
+        m_replyingTo = anchor;
+        m_composer->reportError(m_writer->lastError());
+        return;
+    }
+
+    m_composer->reportError(QString());
+}
+
 QList<RenderedBlock> &ConversationPane::pendingFor(const ConversationId &id)
 {
     return m_pending[id.value];
@@ -370,6 +436,23 @@ void ConversationPane::renderBody()
             }
             break;
         }
+    }
+
+    // Pending replies join as threads anchored to their block, which is exactly the shape
+    // the host will fold them into. Building them the same way is what makes the
+    // optimistic copy land in the right place by construction rather than by a special
+    // case in the renderer: §4.5.1 derives a reply's thread from its anchor's id, and a
+    // pending reply is already expressed the same way.
+    for (const PendingReply &pending : m_pendingReplies.value(m_view->id.value)) {
+        ThreadSummary thread;
+        thread.id = ThreadId{QStringLiteral("t:pending")};
+        thread.anchorBlock = pending.anchor;
+
+        BlockSummary block;
+        block.body = pending.body;
+        block.author = m_localActor;
+        thread.blocks.append(block);
+        threads.append(thread);
     }
 
     m_body->renderThreads(threads);
@@ -447,8 +530,10 @@ void ConversationPane::showNothing()
     // left open it would reappear attached to whatever block took that row — the same
     // class of bug as a pending block belonging to a conversation that has gone.
     m_body->cancelEditing();
+    m_body->cancelReplying();
     m_editing.reset();
     m_editingRevision.reset();
+    m_replyingTo.reset();
 
     // Pending blocks are *not* dropped: a submission outlives the conversation being on
     // screen, and its late answer has to find the copy to withdraw. They are keyed by

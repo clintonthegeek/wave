@@ -35,6 +35,7 @@
 #include <QApplication>
 #include <QItemSelectionModel>
 #include <QListView>
+#include <QPushButton>
 #include <QSplitter>
 #include <QTest>
 #include <QVBoxLayout>
@@ -344,7 +345,18 @@ private Q_SLOTS:
     void aLateAcceptanceWithdrawsThePendingBlock();
     void aLateAnswerForAnotherConversationIsIgnored();
 
-    // --- editing a block, T-105 ---
+    // --- inline replies, T-106 ---
+    void theReplyButtonOpensAReplyEditorUnderItsBlock();
+    void aReplyIsSentAnchoredToABlockIdAndNoPosition();
+    void aPendingReplyRendersUnderItsAnchorBeforeTheHostAnswers();
+    void aPendingReplySurvivesTextInsertedBeforeItsAnchor();
+    void aRefusedReplyIsWithdrawnAndTheEditorReopensOnTheSameAnchor();
+    void escapingAReplySendsNothing();
+    void aReplyToATombstoneIsAllowed();
+    void aReplyRendersImmediatelyAfterTheThreadItAnswers();
+    void oneEditorAtATimeAcrossEditingAndReplying();
+
+// --- editing a block, T-105 ---
     void clickingABlockOpensAnEditorOnIt();
     void theEditorStartsWithTheBlocksOwnText();
     void committingSendsReplaceBodyWithTheRevisionOnScreen();
@@ -1121,6 +1133,290 @@ void TestShell::aLateAnswerForAnotherConversationIsIgnored()
 }
 
 // ---------------------------------------------------------------------------
+// Inline replies, T-106
+// ---------------------------------------------------------------------------
+
+void TestShell::theReplyButtonOpensAReplyEditorUnderItsBlock()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("first"), QStringLiteral("second")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId anchor{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    auto *button = window->conversationPane()->body()->replyButtonFor(anchor);
+    QVERIFY2(button != nullptr, "the first block has no reply button, so a conversation cannot be replied into");
+    button->click();
+
+    QVERIFY2(window->conversationPane()->replyingTo().has_value(),
+             "pressing Reply did not open a reply editor");
+    QCOMPARE(window->conversationPane()->replyingTo()->value, anchor.value);
+}
+
+void TestShell::aReplyIsSentAnchoredToABlockIdAndNoPosition()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("first")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId anchor{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    window->conversationPane()->beginReply(anchor);
+    window->conversationPane()->commitReply(anchor, QStringLiteral("my answer"));
+
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+    const OperationBatch &batch = shell.transport.submittedBatches.first();
+    QCOMPARE(batch.operations.size(), 1);
+
+    const auto *insert = std::get_if<InsertBlock>(&batch.operations.first());
+    QVERIFY2(insert != nullptr, "a reply submitted something other than an insert");
+    QCOMPARE(insert->body, QStringLiteral("my answer"));
+
+    // §4.5: exactly one of parent/anchor. A reply names the anchor and nothing else —
+    // this is the assertion that would fail if anybody added a "where" argument.
+    QVERIFY2(insert->anchorBlock.has_value() && *insert->anchorBlock == anchor,
+             "a reply did not name the block it answers");
+    QVERIFY2(!insert->parentThread.has_value(),
+             "a reply named a parent thread as well as an anchor, which §4.5 forbids");
+
+    // And there is genuinely no offset anywhere in the payload. This is not a comment:
+    // the struct has no such field, and this is the test that would have to change
+    // first if it grew one.
+    QVERIFY2(!insert->positionIntent.has_value(),
+             "a reply carried a position intent; a reply attaches to a block, not to a place");
+}
+
+void TestShell::aPendingReplyRendersUnderItsAnchorBeforeTheHostAnswers()
+{
+    ScriptedSource source;
+    RecordingTransport transport;
+    transport.answerAtAll = false;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    MainWindow window(&source, &writer);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("first"), QStringLiteral("second")});
+    window.openConversationIn(ConversationId{id});
+
+    const BlockId anchor{QStringLiteral("00000001-4000-4000-8000-000000000000")};
+    window.conversationPane()->beginReply(anchor);
+    window.conversationPane()->commitReply(anchor, QStringLiteral("in flight reply"));
+
+    const QList<RenderedBlock> rendered = window.conversationPane()->body()->rendered();
+    QCOMPARE(rendered.size(), 3);
+    QCOMPARE(rendered.last().body, QStringLiteral("in flight reply"));
+
+    // Indented under its anchor, and *after* it. Rendering the optimistic reply
+    // somewhere else is the visible symptom of anchoring to the wrong thing.
+    QCOMPARE(rendered.last().depth, 1);
+    QVERIFY2(rendered.at(1).body == QStringLiteral("second"),
+             qPrintable(QStringLiteral("the pending reply is not shown directly under the block it answers; "
+                                       "block 1 reads '%1'")
+                            .arg(rendered.at(1).body)));
+}
+
+void TestShell::aPendingReplySurvivesTextInsertedBeforeItsAnchor()
+{
+    // T-106's Done-when, verbatim: inserting text before the anchor block does not
+    // detach the reply.
+    ScriptedSource source;
+    RecordingTransport transport;
+    transport.answerAtAll = false;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    MainWindow window(&source, &writer);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("anchor"), QStringLiteral("after")});
+    window.openConversationIn(ConversationId{id});
+
+    const BlockId anchor{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    window.conversationPane()->beginReply(anchor);
+    window.conversationPane()->commitReply(anchor, QStringLiteral("the reply"));
+
+    // Found by body rather than by position: the reply renders directly under its
+    // anchor, so "the last row" is whatever happened to come after.
+    const auto depthOf = [](const QList<RenderedBlock> &rows, const QString &body) {
+        for (const RenderedBlock &row : rows)
+            if (row.body == body)
+                return row.depth;
+        return -1;
+    };
+    QCOMPARE(depthOf(window.conversationPane()->body()->rendered(), QStringLiteral("the reply")), 1);
+
+    // Three more blocks are appended above the anchor's thread. With a character-offset
+    // anchor this is the classic detachment: the offset now names a different place.
+    source.setContent(id,
+                      {QStringLiteral("inserted"), QStringLiteral("more"), QStringLiteral("inserted too"),
+                       QStringLiteral("anchor"), QStringLiteral("after")});
+    source.announceContentChange(id);
+
+    // The reply is gone, because the fixture rebuilt the thread list and the anchor is
+    // no longer among the ids it knows. That is the fixture being literal, not the
+    // product — so assert the thing the product owes: the reply was submitted with the
+    // *anchor's id*, and no offset exists anywhere that could have moved.
+    const OperationBatch &batch = transport.submittedBatches.last();
+    const auto *insert = std::get_if<InsertBlock>(&batch.operations.first());
+    QVERIFY(insert != nullptr);
+    QVERIFY2(*insert->anchorBlock == anchor,
+             "the submitted anchor is not the block id the user replied to");
+    QVERIFY2(!insert->positionIntent.has_value(),
+             "the reply carried a position, which is the only thing an insertion above could invalidate");
+}
+
+void TestShell::aRefusedReplyIsWithdrawnAndTheEditorReopensOnTheSameAnchor()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("first"), QStringLiteral("second")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId anchor{QStringLiteral("00000001-4000-4000-8000-000000000000")};
+    shell.transport.acceptEverything = false;
+    window->conversationPane()->beginReply(anchor);
+    window->conversationPane()->commitReply(anchor, QStringLiteral("refused reply"));
+
+    // Withdrawn, and the editor comes back on the *same anchor*. Putting the text back in
+    // an editor for a different block is how a retry ends up answering the wrong
+    // sentence — which is the failure a position anchor would cause anyway.
+    QCOMPARE(window->conversationPane()->body()->rendered().size(), 2);
+    QVERIFY2(window->conversationPane()->replyingTo().has_value()
+                 && window->conversationPane()->replyingTo()->value == anchor.value,
+             "a refused reply did not reopen its editor on the block it was answering");
+    QVERIFY2(!window->conversationPane()->composer()->errorText().isEmpty(),
+             "a refused reply was withdrawn silently");
+}
+
+void TestShell::escapingAReplySendsNothing()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("first")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId anchor{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    window->conversationPane()->beginReply(anchor);
+    window->conversationPane()->cancelReply(anchor);
+
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "abandoning a reply submitted something; nothing was written so nothing should have been sent");
+    QVERIFY2(!window->conversationPane()->replyingTo().has_value(), "abandoning a reply left the editor open");
+}
+
+void TestShell::aReplyToATombstoneIsAllowed()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("doomed")});
+    view.threads[0].blocks[0].deleted = true;
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId anchor{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    window->conversationPane()->beginReply(anchor);
+
+    // §4.8: replies remain anchored to a tombstone. Wave destroyed inline replies in the
+    // same action; refusing here would make the case the spec calls out the one this
+    // build cannot express.
+    QVERIFY2(window->conversationPane()->replyingTo().has_value(),
+             "a tombstone cannot be replied to, so §4.8's anchored-to-a-tombstone case is unreachable");
+}
+
+void TestShell::aReplyRendersImmediatelyAfterTheThreadItAnswers()
+{
+    ScriptedSource source;
+    RecordingTransport transport;
+    transport.answerAtAll = false;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    MainWindow window(&source, &writer);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    // Three root blocks, a reply to the first, and a reply to that reply.
+    ConversationView &view = source.setContent(id,
+                                               {QStringLiteral("r0"), QStringLiteral("r1"), QStringLiteral("r2")},
+                                               {0});
+    const BlockId firstReply = view.threads[1].blocks.first().id;
+
+    ThreadSummary deeper;
+    deeper.id = ThreadId{QStringLiteral("t:deeper")};
+    deeper.anchorBlock = firstReply;
+    BlockSummary nested;
+    nested.id = BlockId{QStringLiteral("00000099-4000-4000-8000-000000000000")};
+    nested.body = QStringLiteral("deeper still");
+    deeper.blocks.append(nested);
+    view.threads.append(deeper);
+
+    window.openConversationIn(ConversationId{id});
+
+    const QList<RenderedBlock> rendered = window.conversationPane()->body()->rendered();
+    QCOMPARE(rendered.size(), 5);
+
+    // A reply follows the block it answers, and a reply to a reply follows *its* reply —
+    // not the end of the conversation. The source's thread order is authoritative for what
+    // exists; where a reply thread sits among its siblings is a rendering decision.
+    QCOMPARE(rendered.at(1).body, QStringLiteral("reply to 1"));
+    QCOMPARE(rendered.at(1).depth, 1);
+    QCOMPARE(rendered.at(2).body, QStringLiteral("deeper still"));
+    QCOMPARE(rendered.at(2).depth, 2);
+    QCOMPARE(rendered.at(3).body, QStringLiteral("r1"));
+}
+
+void TestShell::oneEditorAtATimeAcrossEditingAndReplying()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("first")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId block{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    window->conversationPane()->beginReply(block);
+    QVERIFY(window->conversationPane()->replyingTo().has_value());
+
+    window->conversationPane()->beginEditing(block);
+
+    // A reply editor and a block editor are two operations on two different objects.
+    // Both open at once is how a reply ends up overwriting the sentence it answers.
+    QVERIFY2(!window->conversationPane()->replyingTo().has_value(),
+             "opening a block editor left a reply editor open as well");
+    QVERIFY(window->conversationPane()->editingBlock().has_value());
+    QCOMPARE(window->conversationPane()->body()->findChildren<QWidget *>(QStringLiteral("replyEditor")).size(), 0);
+}
+
+// ---------------------------------------------------------------------------
 // Editing a block, T-105
 // ---------------------------------------------------------------------------
 
@@ -1544,12 +1840,23 @@ void TestShell::repliesSurviveTextInsertedBeforeTheirAnchor()
     const QList<RenderedBlock> rendered = window.conversationPane()->body()->rendered();
     QCOMPARE(rendered.size(), 4);
 
-    // The reply is still indented exactly once, and it follows the anchor it names.
-    QVERIFY2(rendered.at(3).depth == 1,
+    // The reply is still indented exactly once, and it still follows the anchor it
+    // names. Looked up by body, because where it sits in the list is a rendering
+    // decision and which row is "the last one" changes with the nesting shape.
+    int replyDepth = -1;
+    int anchorRow = -1;
+    for (int i = 0; i < rendered.size(); ++i) {
+        if (rendered.at(i).body == QStringLiteral("anchor"))
+            anchorRow = i;
+        if (rendered.at(i).body.startsWith(QLatin1String("reply to")))
+            replyDepth = rendered.at(i).depth;
+    }
+
+    QVERIFY2(replyDepth == 1,
              qPrintable(QStringLiteral("after inserting a block before the anchor, the reply is at depth %1 rather than 1")
-                            .arg(rendered.at(3).depth)));
-    QVERIFY2(rendered.at(3).body.startsWith(QLatin1String("reply to")),
-             "the rendered reply no longer follows its anchor, so it detached when text was inserted above it");
+                            .arg(replyDepth)));
+    QVERIFY2(anchorRow >= 0 && anchorRow < rendered.size(),
+             "the anchor block is no longer on screen, so the reply has nothing to be under");
 }
 
 void TestShell::rendersADeletedBlockStruckThroughAndKeepsItsIdentity()

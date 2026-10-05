@@ -5,11 +5,12 @@ New here: [ONBOARDING.md](ONBOARDING.md).
 
 ## Current focus
 
-**2026-10-05 — T-105 edits blocks in place.** Clicking a block opens an editor where it
-sits, and committing sends `ReplaceBody(expected_revision, body)` with the revision the
-pane recorded from the read that produced the display. **9/9 ctest targets pass; shell 69,
-store-source 29, mainwindow 6, seams 13, event-log 40 and foundation 31 QtTest results
-pass with none skipped; dev/release builds pass.** **Next is T-106**, inline replies.
+**2026-10-05 — T-106 replies, anchored to block ids.** A Reply affordance on every live
+block opens an editor in that block's thread; the submitted operation carries an anchor
+and nothing else, and the optimistic copy is rendered as a thread anchored to the same
+block. **9/9 ctest targets pass; shell 78, store-source 29, mainwindow 6, seams 13,
+event-log 40 and foundation 31 QtTest results pass with none skipped; dev/release builds
+pass.** **Next is T-107**, soft delete.
 
 ## Decisions in force
 
@@ -38,7 +39,10 @@ pass with none skipped; dev/release builds pass.** **Next is T-106**, inline rep
 - `QLayout::getContentsMargins` takes (left, top, right, bottom). Reading it as
   (left, right) made *indented* rows the wrong height, so root rows looked fine.
 - Rows created with a visible parent start hidden and `addWidget` does not show them.
-  Every row was laid out and never painted.
+  Every row was laid out and never painted. `QLabel` shows itself when text is set on
+  an empty label; `QPushButton` has no such accident, so the reply button was laid out,
+  measured, given a tooltip, answered to by name in tests — and invisible. Lookup by
+  identity cannot see a visibility bug; a screenshot can.
 - Model rebuilds emit `selectionInvalidated` *after* `endResetModel`, and the pane
   re-checks membership by conversation id. Both orderings are load-bearing.
 - Startup replay is the correctness baseline; verified-cache optimization is later.

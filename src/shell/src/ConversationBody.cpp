@@ -5,10 +5,14 @@
 
 #include <QFont>
 #include <QHash>
+#include <QSet>
+
+#include <functional>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QResizeEvent>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -82,6 +86,10 @@ void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
     m_editorRow = nullptr;
     m_editorReplaced = nullptr;
     m_editing.reset();
+    // The reply editor lives in this layout too, so it goes with it. Its half-typed text
+    // belonged to a view that has been replaced.
+    m_replyEditor = nullptr;
+    m_replyingTo.reset();
 
     while (m_layout->count() > 0) {
         QLayoutItem *item = m_layout->takeAt(0);
@@ -105,72 +113,74 @@ void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
     }
     m_rendered.clear();
 
-    // Depth comes from the thread tree, walked here and nowhere else. §4.5.1: a reply
-    // thread's id is derived from its anchor block, so the tree is blocks and threads
-    // rather than a parent column, and depth is a function of that tree.
-    //
-    // `depths` is keyed by thread id because a thread's own anchor is the fact that
-    // decides where it sits. An anchor naming a block in a thread we have not placed
-    // yields depth 0 rather than a crash: a reply to a deleted block is legal (§4.8),
-    // and rendering it at the root is honest, whereas dropping it would lose content.
-    QHash<QString, int> depths;
-    QList<ThreadSummary> ordered = threads;
-
-    // Root threads first, then replies in the read side's order. A thread is a root
-    // when it has no anchor, which is `anchorBlock` being absent rather than any name
-    // being checked — the id is opaque and nothing may parse its `t:` prefix (§1.1).
-    std::stable_sort(ordered.begin(), ordered.end(), [](const ThreadSummary &a, const ThreadSummary &b) {
-        return !a.anchorBlock.has_value() && b.anchorBlock.has_value();
-    });
-
-    // Which thread each block sits in. §4.5.1: a reply thread's id is *derived* from
-    // its anchor block (`"t:" + sha256(anchor)[:16]`), so the only way to find a
-    // thread's parent is to look up which thread its anchor block lives in. That is
-    // a lookup, not a parse — nothing here reads the `t:` prefix, which is opaque
+    // The anchor graph, built once. §4.5.1 makes a reply thread's id *derived* from its
+    // anchor block, so the parent of a reply is found by looking up which reply threads
+    // name a given block. That is a lookup, never a parse: the `t:` prefix is opaque
     // (§1.1) and shared by every reply to the same block.
-    QHash<QString, QString> threadOfBlock;
+    QHash<QString, QList<const ThreadSummary *>> repliesTo;
+    QList<const ThreadSummary *> roots;
+    QList<const ThreadSummary *> orphans;
+
     for (const ThreadSummary &thread : threads) {
-        for (const BlockSummary &block : thread.blocks)
-            threadOfBlock.insert(block.id.value, thread.id.value);
-    }
-
-    // Two passes: place every anchored thread after its parent, repeatedly, until
-    // nothing moves. The graph is a forest by §4.7's cycle check, so this terminates.
-    //
-    // A thread whose anchor names a block that is not in this view — deleted and
-    // filtered, or absent because the caller is not permitted it — lands at depth 0
-    // and is still rendered. Dropping it would lose content, and rendering it at the
-    // root says "this replies to something you cannot see", which is true and is what
-    // the nesting can honestly express. §3.1 forbids revealing the *existence* of
-    // content, not the existence of a reply you already hold.
-    for (bool moved = true; moved;) {
-        moved = false;
-        for (const ThreadSummary &thread : std::as_const(ordered)) {
-            if (depths.contains(thread.id.value))
-                continue;
-            if (!thread.anchorBlock.has_value()) {
-                depths.insert(thread.id.value, 0);
-                moved = true;
-                continue;
-            }
-
-            const auto anchorThread = threadOfBlock.constFind(thread.anchorBlock->value);
-            if (anchorThread == threadOfBlock.constEnd())
-                continue; // The anchor's thread is not placed yet.
-
-            const auto parent = depths.constFind(*anchorThread);
-            if (parent == depths.constEnd())
-                continue;
-
-            depths.insert(thread.id.value, parent.value() + 1);
-            moved = true;
+        if (!thread.anchorBlock.has_value()) {
+            // A thread is a root when it has no anchor — the absence of the anchor, not
+            // any name being checked.
+            roots.append(&thread);
+            continue;
         }
+        const auto anchored = repliesTo.find(thread.anchorBlock->value);
+        if (anchored == repliesTo.constEnd())
+            repliesTo.insert(thread.anchorBlock->value, {&thread});
+        else
+            anchored->append(&thread);
     }
 
-    for (const ThreadSummary &thread : std::as_const(ordered)) {
-        const int depth = depths.value(thread.id.value, 0);
-        for (const BlockSummary &block : thread.blocks)
+    // Walked with an explicit visited set rather than trusted to be a forest.
+    //
+    // §4.7's cycle check makes the thread graph acyclic, and `wouldCycle` enforces it at
+    // admission — but a *rendered* structure that loops forever takes the window with it,
+    // and the check that would prevent that is one `QSet` rather than a crash in the
+    // user's face. A cycle therefore renders its members once and stops, which is the
+    // only available answer and is better than hanging.
+    QSet<QString> walked;
+
+    // A block and, immediately after it, the replies that answer it. That is how Wave
+    // read: a reply sat under the sentence it answered, not at the end of the
+    // conversation. Our manifest groups replies into a thread rather than nesting them
+    // per block, so this is the renderer putting them back — a *rendering* of structure
+    // read from the log, never the structure itself.
+    //
+    // The recursion is over threads and the anchor graph, both of which the read side
+    // already resolved; nothing here re-derives an ordering the log did not supply.
+    std::function<void(const ThreadSummary &, int)> walkThread = [&](const ThreadSummary &thread,
+                                                                    int depth) {
+        if (walked.contains(thread.id.value))
+            return;
+        walked.insert(thread.id.value);
+
+        for (const BlockSummary &block : thread.blocks) {
             appendBlock(block, depth);
+            const auto replies = repliesTo.constFind(block.id.value);
+            if (replies == repliesTo.constEnd())
+                continue;
+            for (const ThreadSummary *reply : *replies)
+                walkThread(*reply, depth + 1);
+        }
+    };
+
+    for (const ThreadSummary *root : std::as_const(roots))
+        walkThread(*root, 0);
+
+    // Anything still unwalked answers a block this view does not hold — a tombstone
+    // filtered out, or content the caller may not see. §4.8 makes a reply to a tombstone
+    // legal, and §3.1 forbids revealing content rather than the existence of a reply the
+    // user already holds, so it is rendered at depth 0 rather than dropped. Dropping
+    // content is the worse failure by a long way.
+    for (const ThreadSummary &thread : threads) {
+        if (!walked.contains(thread.id.value)) {
+            orphans.append(&thread);
+            walkThread(thread, 0);
+        }
     }
 
     // Placeholder only when nothing survived. A live block that happens to be deleted
@@ -273,14 +283,37 @@ void ConversationBody::relayoutRows()
         const int available = row->width() - leftMargin - rightMargin;
         auto *author = row->findChild<QLabel *>(QStringLiteral("blockAuthor"));
         const int authorWidth = author ? author->width() : 0;
-        const int textWidth = std::max(1, available - authorWidth - rowLayout->spacing());
+        // Every sibling takes its share. Measuring only the author column left the body
+        // claiming width the reply button actually occupies, and the last line of the
+        // last block was clipped — visible only in a screenshot, because no assertion
+        // looks at pixel widths.
+        int buttonWidth = 0;
+        if (auto *replyButton = row->findChild<QPushButton *>(QStringLiteral("blockReplyButton")))
+            buttonWidth = replyButton->width();
+
+        const int textWidth = std::max(1, available - authorWidth - buttonWidth - 2 * rowLayout->spacing());
         const int textHeight = body->heightForWidth(textWidth);
 
         // The *row's* height is set explicitly, not just the label's. A row with a `Fixed`
         // vertical policy keeps whatever height the layout last gave it until something
         // invalidates it, and changing a child's fixed height is not reliably that
         // something — so the row stayed at the height its bad `sizeHint` produced.
-        row->setFixedHeight(textHeight + topMargin + bottomMargin);
+        // The row is as tall as its *tallest* child, not its text. The reply button is a
+        // child: measuring only the wrapped body left it clipped, which meant the one
+        // affordance T-106 exists to add could not be clicked by anyone. The tests found
+        // this — they reach the button by identity, which a clipped button still answers
+        // to — and an offscreen screenshot is what showed it.
+        int authorHeight = 0;
+        if (author)
+            authorHeight = author->sizeHint().height();
+
+        int buttonHeight = 0;
+        if (auto *replyButton = row->findChild<QPushButton *>(QStringLiteral("blockReplyButton")))
+            buttonHeight = replyButton->sizeHint().height();
+
+
+        const int content = std::max({textHeight, authorHeight, buttonHeight});
+        row->setFixedHeight(content + topMargin + bottomMargin);
     }
 
     // One retry only, so a body that genuinely never gets a width cannot spin here.
@@ -386,8 +419,37 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth)
     row->installEventFilter(this);
     row->setProperty("blockId", block.id.value);
 
+    // The reply affordance. Wave had one on every blip, and its absence is why a
+    // conversation stops being something you reply into and becomes a transcript.
+    auto *reply = new QPushButton(row);
+    reply->setObjectName(QStringLiteral("blockReplyButton"));
+    reply->setText(i18n("Reply"));
+    reply->setToolTip(i18n("Reply to this block. The reply is attached to this block, never to a "
+                          "position in the conversation."));
+    reply->setFocusPolicy(Qt::NoFocus);
+    QFont replyFont = reply->font();
+    replyFont.setPointSizeF(replyFont.pointSizeF() * 0.8);
+    reply->setFont(replyFont);
+    reply->setCursor(Qt::PointingHandCursor);
+    connect(reply, &QPushButton::clicked, this, [this, id = block.id] { Q_EMIT replyRequested(id); });
+    m_replyButtons.insert(block.id.value, reply);
+    rowLayout->addWidget(reply, 0, Qt::AlignTop);
+    // Shown explicitly, like the row itself. A widget constructed with a visible parent
+    // starts hidden and `addWidget` does not show it — and unlike `QLabel`, which shows
+    // itself when text is set on an empty label, `QPushButton` has no such accident. So
+    // the affordance was laid out, measured, given a tooltip and answered to by every
+    // test that asked for it by name, and was invisible on screen: nobody could click
+    // the only way T-106 adds a reply. The tests could not see it because they look it
+    // up by identity; an offscreen screenshot could, and did.
+    reply->show();
+
     m_rows.insert(block.id.value, row);
     m_rendered.append(RenderedBlock{block.id, displayName(block.author), block.body, block.deleted, depth});
+}
+
+QPushButton *ConversationBody::replyButtonFor(const BlockId &block) const
+{
+    return m_replyButtons.value(block.value, nullptr);
 }
 
 QWidget *ConversationBody::rowFor(const BlockId &block) const
@@ -406,9 +468,12 @@ QString ConversationBody::displayedBody(const BlockId &block) const
 
 bool ConversationBody::startEditing(const BlockId &block)
 {
-    // One block at a time, always. Two editors would make "which revision am I editing?"
-    // ambiguous, and §4.6's conflict detection depends on there being one answer.
+    // One editor at a time, always. Two editors would make "which revision am I editing?"
+    // ambiguous, and §4.6's conflict detection depends on there being one answer. A reply
+    // editor counts: it is a different operation on a different object, and having both
+    // open at once is how a reply ends up overwriting the thing it answers.
     cancelEditing();
+    cancelReplying();
 
     const auto entry = std::find_if(m_rendered.cbegin(), m_rendered.cend(),
                                     [&block](const RenderedBlock &row) { return row.id == block; });
@@ -489,6 +554,79 @@ void ConversationBody::cancelEditing()
     relayoutRows();
 }
 
+bool ConversationBody::startReplying(const BlockId &anchor)
+{
+    cancelEditing();
+    cancelReplying();
+
+    const auto entry = std::find_if(m_rendered.cbegin(), m_rendered.cend(),
+                                    [&anchor](const RenderedBlock &row) { return row.id == anchor; });
+    if (entry == m_rendered.cend())
+        return false;
+
+    // A tombstone may be replied to. §4.8 says so explicitly, and refusing here would
+    // make the interesting case the untestable one. The row is drawn struck through; the
+    // reply appears under it, which is exactly what it will look like once the host
+    // answers.
+    QWidget *anchorRow = rowFor(anchor);
+    if (!anchorRow)
+        return false;
+
+    // Inserted immediately after the anchor's row in the flat layout, at the same indent.
+    // "Below the thing it answers" is the entire visual meaning of a reply, and putting
+    // it at the end of the conversation would make the nesting decorative.
+    auto *row = new QWidget(this);
+    row->setObjectName(QStringLiteral("replyRow"));
+
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(IndentPerLevel * (entry->depth + 1), 4, 0, 4);
+    rowLayout->setSpacing(8);
+
+    auto *label = new QLabel(i18n("Replying to %1", displayName(Actor{entry->author})), row);
+    label->setObjectName(QStringLiteral("replyAnchorLabel"));
+    QFont labelFont = label->font();
+    labelFont.setItalic(true);
+    labelFont.setPointSizeF(labelFont.pointSizeF() * 0.85);
+    label->setFont(labelFont);
+    label->setMinimumWidth(90);
+    label->setAlignment(Qt::AlignRight | Qt::AlignTop);
+
+    m_replyEditor = new QPlainTextEdit(row);
+    m_replyEditor->setObjectName(QStringLiteral("replyEditor"));
+    m_replyEditor->setPlaceholderText(i18n("Your reply. Enter sends, Shift+Enter adds a line."));
+    m_replyEditor->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    m_replyEditor->installEventFilter(this);
+
+    rowLayout->addWidget(label);
+    rowLayout->addWidget(m_replyEditor, 1);
+    m_layout->insertWidget(m_layout->indexOf(anchorRow) + 1, row);
+    row->show();
+    m_replyEditor->show();
+    m_replyEditor->setFocus();
+
+    m_replyingTo = anchor;
+    relayoutRows();
+    return true;
+}
+
+void ConversationBody::cancelReplying()
+{
+    if (!m_replyEditor)
+        return;
+
+    // Deleted rather than hidden, for the same reason block rows are: a hidden row still
+    // occupies the layout, and a second reply would stack up beneath invisible ones.
+    delete m_replyEditor;
+    m_replyEditor = nullptr;
+    m_replyingTo.reset();
+    relayoutRows();
+}
+
+QString ConversationBody::replyText() const
+{
+    return m_replyEditor ? m_replyEditor->toPlainText() : QString();
+}
+
 QString ConversationBody::editingText() const
 {
     return m_editor ? m_editor->toPlainText() : QString();
@@ -499,8 +637,30 @@ bool ConversationBody::eventFilter(QObject *watched, QEvent *event)
     // Row clicks, via the property set above. Checked before the editor branch because a
     // click inside the editor is a click on the row too, and must not open a second
     // editor.
+    // Clicks inside either editor must not open the other kind of editor.
     if (watched != m_editor && watched->parent() == m_editor)
         return QWidget::eventFilter(watched, event);
+    if (watched != m_replyEditor && watched->parent() == m_replyEditor)
+        return QWidget::eventFilter(watched, event);
+
+    if (watched == m_replyEditor && event->type() == QEvent::KeyPress && m_replyingTo.has_value()) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        const bool isReturn = key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter;
+        if (isReturn && !(key->modifiers() & Qt::ShiftModifier)) {
+            const BlockId anchor = *m_replyingTo;
+            const QString body = m_replyEditor->toPlainText();
+            cancelReplying();
+            Q_EMIT replyCommitted(anchor, body);
+            return true;
+        }
+        if (key->key() == Qt::Key_Escape) {
+            const BlockId anchor = *m_replyingTo;
+            cancelReplying();
+            Q_EMIT replyCancelled(anchor);
+            return true;
+        }
+        return QWidget::eventFilter(watched, event);
+    }
 
     if (event->type() == QEvent::MouseButtonPress && watched != m_editor) {
         auto *widget = qobject_cast<QWidget *>(watched);

@@ -136,6 +136,23 @@ public:
     /// Abandons an edit. Nothing was sent, so nothing is withdrawn.
     void cancelEdit(const BlockId &block);
 
+    /// Opens a reply editor anchored to `block`.
+    void beginReply(const BlockId &block);
+
+    /// Sends `body` as a reply to `anchor`.
+    ///
+    /// §4.5.1: `anchor_block_id` alone, and the store derives the reply's thread from the
+    /// anchor's id. **No position appears in this call.** That is not a simplification —
+    /// it is the property T-106 exists to establish, and a signature with an offset in
+    /// it would let the next caller reach for one.
+    void commitReply(const BlockId &anchor, const QString &body);
+
+    /// Abandons a reply. Nothing was sent.
+    void cancelReply(const BlockId &anchor);
+
+    /// The block a reply is being written to, or nothing.
+    std::optional<BlockId> replyingTo() const { return m_replyingTo; }
+
     /// The text shown for `block`, or nothing if it is not on screen.
     QString displayedBody(const BlockId &block) const;
 
@@ -206,6 +223,21 @@ private:
     /// them: `ConversationBody` renders the conversation, so the optimistic copy belongs
     /// beside it and nowhere else.
     QHash<QString, QList<RenderedBlock>> m_pending;
+
+    /// A reply composed but not yet answered, keyed by conversation like `m_pending`.
+    ///
+    /// It carries its *anchor*, which is the whole point: the optimistic copy has to be
+    /// rendered under the block it answers, and a pending block with no anchor could only
+    /// be appended somewhere arbitrary — which is the failure mode of anchoring by
+    /// position all over again.
+    struct PendingReply
+    {
+        BlockId anchor;
+        QString body;
+    };
+    QHash<QString, QList<PendingReply>> m_pendingReplies;
+
+    std::optional<BlockId> m_replyingTo;
     /// Who to attribute an optimistic block to. The conversation's creator is a
     /// reasonable guess and *not* a reliable one — the person typing is not always the
     /// person who created the wave — so it is displayed as the local user where one is
