@@ -58,15 +58,30 @@ in the spec, and say which parts of the schema are provisional.
 ## Stage 1 — The fake Wave (local, single user)
 
 **Deliverable:** a three-pane Qt application. Navigation/search left, wave list
-and inbox middle, open wave right.
+and inbox middle, open wave right. The open wave is a document (ADR 0008).
 
-Everything is local SQLite. No networking at all. A conversation has
-participants, contributions and replies. Click any existing block and edit it.
-Insert replies *between* pieces of conversation. Replies anchor to **block ids**,
-never character offsets. The event log is real from the first commit. A crude
-playback slider replays events to sequence N.
+Everything is local SQLite. No networking at all. A block is a paragraph in a
+flow: click it to edit it where it sits, insert another between its neighbours,
+reply under one. Replies anchor to **block ids**, never character offsets.
+Participants are a face strip. The middle pane is a digest of what changed.
+Inbox membership is Done, and unread is paint. The event log is real from the
+first commit. Playback scrubs that same document to sequence N through
+`ConversationSource`.
 
-**Gate:** it feels uncannily like Wave, alone, offline.
+T-101 through T-111 built the seams and a chat-form shell on top of them. The
+form does not pass the gate. T-112 through T-117 replace the form. The plan is
+`docs/plans/2026-10-05-stage1-document-surface.md`.
+
+**Gate:** alone and offline, one window, this script:
+
+1. Create a wave.
+2. Write three paragraphs, the second inserted between the other two.
+3. Reply under the middle one. Soft-delete the anchor. The reply is still there.
+4. Edit the first paragraph in place.
+5. Add a participant. Removing the last owner is offered and refused.
+6. Press Done. The wave leaves the Inbox, stays in All, and is not unread.
+7. Scrub to before the edit. The document shows the earlier text, and writing
+   is refused until the head.
 
 This is the highest-value stage per unit of effort in the entire project. Do not
 shortchange it.
@@ -83,8 +98,10 @@ An edit is `ReplaceBody(expected_revision, body)`. If two people edit the same
 block simultaneously, reject and reload, or show the conflict. Crude — and
 entirely acceptable, because **the rest of Wave already works.**
 
-**Gate:** two browsers or two windows, one shared conversation, edits visible
-both ways.
+"The same UI" means the document from the stage-1 gate, not the chat form
+T-101 through T-111 produced.
+
+**Gate:** two windows, one shared conversation, edits visible both ways.
 
 ## Stage 3 — The illusion of live typing
 

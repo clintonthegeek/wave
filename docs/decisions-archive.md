@@ -1053,3 +1053,32 @@ The test says in its own comment that it is a guard and not a regression test. T
 the point: the previous entry in this archive is about a test which passed against the broken
 code while being presented as a fix, and the cheapest defence is to say plainly which kind of
 test each one is.
+
+## 2026-10-05 — The open wave is a document
+
+Reviewed the stage-1 window against `wave-model.md` and the client the impetus is
+reconstructing. The log, the seams, and the CRDT gate are sound. The window is a
+chat form: a docked composer, a button on every row, a title list, and an inbox
+that drops a wave when you open it. T-109 and T-110, done as written, would have
+put a slider on that form and called the gate passed. Stage 2 is "the same UI"
+behind a socket, so the form would have become the product.
+
+ADR 0008 keeps the operation set. A block is a paragraph. Several reply points on
+one turn are several paragraphs placed with `InsertIntent`, which the host already
+resolves. One thread per block stays; the sentence in §4.5.1 that called that
+rule "how Wave modelled it" was wrong, and the spec now says so. Wave's several
+threads per blip came from several lines in one blip. Two threads on one
+paragraph waits for T-404.
+
+Inbox and unread are split. Unread stays `last_seen_event_seq`. Inbox becomes an
+archive flag set by Done. Opening writes neither. Playback is
+`ConversationSource::conversation(id, upTo)`, so the shell still never sees the
+store. The gate is a seven-step script in `ROADMAP.md`. The how is
+`docs/plans/2026-10-05-stage1-document-surface.md`.
+
+T-112 is the first code, and it is only the writer. `createConversation` mints a
+§1.1 id and sends §4.1. `insertInThread` sends `parent_thread_id` plus an
+`InsertIntent`. `appendToRoot` still sends no intent, so the tail cannot name a
+neighbour that has already moved. The between-paragraph test fails if that intent
+is dropped: the block lands at the end and the ids no longer match. A null host
+is refused before a batch exists.

@@ -177,11 +177,14 @@ but it lives in cross-wavelet private replies — which for us is **stage 6**, n
 stage 1.
 
 **[ours] We therefore anchor to a stable content address, always.** Stage 1
-anchors to a **block id** (`p3`, a paragraph-level id). When CRDT text exists
-(stage 4) an anchor upgrades to a *relative position*, resolved locally. Stage 6's
-private sub-conversations are the case where Wave's offset problem reappears — and
-they should inherit the same block-id rule, plus whatever relative-position
-mechanism the CRDT gives us, rather than an offset plus version.
+anchors to a **block id**, and ADR 0008 makes that block a paragraph. Several
+reply points on one turn are several paragraphs, placed with an insert intent.
+One thread per paragraph stays. Two threads on a single paragraph is the
+stage-4 relative position. When CRDT text exists (stage 4) an anchor upgrades
+to a *relative position*, resolved locally. Stage 6's private sub-conversations
+are the case where Wave's offset problem reappears — and they should inherit
+the same block-id rule, plus whatever relative-position mechanism the CRDT
+gives us, rather than an offset plus version.
 
 ## 5. Private replies
 

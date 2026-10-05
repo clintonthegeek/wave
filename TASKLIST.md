@@ -186,15 +186,16 @@ later stage may and may not change.
   "participant"}` and `conversation.remove_participant {"participant": "sam@waves.local"}`.
   *Found by the real window:* the add row was never deleted on rebuild, so each re-read
   stacked another one and Add could never be enabled. See decisions-archive.
-- [ ] **T-109 — Playback slider.**
-  Crude: a slider from 0 to current sequence. Moving it replays to N and renders
-  the result. Semantic playback is stage 8.
-- [~] **T-110 — Read state as `last_seen_event_seq`.** Storage and monotonicity
-  landed with T-102; this task owns the *semantics* end to end. Per user, per
-  conversation. An edit or a participant change marks a conversation unread just as
-  a new contribution does.
-  *Done when:* editing an old block while a conversation is open bumps it unread
-  for another user.
+- [-] **T-109 — Playback slider.** Cancelled 2026-10-05 by ADR 0008. A slider
+  wired from the widget would replay by reaching past `ConversationSource`.
+  Replaced by **T-117**: the same document, cut at a sequence, through the source.
+  Semantic playback remains T-805, and it changes the step function on that control.
+- [-] **T-110 — Read state as `last_seen_event_seq`.** Cancelled 2026-10-05 as
+  specified. Storage and monotonicity landed with T-102, and an edit already marks
+  a conversation unread in the store tests. The task's product rule was "opening
+  advances the cursor," which made the Inbox drop the wave you had just chosen.
+  Replaced by **T-116**: unread stays paint, Done archives. The other-user case
+  from this task's done-when is T-116's.
 - [x] **T-111 — Rename a conversation.** **Done 2026-10-05.**
   Click the title to edit it in place; Enter sends §4.2's `conversation.rename`, Escape
   sends nothing. Optimistic like every other local action, and it moves the name in the
@@ -222,7 +223,51 @@ later stage may and may not change.
   guaranteed to match what the layout grants, and it varied with the indent and with which
   buttons a row carries. It removes four lines and the `getContentsMargins` ordering trap.
 
-**Stage 1 gate:** alone and offline, it feels like Wave.
+- [x] **T-112 — Create a wave, and insert a paragraph at an intent.** **Done 2026-10-05.**
+  `ConversationWriter::createConversation` and `insertInThread`. No new operation.
+  `appendToRoot` stays the tail append that names no neighbour. `appendReply` stays
+  how a thread is born. Plan: `docs/plans/2026-10-05-stage1-document-surface.md`.
+  *Done when:* a test creates a wave through the writer and reads it back, and a
+  second inserts after the first of two blocks and reads the new body between them.
+  A missing neighbour is a refusal.
+  *Evidence:* `createsAConversationThroughTheWriter`, `insertsAParagraphBetweenTwoBlocks`,
+  `refusesAnInsertThatNamesAMissingNeighbour`. The middle-paragraph test fails if the
+  intent is dropped and the block is appended instead.
+- [ ] **T-113 — The open wave is a document.**
+  Paragraph flow, in-flow edit and insert, hover chrome, collapsible reply threads.
+  The docked composer and the always-visible Reply and Delete buttons go away.
+  Replies stay flat siblings. An open editor survives a change that is not its answer.
+  *Done when:* three paragraphs, the middle one inserted between the others, a reply
+  under it, and an in-place edit of the first, all through the real window against a
+  real `wave.db`.
+- [ ] **T-114 — Face strip.**
+  One row of colored chips. Add is a popover. Remove is a chip menu, still offered
+  for every address the window may act on, including one §3.1 will refuse. No roles
+  in the widget.
+  *Done when:* an add from the real window is `conversation.add_participant` in the
+  log, and removing the last owner is a reported refusal with the participant still
+  present.
+- [ ] **T-115 — Digest list.**
+  `ConversationSummary` carries the latest visible change. The middle pane draws
+  participant color, title, one colored digest line, and unread weight.
+  *Done when:* editing an old paragraph changes that line, and a second actor who
+  has not caught up sees it as unread. The list is not a column of bare titles.
+- [ ] **T-116 — Done archives; unread is paint.**
+  Replaces T-110. `read_state.archived` in `local.db`, migrated without dropping
+  cursors. `LocalStore::open` must stop restamping `user_version = 1` as if this
+  table had no migration. Opening a wave writes nothing. Done archives and advances
+  the cursor. A later edit sets unread again and does not un-archive.
+  *Done when:* two actors, one log, and the real window's Done button is what
+  removed the wave from the Inbox.
+- [ ] **T-117 — Playback through the source.**
+  Replaces T-109. `ConversationSource::conversation(id, upTo)` returns the same
+  view cut at a sequence. Header play, pause, and scrub. Off the head the document
+  is read-only. One renderer.
+  *Done when:* scrubbing to before an edit shows the previous body, the head shows
+  the edited body, and a write attempted off the head is not in the log.
+
+**Stage 1 gate:** the seven-step script in `ROADMAP.md`. Not before T-117, and not
+by ticking the tasks without running it.
 
 ## Stage 2 — Actual chat, same UI
 

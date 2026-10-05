@@ -5,15 +5,12 @@ New here: [ONBOARDING.md](ONBOARDING.md).
 
 ## Current focus
 
-**Stage 1. T-101–T-107 and T-111 are done and pushed** — post, edit in place, reply
-anchored to a block id, delete softly, rename, and manage participants — plus three defects
-found by *using* the running application rather than by the suite: reading a wave out of the
-Inbox used to close it, row measurement is now taken from the label's real width, and the
-participant bar's Add button could never be enabled. **Next: T-109** playback slider, then
-T-110 (read-state semantics), then the stage-1 gate: run it alone and offline and write up
-what felt wrong.
+**Stage 1, held.** ADR 0008 makes the open wave a document; the gate is the script
+in `ROADMAP.md`. T-112 is done: the writer can create a wave and insert a paragraph
+between two others. **Next: T-113**, the document surface itself. Plan:
+`docs/plans/2026-10-05-stage1-document-surface.md`.
 
-**All 9/9 ctest targets pass.** shell 119, store-source 31, event-log 40, foundation 31,
+**All 9/9 ctest targets pass.** shell 119, store-source 34, event-log 40, foundation 31,
 seams 13, mainwindow 6 — none skipped. Dev and release both build.
 
 ## Decisions in force
@@ -23,6 +20,7 @@ seams 13, mainwindow 6 — none skipped. Dev and release both build.
   positions; retries retain final results; deltas need replay gates.
 - ADR 0007 the GUI reads through `ConversationSource`, never storage; `unread` and
   `markRead` live behind that interface.
+- ADR 0008 the open wave is a document. Inbox is archive. Playback is a source read.
 - **`participants` is membership, not roles.** `ParticipantBar` is handed addresses and a
   client-side capability list, never a role. So it offers Remove on the last owner on purpose,
   §3.1 refuses, and the pane reports it — a widget that knows who is an owner would start

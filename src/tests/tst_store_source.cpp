@@ -14,6 +14,7 @@
 // missing feature, and only one of those is worth a careful review.
 
 #include "wave/Bind.h"
+#include "wave/Canonical.h"
 #include "wave/ConversationProjection.h"
 #include "wave/ConversationWriter.h"
 #include "wave/EventStore.h"
@@ -268,6 +269,9 @@ private Q_SLOTS:
     void announcesAChangeWhenSomethingIsWritten();
     void doesNotAnnounceAChangeForARejectedWrite();
     void readsBackWhatTheWriterJustWrote();
+    void createsAConversationThroughTheWriter();
+    void insertsAParagraphBetweenTwoBlocks();
+    void refusesAnInsertThatNamesAMissingNeighbour();
 
     // --- the properties the boundary promises ---
     void readsProjectionsNotRawEvents();
@@ -838,6 +842,100 @@ void tst_store_source::readsBackWhatTheWriterJustWrote()
     QCOMPARE(blocks.size(), 3);
     QCOMPARE(blocks.last().body, QStringLiteral("written through the writer"));
     QCOMPARE(blocks.last().id, *created);
+}
+
+void tst_store_source::createsAConversationThroughTheWriter()
+{
+    Fixture fixture;
+    QVERIFY2(!fixture.broken(), "fixture failed to open wave.db and local.db");
+
+    ConversationWriter writer(&fixture.localTransport());
+    writer.setActor(actorFor(QStringLiteral("clinton")));
+
+    // A null host is a client mistake. It must not become a batch the host rejects,
+    // because the id cannot even be formed.
+    const std::optional<ConversationId> refused =
+        writer.createConversation(Host{}, QStringLiteral("nowhere"));
+    QVERIFY2(!refused.has_value(), "a null host was accepted as an authority");
+    QCOMPARE(writer.submission(), ConversationWriter::Submission::Refused);
+
+    const std::optional<ConversationId> id =
+        writer.createConversation(Host{QStringLiteral("example.net")}, QStringLiteral("Kickoff"));
+    QVERIFY2(id.has_value(),
+             qPrintable(QStringLiteral("createConversation failed: %1").arg(writer.lastError())));
+    QVERIFY2(Canonical::isWellFormed(*id),
+             qPrintable(QStringLiteral("created id is not §1.1: %1").arg(id->value)));
+    QCOMPARE(id->hostSuffix(), QStringLiteral("example.net"));
+    QCOMPARE(writer.submission(), ConversationWriter::Submission::Applied);
+
+    const QList<ConversationSummary> listed = fixture.conversationSource().conversations();
+    QCOMPARE(listed.size(), 1);
+    QCOMPARE(listed.first().id, *id);
+    QCOMPARE(listed.first().title, QStringLiteral("Kickoff"));
+
+    const std::optional<ConversationView> view = fixture.conversationSource().conversation(*id);
+    QVERIFY2(view.has_value(), "the creator cannot read the wave they just created");
+    QCOMPARE(view->creator.address, QStringLiteral("clinton@example.net"));
+    QVERIFY2(view->participants.contains(QStringLiteral("clinton@example.net")),
+             "§4.1 makes the creating actor an owner, and the read side dropped them");
+}
+
+void tst_store_source::insertsAParagraphBetweenTwoBlocks()
+{
+    Fixture fixture;
+    QVERIFY2(!fixture.broken(), "fixture failed to open wave.db and local.db");
+    QVERIFY2(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 2),
+             "seeding two root blocks failed");
+
+    ConversationWriter writer(&fixture.localTransport());
+    writer.setActor(actorFor(QStringLiteral("clinton")));
+
+    const std::optional<BlockId> inserted = writer.insertInThread(
+        conversationId(QStringLiteral("a")),
+        rootThread(),
+        InsertIntent::after(blockId(QStringLiteral("a0"))),
+        QStringLiteral("between"));
+    QVERIFY2(inserted.has_value(),
+             qPrintable(QStringLiteral("insertInThread failed: %1").arg(writer.lastError())));
+    QCOMPARE(writer.submission(), ConversationWriter::Submission::Applied);
+
+    const std::optional<ConversationView> view =
+        fixture.conversationSource().conversation(conversationId(QStringLiteral("a")));
+    QVERIFY2(view.has_value(), "the seeded wave disappeared after an insert");
+    QVERIFY2(!view->threads.isEmpty(), "the root thread was not returned");
+    const QList<BlockSummary> &blocks = view->threads.first().blocks;
+    QCOMPARE(blocks.size(), 3);
+    QCOMPARE(blocks.at(0).id, blockId(QStringLiteral("a0")));
+    QCOMPARE(blocks.at(1).id, *inserted);
+    QCOMPARE(blocks.at(1).body, QStringLiteral("between"));
+    QCOMPARE(blocks.at(2).id, blockId(QStringLiteral("a1")));
+}
+
+void tst_store_source::refusesAnInsertThatNamesAMissingNeighbour()
+{
+    Fixture fixture;
+    QVERIFY2(!fixture.broken(), "fixture failed to open wave.db and local.db");
+    QVERIFY2(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1),
+             "seeding one root block failed");
+
+    ConversationWriter writer(&fixture.localTransport());
+    writer.setActor(actorFor(QStringLiteral("clinton")));
+
+    // Well-formed, and not the block that was seeded. §4.5.2 rejects a neighbour
+    // that is not in the thread.
+    const std::optional<BlockId> inserted = writer.insertInThread(
+        conversationId(QStringLiteral("a")),
+        rootThread(),
+        InsertIntent::after(blockId(QStringLiteral("b9"))),
+        QStringLiteral("nope"));
+    QVERIFY2(!inserted.has_value(),
+             "an insert naming a block that is not in the thread was applied");
+    QCOMPARE(writer.submission(), ConversationWriter::Submission::Refused);
+
+    const std::optional<ConversationView> view =
+        fixture.conversationSource().conversation(conversationId(QStringLiteral("a")));
+    QVERIFY2(view.has_value(), "a refused insert removed the wave");
+    QCOMPARE(view->threads.first().blocks.size(), 1);
 }
 
 // ---------------------------------------------------------------------------

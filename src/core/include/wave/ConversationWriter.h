@@ -97,6 +97,32 @@ public:
     /// happen; at stage 2 it is the common case and the caller keeps its optimistic copy
     /// until `submitted` or `submissionFailed`.
     std::optional<BlockId> appendToRoot(const ConversationId &conversation, const QString &body);
+
+    /// §4.1: `conversation.create`. The id is generated here, 32 lowercase hex
+    /// then `@` then `host.domain`, so the shell never invents one.
+    ///
+    /// The actor becomes the owner inside the host. This method does not also
+    /// send `add_participant`. An empty title is legal (§4.2's never-renamed
+    /// state). A null host is refused locally: there is no authority to name.
+    ///
+    /// Empty only when the submission was refused. `InFlight` still returns the
+    /// id, on the same terms as `appendToRoot`.
+    std::optional<ConversationId> createConversation(const Host &host, const QString &title);
+
+    /// §4.5 plus §4.5.2: a new block in an existing thread, placed by intent.
+    ///
+    /// `parent_thread_id` is set and `anchor_block_id` is not. A reply thread is
+    /// born with `appendReply`, which is the call that has an anchor and no
+    /// position. This call is how a paragraph lands between two neighbours.
+    ///
+    /// `InsertIntent::end()` is legal. `appendToRoot` still sends no intent,
+    /// because "at the end" must not name the current tail: that name can be
+    /// stale by the time the host reads it.
+    std::optional<BlockId> insertInThread(const ConversationId &conversation,
+                                          const ThreadId &thread,
+                                          const InsertIntent &intent,
+                                          const QString &body);
+
     Submission submission() const { return m_lastSubmission; }
 
     /// §4.6: `ReplaceBody(expected_revision, body)`.

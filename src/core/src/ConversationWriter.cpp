@@ -222,6 +222,66 @@ std::optional<BlockId> ConversationWriter::appendToRoot(const ConversationId &co
     return block;
 }
 
+std::optional<ConversationId> ConversationWriter::createConversation(const Host &host,
+                                                                    const QString &title)
+{
+    if (host.isNull()) {
+        // §4.1 names an accepting host. A null one cannot be well-formed, and
+        // submitting it would spend a batch id on a rejection the client can see.
+        m_error = QStringLiteral("no host was given, so a conversation id cannot be formed");
+        m_lastSubmission = Submission::Refused;
+        m_lastWasStaleRevision = false;
+        return std::nullopt;
+    }
+
+    // §1.1: 32 lowercase hex, then `@`, then the host. `Id128` is the 32 hex
+    // digits of a UUIDv4. Lowercased because well-formedness rejects anything else.
+    const QString local = QUuid::createUuid().toString(QUuid::Id128).toLower();
+    const ConversationId id{local + QLatin1Char('@') + host.domain};
+
+    CreateConversation payload;
+    payload.conversation = id;
+    payload.host = host;
+    payload.title = title;
+    payload.anchor = std::nullopt;
+
+    if (submitOne(id, payload) == Submission::Refused)
+        return std::nullopt;
+
+    return id;
+}
+
+std::optional<BlockId> ConversationWriter::insertInThread(const ConversationId &conversation,
+                                                         const ThreadId &thread,
+                                                         const InsertIntent &intent,
+                                                         const QString &body)
+{
+    if (thread.isNull()) {
+        // §4.5: exactly one of parent thread and anchor. An empty thread is
+        // neither, and the host's name for that mistake is `AmbiguousTarget`.
+        // Refusing here keeps the batch from existing.
+        m_error = QStringLiteral("no thread was given, so the block has nowhere to go");
+        m_lastSubmission = Submission::Refused;
+        m_lastWasStaleRevision = false;
+        return std::nullopt;
+    }
+
+    const BlockId block = newBlockId();
+
+    InsertBlock insert;
+    insert.block = block;
+    insert.parentThread = thread;
+    insert.anchorBlock = std::nullopt;
+    insert.positionIntent = intent;
+    insert.body = body;
+    insert.bodyFormat = BodyFormat::textPlain();
+
+    if (submitOne(conversation, insert) == Submission::Refused)
+        return std::nullopt;
+
+    return block;
+}
+
 bool ConversationWriter::replaceBody(const ConversationId &conversation,
                                      const BlockId &block,
                                      Revision expectedRevision,
