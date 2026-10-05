@@ -221,7 +221,7 @@ BatchAppend EventStore::appendBatch(const QString &batchId,
     // the original result and applies nothing. The store's own uniqueness
     // constraint on applied_batch makes this a database decision rather than a
     // check-then-act one in application logic.
-    if (const auto existing = batchRecord(batchId)) {
+    if (const auto existing = batchRecord(batchId, actor)) {
         // §7.1: a repeated batch_id is SUCCESS. It applies nothing and returns the
         // original answer, which is the whole point of a content-derived batch id.
         result.outcome = BatchOutcome::Repeated;
@@ -303,10 +303,10 @@ BatchAppend EventStore::appendBatch(const QString &batchId,
 
     const Seq lastSeq = Seq{seq.value - 1};
     query.prepare(QStringLiteral(
-        "INSERT INTO applied_batch (batch_id, actor, received_at, first_seq, last_seq, outcome)"
+        "INSERT INTO applied_batch (actor, batch_id, received_at, first_seq, last_seq, outcome)"
         " VALUES (?, ?, ?, ?, ?, 'applied')"));
-    query.addBindValue(batchId);
     query.addBindValue(actor.address);
+    query.addBindValue(batchId);
     query.addBindValue(receivedAt);
     query.addBindValue(static_cast<qlonglong>(firstSeq.value));
     query.addBindValue(static_cast<qlonglong>(lastSeq.value));
@@ -351,11 +351,11 @@ void EventStore::recordBatchOutcome(const QString &batchId,
     }
     QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
     query.prepare(QStringLiteral(
-        "INSERT INTO applied_batch (batch_id, actor, received_at, first_seq, last_seq, outcome)"
+        "INSERT INTO applied_batch (actor, batch_id, received_at, first_seq, last_seq, outcome)"
         " VALUES (?, ?, ?, ?, ?, ?)"
-        " ON CONFLICT(batch_id) DO NOTHING"));
-    query.addBindValue(batchId);
+        " ON CONFLICT(actor, batch_id) DO NOTHING"));
     query.addBindValue(actor.address);
+    query.addBindValue(batchId);
     query.addBindValue(receivedAt);
     query.addBindValue(static_cast<qlonglong>(firstSeq.value));
     query.addBindValue(static_cast<qlonglong>(lastSeq.value));
@@ -363,12 +363,13 @@ void EventStore::recordBatchOutcome(const QString &batchId,
     query.exec();
 }
 
-std::optional<BatchRecord> EventStore::batchRecord(const QString &batchId) const
+std::optional<BatchRecord> EventStore::batchRecord(const QString &batchId, const Actor &actor) const
 {
     QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
     query.prepare(QStringLiteral(
         "SELECT batch_id, actor, received_at, first_seq, last_seq, outcome"
-        " FROM applied_batch WHERE batch_id = ?"));
+        " FROM applied_batch WHERE actor = ? AND batch_id = ?"));
+    query.addBindValue(actor.address);
     query.addBindValue(batchId);
     if (!query.exec() || !query.next()) {
         return std::nullopt;

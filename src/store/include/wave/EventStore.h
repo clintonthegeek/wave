@@ -162,8 +162,15 @@ public:
                             Seq firstSeq = NoSeq,
                             Seq lastSeq = NoSeq);
 
-    /// The recorded answer for `batchId`, if this store has one.
-    std::optional<BatchRecord> batchRecord(const QString &batchId) const;
+    /// The recorded answer for `batchId` **submitted by `actor`**, if this store has one.
+    ///
+    /// Scoped by actor, and that is load-bearing rather than tidiness. A batch id is
+    /// a content hash (§7.1) and two actors can legitimately submit byte-identical
+    /// operations — Bob retrying a batch Alice sent, or Mallory renaming a
+    /// conversation she is not in. Without the actor in the key, Mallory's attempt
+    /// collides with Alice's record and returns *her* outcome, so an authorisation
+    /// failure would be reported as somebody else's success.
+    std::optional<BatchRecord> batchRecord(const QString &batchId, const Actor &actor) const;
 
     // -----------------------------------------------------------------------
     // Reads

@@ -84,6 +84,24 @@ ConversationProjection &LocalTransport::projectionFor(const ConversationId &conv
 
 QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const Actor &actor)
 {
+    // §7.1 first, before anything else: a repeated batch_id is SUCCESS and applies
+    // nothing. This has to happen before validation, not after, because the retry
+    // of a batch that inserted two blocks would otherwise be rejected as
+    // `BlockAlreadyExists` — the operation is not wrong, it has already been done.
+    // Idempotency is a property of the batch id, so it is decided by the id.
+    if (const auto existing = m_store.batchRecord(batch.batchId, actor)) {
+        if (existing->committed()) {
+            // The original per-operation sequence numbers, which is what §7.1 means
+            // by "return the original result" — not a fresh evaluation against a
+            // world that has moved since.
+            QList<OperationOutcome> replayed;
+            for (qsizetype seq = existing->firstSeq.value; seq <= existing->lastSeq.value; ++seq) {
+                replayed.append(Applied{Seq{seq}});
+            }
+            return replayed;
+        }
+    }
+
     QList<OperationOutcome> outcomes;
     outcomes.reserve(batch.operations.size());
 
@@ -109,18 +127,19 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
         const OperationOutcome outcome = HostValidator::validate(operation, actor, working);
         outcomes.append(outcome);
 
-        if (const auto *rejected = std::get_if<Rejected>(&outcome)) {
-            // A rejection stops validation of the rest, because §7.1 commits
-            // all-or-nothing: there is nothing to be gained from diagnosing
-            // operation four when operation two has already lost the batch. The
-            // remaining operations still get an outcome, because the transport
-            // contract is one outcome per submitted operation, in order.
-            qCDebug(lcLocalTransport) << "batch halted at operation" << staged.size() << "reason" << rejected->detail;
-            break;
-        }
-
         if (!std::holds_alternative<Applied>(outcome)) {
-            break;
+            // Keep validating. §7.1 is explicit: validation is per operation and
+            // only *commit* is all-or-nothing. Stopping here would return fewer
+            // outcomes than operations, which breaks the transport contract of one
+            // outcome per submitted operation in submission order — and the client
+            // cannot align a partial answer with what it sent.
+            //
+            // `working` deliberately does NOT advance past a failed operation, so a
+            // later operation that depends on the failed one fails too. That is the
+            // correct reading: the failed operation will not be committed, so
+            // nothing may be validated on the assumption that it was.
+            qCDebug(lcLocalTransport) << "operation" << staged.size() << "did not validate";
+            continue;
         }
 
         Event event;
@@ -129,7 +148,6 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
         event.operation = operation;
         // `occurred_at` is a client clock and informational only (§2); the host
         // stamps its own into `recorded_at` at append.
-
         staged.append(event);
         working = ConversationProjection::throwaway(working).apply(event);
     }

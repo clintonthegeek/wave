@@ -48,12 +48,17 @@ CREATE INDEX        IF NOT EXISTS event_by_type ON event(conversation_id, type, 
 -- §1.3 idempotency. Retained after the fact so a retried batch gets the
 -- *original* answer rather than a fresh evaluation.
 CREATE TABLE IF NOT EXISTS applied_batch (
-    batch_id       TEXT    NOT NULL PRIMARY KEY,  -- content hash of the batch
+    -- §7.1: the record is keyed by (actor, batch_id), not by batch_id alone. A
+    -- batch id is a content hash and two actors can legitimately submit identical
+    -- bytes, so an unscoped key would hand one actor another's outcome — and turn
+    -- an authorisation failure into somebody else's success.
     actor          TEXT    NOT NULL,
+    batch_id       TEXT    NOT NULL,  -- content hash of the batch
     received_at    INTEGER NOT NULL,
     first_seq      INTEGER NOT NULL,
     last_seq       INTEGER NOT NULL,
-    outcome        TEXT    NOT NULL CHECK (outcome IN ('applied', 'rejected', 'refused'))
+    outcome        TEXT    NOT NULL CHECK (outcome IN ('applied', 'rejected', 'refused')),
+    PRIMARY KEY (actor, batch_id)
 ) STRICT;
 
 -- §1.4 projections. Every table below here is rebuildable by DROP + replay,
