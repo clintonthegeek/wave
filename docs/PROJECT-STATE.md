@@ -7,20 +7,20 @@
 
 ## Current focus
 
-**2026-10-04, later — stage 0 code exists; T-006 is the open hole.** Stage 0
-specs, scaffold and store all landed. **T-006 is incomplete and says so in
-`src/tests/tst_eventlog.cpp`: 21 conformance tests pass, 16 skip, and each skip
-names its defect.** The important one: a rebuild is not yet proven byte-identical
-for a conversation with more than one event, which is the project's central
-claim. §7.1 batch idempotency and atomicity are both broken and 5 of 7 inverses
-do not restore prior state. Next task: **finish T-006**, not stage 1.
+**2026-10-04, later — T-006 is the open hole; everything else in stage 0 has
+landed.** **28 conformance tests pass, 9 skip, and each skip names its defect in
+`src/tests/tst_eventlog.cpp`.** Now *proven*: a rebuild is byte-identical for
+conversations of 0/1/2/7/40/120 events, and §7.1's validate-independently /
+commit-all-or-nothing and its idempotency both hold. Still broken: the four
+inversion cases, order-key resolution, and §9.1 tamper detection. Next task:
+**finish T-006**, not stage 1.
 
 ## Where we are
 
 | | |
 |---|---|
 | Stage | **0** — protocol, schema, scaffold done; event log incomplete |
-| Last commit | T-006 partial, ADR 0005 (CRDT alternatives rejected) |
+| Last commit | T-006: rebuild proven byte-identical; §7.1 fixed; batch records scoped by actor |
 | Blocking | T-006's skipped conformance cases |
 | First gate | rebuild is byte-identical, and §7.1's batch rules hold |
 
@@ -46,9 +46,14 @@ do not restore prior state. Next task: **finish T-006**, not stage 1.
 - **Sequential agents will drift.** The defence is the ritual in `AGENTS.md` plus
   `TASKLIST.md` status. If an agent finds the ritual inconvenient, that is the
   bug to fix, not the ritual to abandon.
-- **T-006's skips are a trap.** 16 skipped conformance tests look like a passing
-  suite. They are not. Each skip names its defect; do not widen the list, and do
-  not read a green `ctest` as stage 0 being done.
+- **T-006's skips are a trap.** 9 skipped conformance tests look like a passing
+  suite. They are not. Each names its defect; do not widen the list, and do not
+  read a green `ctest` as stage 0 being done.
+- **A bug class worth remembering: the test harness reused one QSqlDatabase
+  connection name across test functions**, so each test read the previous test's
+  file. It looked exactly like a store that had written nothing. Fixed, and the
+  lesson generalised into the repo: *an assertion that fails without a reason is a
+  bug in the assertion.* Every failure message now carries a diagnosis.
 - **ADR 0005 moved a decision earlier than planned.** Whether to adopt a
   documented relocation policy for anchors is now a **stage 3** task, not a
   stage-4 improvisation, precisely because no 2026 CRDT can satisfy R2+R3 as
