@@ -90,7 +90,29 @@ void ConversationListPane::buildUi()
                         : QString();
 
                 if (id.isEmpty()) {
+                    // The selection went away. Two very different reasons, and this handler
+                    // used to treat them as one.
+                    //
+                    // The user deselected — in which case the wave should close.
+                    //
+                    // Or the model rebuilt under us and the *row* went away: `endResetModel`
+                    // invalidates the view's current index, so this fires with nothing
+                    // selected however still-still the conversation is. And opening an unread
+                    // wave from the Inbox is exactly that: `markRead` clears the unread flag,
+                    // the wave drops out of the filtered list, and the wave you had just asked
+                    // to read closed itself in the same gesture. You had to click it a second
+                    // time, from All Waves, to see anything at all.
+                    //
+                    // The question is whether the conversation still *exists*, and only the
+                    // source can answer that: a list is a view of it.
+                    //
+                    // §3.1 makes this the security-relevant check too. `conversations()` lists
+                    // what this actor may see, so a wave this actor was removed from is absent
+                    // from it, and that is a genuine close — the content must leave the screen.
+                    const ConversationId leaving = m_current.value_or(ConversationId{});
                     m_current.reset();
+                    if (stillExists(leaving))
+                        return;
                     Q_EMIT conversationActivated(ConversationId{});
                     return;
                 }
@@ -130,16 +152,51 @@ void ConversationListPane::buildUi()
                     return;
                 }
 
-                // Gone. Clear rather than let the selection follow the row: a
-                // selection that silently migrates to whatever took the row is how
+                // Gone from *these rows*. Clear rather than let the selection follow the
+                // row: a selection that silently migrates to whatever took the row is how
                 // you read — or later edit — the wrong conversation.
+                // Captured before `m_current` is reset: this is the identity in question, and
+                // it is asked about by id rather than by position, which is the same rule the
+                // rest of this class follows.
+                const ConversationId gone = *m_current;
+
                 m_updatingSelection = true;
                 m_view->selectionModel()->clear();
                 m_updatingSelection = false;
-
                 m_current.reset();
+
+                // …and then the question this handler was conflating: gone from the source,
+                // or merely gone from this *filter*?
+                //
+                // They are different events and they need different answers. Opening an
+                // unread wave from the Inbox marks it read, which drops it out of the Inbox,
+                // which used to land here — and the wave you had just opened closed itself
+                // in the same gesture. You had to click it again, from All Waves, to read it.
+                //
+                // A list is a *view* of the source, so a conversation leaving the view says
+                // nothing about whether it still exists. Asking the source is one lookup and
+                // it is the only thing that can answer the real question.
+                //
+                // §3.1 makes this the security-relevant check too: `conversations()` lists
+                // what this actor may see, so a participant removed from the wave vanishes
+                // from it, and that is a genuine close — the content must not stay on screen.
+                if (stillExists(gone))
+                    return;  // still here, just not in this list: the wave stays open
+
                 Q_EMIT conversationActivated(ConversationId{});
             });
+}
+
+bool ConversationListPane::stillExists(const ConversationId &conversation) const
+{
+    // A null id is the "nothing was open" case, and there is nothing to keep open.
+    if (conversation.isNull() || !m_model->source())
+        return false;
+
+    const QList<ConversationSummary> all = m_model->source()->conversations();
+    return std::any_of(all.cbegin(), all.cend(), [&conversation](const ConversationSummary &row) {
+        return row.id == conversation;
+    });
 }
 
 void ConversationListPane::setFilterInternal(ConversationFilter filter)

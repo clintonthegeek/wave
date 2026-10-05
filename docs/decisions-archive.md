@@ -870,3 +870,98 @@ window over a real `wave.db`; the event read back is
 `conversation.rename {"title": "Kickoff — revised"}` — no block id, no offset, no revision.
 The wave list carried the new name on the next read, which is the "non-message activity
 counts" half of the task.
+
+## 2026-10-05 — Reading a wave from the Inbox closed it
+
+Reported by hand, from using the running application: clicking an unread wave in the Inbox
+showed nothing. The wave had to be clicked a second time, from All Waves, to see its
+contents — by which point §6 had marked it read and it had left the Inbox, which is what made
+the second click work and hid the cause.
+
+The chain, all of it correct in isolation:
+
+1. The user clicks the row. `currentChanged` fires, the pane emits `conversationActivated`,
+   the window opens the wave.
+2. Opening marks it read (§6 — the cursor advances on *opening*, which T-102 got right).
+3. `markRead` clears the unread flag and announces it.
+4. The list model rebuilds under the **Inbox** filter. The wave is no longer unread, so it is
+   no longer in these rows.
+5. `endResetModel` invalidates the view's current index, so `currentChanged` fires *again*,
+   this time with an invalid one.
+6. The handler saw an empty id, concluded "the user deselected", emitted
+   `conversationActivated({})`, and the right pane closed.
+
+Step 5 is the whole bug. **`currentChanged` firing with an invalid index means the selection
+went away, not that the user asked for it to.** The handler conflated "no selection" with "no
+selection because I asked for one".
+
+The fix asks the question it was actually being asked. Before closing, it asks whether the
+conversation is still one the **source** lists:
+
+```cpp
+if (stillExists(leaving))
+    return;   // still here, just not in this list — the wave stays open
+```
+
+A list is a *view* of the source. "Not in these rows" is a fact about the view; "not in the
+source" is a fact about the world, and only the second one means the wave is gone. `stillExists`
+is now one named method used by both handlers that can reach this state, because the first
+attempt put the check in `selectionInvalidated` — which never runs, because `currentChanged`
+has already reset `m_current` by then.
+
+**§3.1 is what makes the check the right one rather than merely convenient.**
+`conversations()` lists what this actor may see, so a wave this actor was removed from is
+absent from it — and that *is* a genuine close, with content that must leave the screen. Had
+the check been "is it still in the filtered rows", reading out of the Inbox and being removed
+from a wave would have been indistinguishable, and one of the two would have had to be wrong.
+`aRemovedParticipantStillClosesTheOpenWave` pins the second half, because a fix for this bug
+that stopped closing waves would be worse than the bug.
+
+Three tests, and the middle one is the one that matters:
+
+- `openingAnUnreadWaveFromTheInboxDoesNotCloseIt` — drives `openConversationIn`.
+- `clickingAnUnreadRowInTheInboxKeepsTheWaveOpen` — drives `selectRow`, which goes through
+  `QListView::setCurrentIndex` and the pane's own `currentChanged`. **This is the path a
+  user's hand takes**, and it is where the defect lived. A fix in only one door would pass one
+  test and miss the bug, which is exactly what my first attempt did.
+- `aRemovedParticipantStillClosesTheOpenWave` — the other half.
+
+All three fail at `6cb5ff1` and pass after.
+
+## 2026-10-05 — A false alarm, recorded because it nearly became a "fix"
+
+While hunting the above I reported a second defect: a tombstone row measuring 42px for 51px of
+text, clipping the last line of a deleted paragraph. It was measured correctly — `59px`, `51px`
+needed — once the event loop had run.
+
+`ConversationBody` measures rows on a pass queued with `QTimer::singleShot(0, …)` after a
+render, because a word-wrapped `QLabel` cannot be sized by a layout. **Measuring before that
+pass runs reports a row that is briefly too short for its text.** My probe took 8
+`processEvents()` turns and got a transient; a sweep at 20 turns showed zero clipped rows at
+every width from 700 to 1920, tombstone and live alike, before and after any change.
+
+I reported it as a real bug before checking that it reproduced, and the two "proofs" I reached
+for were both worthless: a sweep that differed between the two versions of the code in *no*
+case, and a unit test that passed against the broken code and therefore could not fail.
+
+What survived is worth keeping and is not a bug fix. Row height is now computed from
+`body->width()` — the label's real width — instead of predicting it from the row's width minus
+the author column, the buttons and the spacing. That arithmetic was never *guaranteed* to
+equal what the layout grants: it varies with the indent and with which buttons a row carries,
+and a tombstone is the one row whose siblings and metrics all differ (italic, and a *Restore*
+where a live block has a *Delete*). It happened to agree at every width tried, which is luck
+rather than a property. Measuring the thing removes four lines of prediction and with them the
+`getContentsMargins(left, top, right, bottom)` ordering trap.
+
+The test that came out of it, `aLongBlockSettlesToARowAsTallAsItsText`, **passes before and
+after** — it is a guard and a piece of documentation, not a regression test, and it says so.
+Its most useful line is twenty `processEvents()` calls with a comment saying why.
+
+Two lessons, and both are the same one:
+
+- **Reproduce before you report.** A defect you cannot reproduce on demand is a defect you do
+  not have. The cost of the false alarm was an hour and a commit message that would have
+  described a fix for a non-bug.
+- **A test that passes against the broken code is not a test.** Checking that is cheap — stash
+  the fix, run the suite, see which tests fail. It is the only step that distinguishes a
+  regression test from a decoration.

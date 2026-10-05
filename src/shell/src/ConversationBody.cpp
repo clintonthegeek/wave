@@ -259,48 +259,44 @@ void ConversationBody::relayoutRows()
         if (!body)
             continue;
 
-        // The width the text actually gets: the row minus its margins and the author
-        // column and the spacing between them. Measured from the row's own layout rather
-        // than hard-coded, so a change to either shows up here instead of silently
-        // clipping text.
+        // The row's own margins, for the height. Read by name and by pointer because
+        // `QBoxLayout::getContentsMargins` takes (left, top, right, bottom) *in that order*,
+        // and passing them positionally as (left, right, …) once put the top margin where the
+        // right one was expected, making every indented row the wrong height while the root
+        // rows looked fine.
         auto *rowLayout = qobject_cast<QHBoxLayout *>(row->layout());
         if (!rowLayout)
             continue;
-        // `row->width()`, not `contentsRect().width()`: the latter already excludes the
-        // contents margins, and subtracting them again double-counted the reply indent.
-        // That is why the *indented* rows were the ones measured wrong — 45px and 69px
-        // for one line of text — while the root rows looked fine.
-        // `QBoxLayout::getContentsMargins` takes (left, top, right, bottom) — in that
-        // order. Passing them positionally as (left, right, …) put the *top* margin where
-        // the right one was expected, which made every indented row's computed height
-        // wrong by exactly its indent plus the vertical padding. The parameters are named
-        // and passed by pointer precisely so this cannot be read off the call.
         int leftMargin = 0;
+        Q_UNUSED(leftMargin)  // read for its ordering trap, not for the width
         int rightMargin = 0;
+        Q_UNUSED(rightMargin)
         int topMargin = 0;
         int bottomMargin = 0;
         rowLayout->getContentsMargins(&leftMargin, &topMargin, &rightMargin, &bottomMargin);
-        const int available = row->width() - leftMargin - rightMargin;
         auto *author = row->findChild<QLabel *>(QStringLiteral("blockAuthor"));
-        const int authorWidth = author ? author->width() : 0;
-        // Every sibling takes its share. Measuring only the author column left the body
-        // claiming width the reply button actually occupies, and the last line of the
-        // last block was clipped — visible only in a screenshot, because no assertion
-        // looks at pixel widths.
-        int buttonWidth = 0;
-        if (auto *replyButton = row->findChild<QPushButton *>(QStringLiteral("blockReplyButton")))
-            buttonWidth += replyButton->width();
-        // The delete or restore button too. It was added to the row's layout, so it
-        // occupies width whether or not anything measures for it — and the previous
-        // version measured only the reply button, which is precisely the bug of "the last
-        // sibling I remembered". Deleting one line and putting two in its place would
-        // reintroduce the clipping it fixed.
-        if (auto *deleteButton = row->findChild<QPushButton *>(QStringLiteral("blockDeleteButton")))
-            buttonWidth += deleteButton->width();
-        if (auto *restoreButton = row->findChild<QPushButton *>(QStringLiteral("blockRestoreButton")))
-            buttonWidth += restoreButton->width();
 
-        const int textWidth = std::max(1, available - authorWidth - buttonWidth - 2 * rowLayout->spacing());
+        // Measured at the label's *real* width, not at a computed one.
+        //
+        // Not a bug fix — nothing was clipping. The arithmetic above is simply not guaranteed
+        // to equal what the layout grants: it varies with the indent and with which buttons a
+        // row carries, and a tombstone is the one row whose siblings and metrics all differ
+        // (italic, and a *Restore* where a live block has a *Delete*). It happened to agree at
+        // every width tried, which is luck rather than a property.
+        //
+        // The label's width is fixed by the row's width and the horizontal layout, and neither
+        // depends on how tall the row is — so by the time `relayoutRows` runs, the layout has
+        // already handed the label the width it will keep. Measuring the thing beats reasoning
+        // about it, and it removes the four-line prediction along with the
+        // `getContentsMargins(left, top, right, bottom)` trap that came with it.
+        const int textWidth = body->width();
+        if (textWidth <= 0) {
+            // No width yet. Measuring at zero wraps one character per line, which is the
+            // 69px-for-one-line bug this pass exists to avoid, so the row is left alone and
+            // retried rather than measured wrong and never revisited.
+            unmeasured = true;
+            continue;
+        }
         const int textHeight = body->heightForWidth(textWidth);
 
         // The *row's* height is set explicitly, not just the label's. A row with a `Fixed`

@@ -195,6 +195,22 @@ later stage may and may not change.
   title clicked and renamed on a real window against a real `wave.db`, arriving as
   `conversation.rename { "title": … }` — no block id, no offset, no revision.
 
+**Found by using the running application, after the tasks above were marked done:**
+
+- **Opening an unread wave from the Inbox closed it.** `markRead` (§6, correct) cleared the
+  unread flag, the list rebuilt under the Inbox filter, `endResetModel` invalidated the view's
+  current index, and `currentChanged` read "no selection" as "the user deselected" and closed
+  the right pane. You had to click the wave twice — the second click worked only because it had
+  by then left the Inbox. A list is a view; "not in these rows" is not "not in the source", and
+  only the second one means the wave is gone. §3.1 is what makes the source the right thing to
+  ask: a wave this actor was removed from is absent from `conversations()`, and that *is* a
+  genuine close. Fixed in `ConversationListPane::stillExists`; three tests, all failing at
+  `6cb5ff1`.
+- **Row height is measured at `body->width()`** rather than predicted from the row's width
+  minus its siblings. Not a bug fix — nothing was clipping — but the prediction was never
+  guaranteed to match what the layout grants, and it varied with the indent and with which
+  buttons a row carries. It removes four lines and the `getContentsMargins` ordering trap.
+
 **Stage 1 gate:** alone and offline, it feels like Wave.
 
 ## Stage 2 — Actual chat, same UI

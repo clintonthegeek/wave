@@ -81,6 +81,14 @@ Q_SIGNALS:
 private:
     void buildUi();
 
+    /// Whether `conversation` is still one the source lists — i.e. still exists, still
+    /// visible to this actor — regardless of whether the current *filter* shows it.
+    ///
+    /// The distinction the whole pane turns on. "Not in these rows" is a fact about the view;
+    /// "not in the source" is a fact about the world. Opening a wave from the Inbox makes the
+    /// first true and leaves the second false, and the wave must stay open.
+    bool stillExists(const ConversationId &conversation) const;
+
     /// Re-titles the pane for `filter`. A slot rather than inline work, because the
     /// model emits `filterChanged` and the heading is this pane's business — the
     /// model has no opinion about how a list is labelled.

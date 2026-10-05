@@ -203,9 +203,27 @@ public:
     QList<ConversationId> readMarks;
     bool readSucceeds = true;
 
+    /// Whether `markRead` actually clears the unread flag and announces it, as a real source
+    /// does.
+    ///
+    /// Off by default, so a test can assert *that* a read was requested without the list
+    /// changing underneath it. On for the tests about what happens when it does — which is
+    /// where the Inbox bug lived: `markRead` returning without changing anything meant the
+    /// wave never left the filtered list, so the path was never exercised at all.
+    bool markReadClearsUnread = false;
+
     bool markRead(const ConversationId &conversation) override
     {
         readMarks.append(conversation);
+        if (markReadClearsUnread) {
+            for (ConversationSummary &s : m_conversations) {
+                if (s.id == conversation)
+                    s.unread = false;
+            }
+            // §6: the cursor advanced, so the unread column changed, and the list is a view
+            // of that column, so it changed too.
+            Q_EMIT conversationsChanged();
+        }
         return readSucceeds;
     }
 
@@ -426,6 +444,11 @@ private Q_SLOTS:
 
     // --- the things that would be quietly wrong ---
     void aDisappearingRowDoesNotSilentlyBecomeAnotherConversation();
+    void openingAnUnreadWaveFromTheInboxDoesNotCloseIt();
+    void clickingAnUnreadRowInTheInboxKeepsTheWaveOpen();
+    void aWaveThatLeavesTheInboxIsStillOpenAndStillReadable();
+    void aRemovedParticipantStillClosesTheOpenWave();
+    void aLongBlockSettlesToARowAsTallAsItsText();
     void unreadIsTakenFromTheSourceNotRecomputed();
     void anUntitledWaveIsNotGivenAnInventedName();
 
@@ -3060,6 +3083,192 @@ void TestShell::aReadOnlyPaneRefusesToRename()
     QCOMPARE(window.conversationPane()->renderedTitle(), QStringLiteral("Design notes"));
     QVERIFY2(!window.conversationPane()->renameError().isEmpty(),
              "a read-only pane accepted a rename silently");
+}
+
+void TestShell::openingAnUnreadWaveFromTheInboxDoesNotCloseIt()
+{
+    ScriptedSource source;
+    // On, because this is the whole test: with it off, `markRead` changes nothing and the
+    // wave never leaves the Inbox, so the path that closed it is never reached.
+    source.markReadClearsUnread = true;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Unread wave"),
+                {QStringLiteral("clinton@waves.local")}, Seq{9}, true),
+    });
+    source.giveContent(id);
+    window.navigationPane()->setFilter(ConversationFilter::Inbox);
+    QCOMPARE(window.conversationListPane()->visibleCount(), 1);
+
+    window.openConversationIn(ConversationId{id});
+
+    // The wave is now read, so it has left the Inbox — and the gesture that read it must not
+    // also close the thing the user just asked to read. It used to: opening from the Inbox
+    // marked the wave read, the list rebuilt under the Inbox filter, the wave was no longer
+    // in it, and the pane reported "nothing open" and blanked the right pane. You had to
+    // click the wave a second time, from All Waves, to see anything at all.
+    QVERIFY2(window.conversationPane()->hasConversation(),
+             "opening an unread wave from the Inbox closed it, so its contents were never shown");
+    QCOMPARE(window.conversationListPane()->visibleCount(), 0);
+    QVERIFY2(window.conversationPane()->body()->rendered().size() == 1,
+             "the wave is open but shows no blocks, which is the same failure seen from the "
+             "other side");
+}
+
+void TestShell::clickingAnUnreadRowInTheInboxKeepsTheWaveOpen()
+{
+    ScriptedSource source;
+    source.markReadClearsUnread = true;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Unread wave"),
+                {QStringLiteral("clinton@waves.local")}, Seq{9}, true),
+    });
+    source.giveContent(id);
+    window.navigationPane()->setFilter(ConversationFilter::Inbox);
+    QCOMPARE(window.conversationListPane()->visibleCount(), 1);
+
+    // Through `selectRow`, not `openConversationIn`. This is the gesture a user's hand makes,
+    // and it goes through `QListView::setCurrentIndex` and the pane's own `currentChanged`
+    // handler — which is where the defect actually lived. The other test drives
+    // `openConversationIn` directly, which is the same cascade reached by a different door; a
+    // fix in only one of them would pass one test and miss the bug.
+    QVERIFY(window.conversationListPane()->selectRow(0));
+    for (int i = 0; i < 10; ++i)
+        QCoreApplication::processEvents();
+
+    QVERIFY2(window.conversationPane()->hasConversation(),
+             "clicking an unread row in the Inbox closed the wave; §6 marking it read must not "
+             "also close the thing the user just asked to read");
+    QCOMPARE(window.conversationListPane()->visibleCount(), 0);
+    QVERIFY2(!window.conversationListPane()->currentConversation().has_value(),
+             "the highlight is still on a row the Inbox no longer shows");
+    QVERIFY2(window.conversationPane()->body()->rendered().size() == 1,
+             "the wave is open but renders no blocks");
+}
+
+void TestShell::aWaveThatLeavesTheInboxIsStillOpenAndStillReadable()
+{
+    ScriptedSource source;
+    source.markReadClearsUnread = true;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Unread wave"),
+                {QStringLiteral("clinton@waves.local")}, Seq{9}, true),
+    });
+    source.giveContent(id);
+    window.navigationPane()->setFilter(ConversationFilter::Inbox);
+    window.openConversationIn(ConversationId{id});
+
+    // Still editable and still replyable, because the wave is open. What changed is the
+    // *list*, which is a view; what did not change is the conversation.
+    QVERIFY2(!window.conversationListPane()->currentConversation().has_value(),
+             "a wave that left the filtered list is still claiming a selected row, so the "
+             "highlight is pointing at nothing");
+
+    // And switching back to All Waves finds it again, with no need to re-select.
+    window.navigationPane()->setFilter(ConversationFilter::AllConversations);
+    QCOMPARE(window.conversationListPane()->visibleCount(), 1);
+    QVERIFY2(window.conversationPane()->hasConversation(),
+             "switching filters closed a wave that is still there; the filter is a view, not "
+             "a permission");
+}
+
+void TestShell::aRemovedParticipantStillClosesTheOpenWave()
+{
+    ScriptedSource source;
+    source.markReadClearsUnread = true;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"),
+                {QStringLiteral("clinton@waves.local")}, Seq{9}, true),
+    });
+    source.giveContent(id);
+    window.openConversationIn(ConversationId{id});
+    QVERIFY(window.conversationPane()->hasConversation());
+
+    // The other half of the fix, and the one that must not be broken by it. §3.1: being
+    // removed from a wave revokes future disclosure, so the content must leave the screen.
+    //
+    // `conversations()` lists only what this actor may see, so a wave the actor is no longer
+    // a participant in is absent from it — which is exactly the question the list pane now
+    // asks before deciding whether an open wave should stay open. Had that check been "is it
+    // still in the *filtered rows*", this case would have been indistinguishable from reading
+    // a wave out of the Inbox, and the content would have stayed on screen.
+    source.remove(id);
+
+    QVERIFY2(!window.conversationPane()->hasConversation(),
+             "a wave this actor is no longer a participant in is still open on screen; §3.1 "
+             "revokes future disclosure and this is the future");
+    QVERIFY2(!window.openConversation().has_value(),
+             "the window still holds a conversation the source no longer lists");
+}
+
+void TestShell::aLongBlockSettlesToARowAsTallAsItsText()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    // Long enough to wrap over several lines. A one-line body needs no measurement to be
+    // correct, so a short fixture cannot detect a mis-measured row at all.
+    const QString longText = QStringLiteral("This paragraph is long enough that it wraps over more "
+                                            "than one line at the width the conversation pane gives "
+                                            "the body, in a narrow pane and in a wide one, which is "
+                                            "the only condition under which row measurement is "
+                                            "observable at all.");
+    ConversationView &view = source.setContent(id, {longText, longText});
+    view.threads[0].blocks[1].deleted = true;
+
+    // Shown and sized before the conversation is opened, which is the order the real window
+    // is in when a user clicks a wave.
+    window.resize(1180, 760);
+    window.show();
+    window.openConversationIn(ConversationId{id});
+
+    // **Let the layout settle.** `ConversationBody` measures rows on a pass queued with
+    // `QTimer::singleShot(0, …)` after a render, because a word-wrapped `QLabel` cannot be
+    // sized by a layout and the body has to do it itself. Measuring before that pass runs
+    // reports a row that is briefly too short for its text.
+    //
+    // That is not a hypothetical: it produced a convincing false alarm while fixing this,
+    // and the first version of this test asserted against the unsettled state and therefore
+    // against a transient. Anything that measures a widget in this file — this test included —
+    // has to give the event loop a turn first.
+    for (int i = 0; i < 20; ++i)
+        QCoreApplication::processEvents();
+
+    ConversationBody *body = window.conversationPane()->body();
+    const QList<QWidget *> rows = body->findChildren<QWidget *>(QStringLiteral("blockRow"));
+    QCOMPARE(rows.size(), 2);
+
+    for (QWidget *row : rows) {
+        auto *label = row->findChild<QLabel *>(QStringLiteral("blockBody"));
+        QVERIFY2(label != nullptr, "a block row has no body label to measure");
+        const int needed = label->heightForWidth(label->width());
+        QVERIFY2(row->height() >= needed,
+                 qPrintable(QStringLiteral("the %1 block is %2px tall but its text needs %3px, so "
+                                           "the last line is clipped")
+                                .arg(label->text().contains(QStringLiteral("(deleted)"))
+                                         ? QStringLiteral("tombstoned")
+                                         : QStringLiteral("live"))
+                                .arg(row->height())
+                                .arg(needed)));
+    }
+
+    // And the tombstone is genuinely in a different shape from a live block — different
+    // font, different button — which is why it is worth measuring rather than assuming the
+    // live rows cover it.
+    auto *tombstone = rows.at(1)->findChild<QLabel *>(QStringLiteral("blockBody"));
+    QVERIFY2(tombstone->font().italic() && tombstone->font().strikeOut(),
+             "the tombstone is not rendered struck through and italic, so this test would be "
+             "measuring two identical rows");
 }
 
 QTEST_MAIN(TestShell)
