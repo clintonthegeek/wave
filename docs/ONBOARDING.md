@@ -36,10 +36,9 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-**Stage 0 complete. Stage 1 in progress: the shell reads a real log and renders blocks as
-flat indented rows, and you can post a contribution, edit a block in place, reply to one
-anchored by block id, delete it softly, rename the wave, and add or remove participants.
-Playback (T-109) is next.**
+**Stage 0 complete. Stage 1 in progress.** The open wave is a document (ADR 0008):
+paragraphs, hover chrome, insert-below, replies that collapse, and a quiet line at
+the end of the thread. **Next: T-114**, the face strip.
 
 ```bash
 cmake --preset dev
@@ -47,7 +46,7 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-9/9 targets pass; shell 119 + store-source 31 + event-log 40 + foundation 31 + seams 13 +
+9/9 targets pass; shell 126 + store-source 34 + event-log 40 + foundation 31 + seams 13 +
 mainwindow 6 QtTest results, none skipped. Dev and release both build.
 
 ## Reading order
@@ -159,8 +158,12 @@ reading a `window.grab().save()`:
    hidden, and `addWidget` does not show it. `QLabel` shows itself when text is set on an
    empty label — an accident that had been saving the block rows — and `QPushButton` has
    no such accident. So the button was laid out, measured, given a tooltip, and correctly
-   answered to by every test that asked for it *by name*. **Call `show()` on anything you
-   build here.**
+   answered to by every test that asked for it *by name*. **Call `show()` on a row, a
+   field, or a toggle you just built.** Do not call it on Reply, Insert below, Delete,
+   or Restore. Those start hidden on purpose, and a parent `show()` — including the
+   window's — reveals every child that was not *explicitly* hidden, so the buttons
+   call `hide()` and `revealChrome` is what shows them. A test that only checks the
+   button exists will stay green while the document wears a button on every line.
 2. **The reader deleted an anchor out from under its replies.** `StoreConversationSource`
    dropped any thread with no live blocks, which removed a block that reply threads still
    named. Every test passed: the store test for the drop rule seeded a thread with nothing
@@ -182,8 +185,10 @@ a plain `-l` order drops `applyConversationFilter` and fails at link time.
 
 ### The rest
 
-6. **Layouts.** A `QVBoxLayout` spreads surplus height across items, so block rows need a
-   trailing stretch. A word-wrapped `QLabel` cannot be sized by a layout at all — its
+6. **Layouts.** A `QVBoxLayout` spreads surplus height across items. The stretch belongs
+   on the scroll column *below* the end-of-thread field. A stretch inside the body pushes
+   that field to the bottom of the pane, which is the docked composer again. A
+   word-wrapped `QLabel` cannot be sized by a layout at all — its
    `sizeHint()` answers "how tall for a very narrow width" — which is why
    `ConversationBody` measures each body in `resizeEvent` and on a queued pass after every
    render. `QLayout::getContentsMargins` takes **(left, top, right, bottom)**; reading it

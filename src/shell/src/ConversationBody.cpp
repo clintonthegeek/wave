@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ConversationBody.h"
 
+#include "ParticipantColor.h"
+
 #include <KLocalizedString>
 
+#include <QCursor>
 #include <QFont>
 #include <QHash>
 #include <QSet>
@@ -12,6 +15,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QTextCursor>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QTimer>
@@ -53,6 +57,10 @@ ConversationBody::ConversationBody(QWidget *parent)
     m_layout = new QVBoxLayout(this);
     m_layout->setContentsMargins(0, 0, 0, 0);
     m_layout->setSpacing(2);
+    // Minimum, so a parent column can place the end-of-thread composer directly
+    // under the last paragraph. Preferred would absorb the spare height and the
+    // composer would sit at the bottom of the pane.
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
 
     // The placeholder is *not* added here. It is created on demand in
     // `renderThreads`, because every widget in this layout is destroyed and rebuilt on
@@ -80,16 +88,21 @@ void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
     // would have to re-derive indent levels and match blocks by id across a rebuild
     // anyway — which is more code for a list this small, and one more place for the
     // rendered state and the view to disagree.
-    // Any editor goes with its row: a re-render means the pane has already re-read, so
-    // an open editor is showing text from a view that no longer exists.
+    // Editors are children of this layout, so the coming delete frees them. The pane
+    // has already copied any draft it intends to put back. Null the pointers first.
     m_editor = nullptr;
     m_editorRow = nullptr;
     m_editorReplaced = nullptr;
     m_editing.reset();
-    // The reply editor lives in this layout too, so it goes with it. Its half-typed text
-    // belonged to a view that has been replaced.
     m_replyEditor = nullptr;
     m_replyingTo.reset();
+    m_insertEditor = nullptr;
+    m_insertingBelow.reset();
+    m_rows.clear();
+    m_replyButtons.clear();
+    m_insertButtons.clear();
+    m_deleteButtons.clear();
+    m_restoreButtons.clear();
 
     while (m_layout->count() > 0) {
         QLayoutItem *item = m_layout->takeAt(0);
@@ -144,6 +157,23 @@ void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
     // only available answer and is better than hanging.
     QSet<QString> walked;
 
+    // A collapsed thread is not an orphan. The orphan pass below renders anything
+    // this walk did not visit, which is how a reply to a missing anchor stays on
+    // screen. A thread we chose not to draw has been visited: mark it, and every
+    // thread under it, or the reply comes back at the root.
+    std::function<void(const ThreadSummary &)> markWalked = [&](const ThreadSummary &thread) {
+        if (walked.contains(thread.id.value))
+            return;
+        walked.insert(thread.id.value);
+        for (const BlockSummary &block : thread.blocks) {
+            const auto replies = repliesTo.constFind(block.id.value);
+            if (replies == repliesTo.constEnd())
+                continue;
+            for (const ThreadSummary *child : *replies)
+                markWalked(*child);
+        }
+    };
+
     // A block and, immediately after it, the replies that answer it. That is how Wave
     // read: a reply sat under the sentence it answered, not at the end of the
     // conversation. Our manifest groups replies into a thread rather than nesting them
@@ -152,6 +182,10 @@ void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
     //
     // The recursion is over threads and the anchor graph, both of which the read side
     // already resolved; nothing here re-derives an ordering the log did not supply.
+    // The previous gutter. A depth of -1 forces the next paragraph to name its author.
+    QString previousAuthor;
+    int previousDepth = -1;
+
     std::function<void(const ThreadSummary &, int)> walkThread = [&](const ThreadSummary &thread,
                                                                     int depth) {
         if (walked.contains(thread.id.value))
@@ -159,12 +193,27 @@ void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
         walked.insert(thread.id.value);
 
         for (const BlockSummary &block : thread.blocks) {
-            appendBlock(block, depth);
+            // The gutter names an author when the run breaks: a different person, or a
+            // reply sitting between two paragraphs. A continuation stays blank so the
+            // column reads as one blip.
+            const bool showAuthor = previousDepth < 0 || previousAuthor != block.author.address
+                                    || previousDepth != depth;
+            appendBlock(block, depth, showAuthor);
+            previousAuthor = block.author.address;
+            previousDepth = depth;
+
             const auto replies = repliesTo.constFind(block.id.value);
             if (replies == repliesTo.constEnd())
                 continue;
-            for (const ThreadSummary *reply : *replies)
-                walkThread(*reply, depth + 1);
+            for (const ThreadSummary *reply : *replies) {
+                appendThreadToggle(*reply, depth + 1);
+                if (m_collapsed.contains(reply->id.value))
+                    markWalked(*reply);
+                else
+                    walkThread(*reply, depth + 1);
+                // The reply broke the run. The next paragraph names its author again.
+                previousDepth = -1;
+            }
         }
     };
 
@@ -196,13 +245,10 @@ void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
         m_layout->addWidget(placeholder);
     }
 
-    // Spare height goes below the conversation, never between the blocks.
-    //
-    // A `QVBoxLayout` distributes surplus space across its items by default, which
-    // spreads a six-block conversation over the whole pane with a hand's width of
-    // nothing between consecutive lines. An offscreen grab is what made this
-    // obvious — the blocks were correct and the *readability* was ruined.
-    m_layout->addStretch(1);
+    // Spare height is the scroll column's stretch, below the end-of-thread composer.
+    // A stretch inside this layout used to do that job when the body *was* the scroll
+    // widget. The composer now sits after the body, so a stretch here would push it
+    // to the bottom of the viewport and the document would end in a docked box again.
 
     for (int i = 0; i < m_layout->count(); ++i) {
         if (QWidget *w = m_layout->itemAt(i)->widget())
@@ -312,10 +358,17 @@ void ConversationBody::relayoutRows()
         if (author)
             authorHeight = author->sizeHint().height();
 
-        int buttonHeight = 0;
-        if (auto *replyButton = row->findChild<QPushButton *>(QStringLiteral("blockReplyButton")))
-            buttonHeight = replyButton->sizeHint().height();
-
+        // Hidden chrome must not reserve a button's height. A row sized for a
+        // control the reader cannot see is the chat-row spacing this surface is
+        // leaving behind. Revealing the row re-runs this pass.
+        const auto visibleButtonHeight = [row](const QString &name) {
+            auto *button = row->findChild<QPushButton *>(name);
+            return button && !button->isHidden() ? button->sizeHint().height() : 0;
+        };
+        const int buttonHeight = std::max({visibleButtonHeight(QStringLiteral("blockReplyButton")),
+                                            visibleButtonHeight(QStringLiteral("blockInsertButton")),
+                                            visibleButtonHeight(QStringLiteral("blockDeleteButton")),
+                                            visibleButtonHeight(QStringLiteral("blockRestoreButton"))});
 
         const int content = std::max({textHeight, authorHeight, buttonHeight});
         row->setFixedHeight(content + topMargin + bottomMargin);
@@ -334,13 +387,51 @@ int ConversationBody::maxDepth() const
     return deepest;
 }
 
-void ConversationBody::appendBlock(const BlockSummary &block, int depth)
+void ConversationBody::appendThreadToggle(const ThreadSummary &thread, int depth)
+{
+    const int count = thread.blocks.size();
+    auto *row = new QWidget(this);
+    row->setObjectName(QStringLiteral("threadToggleRow"));
+    row->setProperty("rowDepth", depth);
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(IndentPerLevel * depth, 0, 0, 0);
+
+    auto *toggle = new QPushButton(row);
+    toggle->setObjectName(QStringLiteral("threadToggle"));
+    toggle->setFlat(true);
+    toggle->setCursor(Qt::PointingHandCursor);
+    toggle->setFocusPolicy(Qt::NoFocus);
+    const bool collapsed = m_collapsed.contains(thread.id.value);
+    toggle->setText(collapsed ? i18np("%1 reply, hidden", "%1 replies, hidden", count)
+                              : i18np("%1 reply", "%1 replies", count));
+    rowLayout->addWidget(toggle, 0, Qt::AlignLeft);
+    rowLayout->addStretch(1);
+    m_layout->addWidget(row);
+    row->show();
+    toggle->show();
+
+    const QString id = thread.id.value;
+    connect(toggle, &QPushButton::clicked, this, [this, id] {
+        if (m_collapsed.contains(id))
+            m_collapsed.remove(id);
+        else
+            m_collapsed.insert(id);
+        // Deferred so the re-render, which deletes this button, does not run
+        // inside the click that is still on the stack. A zero-timer is not
+        // delivered by a single processEvents(); a queued call is.
+        QMetaObject::invokeMethod(this, [this] { Q_EMIT presentationChanged(); }, Qt::QueuedConnection);
+    });
+}
+
+void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool showAuthor)
 {
     // A row, not a container. This is the whole of the structure/content separation in
     // one call: the reply's indentation comes from `depth`, and there is no widget
     // inside the anchor's widget to hold the reply.
     auto *row = new QWidget(this);
     row->setObjectName(QStringLiteral("blockRow"));
+    row->setProperty("rowDepth", depth);
+    row->setAttribute(Qt::WA_Hover);
     // Live rows are activatable; a tombstone is not, because §4.6 refuses an edit to it
     // and a control that always fails is worse than no control. Wave dimmed and
     // unclickable tombstones for the same reason.
@@ -353,8 +444,10 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth)
     rowLayout->setContentsMargins(IndentPerLevel * depth, 4, 0, 4);
     rowLayout->setSpacing(8);
 
-    auto *author = new QLabel(displayName(block.author), row);
+    auto *author = new QLabel(showAuthor ? displayName(block.author) : QString(), row);
     author->setObjectName(QStringLiteral("blockAuthor"));
+    if (showAuthor && !block.author.address.isEmpty())
+        author->setStyleSheet(QStringLiteral("color: %1").arg(participantColor(block.author.address).name()));
     QFont authorFont = author->font();
     authorFont.setBold(true);
     authorFont.setPointSizeF(authorFont.pointSizeF() * 0.9);
@@ -406,6 +499,8 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth)
         body->setText(block.body);
     }
 
+    author->installEventFilter(this);
+    body->installEventFilter(this);
     rowLayout->addWidget(author);
     rowLayout->addWidget(body, 1);
 
@@ -431,8 +526,8 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth)
                                         : QStringLiteral("blockDeleteButton"));
     remove->setText(block.deleted ? i18n("Restore") : i18n("Delete"));
     remove->setToolTip(block.deleted
-                           ? i18n("Clear this block's deleted flag. The content was never erased (§4.8).")
-                           : i18n("Delete this block. Its replies stay, and still resolve against it (§4.8)."));
+                           ? i18n("Put this paragraph back. The words were kept.")
+                           : i18n("Delete this paragraph. Replies stay attached to it."));
     remove->setFocusPolicy(Qt::NoFocus);
     remove->setCursor(Qt::PointingHandCursor);
     if (block.deleted) {
@@ -442,9 +537,12 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth)
         connect(remove, &QPushButton::clicked, this, [this, id = block.id] { Q_EMIT deleteRequested(id); });
         m_deleteButtons.insert(block.id.value, remove);
     }
+    remove->installEventFilter(this);
     rowLayout->addWidget(remove, 0, Qt::AlignTop);
-    // Shown explicitly; see the note on the reply button below for why.
-    remove->show();
+    // Explicitly hidden. A button that is merely not-yet-shown becomes visible
+    // when the window is shown, because `show()` on a parent reveals every child
+    // that was not hidden on purpose. `revealChrome` is what shows this one.
+    remove->hide();
 
     // The reply affordance. Wave had one on every blip, and its absence is why a
     // conversation stops being something you reply into and becomes a transcript.
@@ -459,16 +557,25 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth)
     reply->setFont(replyFont);
     reply->setCursor(Qt::PointingHandCursor);
     connect(reply, &QPushButton::clicked, this, [this, id = block.id] { Q_EMIT replyRequested(id); });
+    reply->installEventFilter(this);
     m_replyButtons.insert(block.id.value, reply);
     rowLayout->addWidget(reply, 0, Qt::AlignTop);
-    // Shown explicitly, like the row itself. A widget constructed with a visible parent
-    // starts hidden and `addWidget` does not show it — and unlike `QLabel`, which shows
-    // itself when text is set on an empty label, `QPushButton` has no such accident. So
-    // the affordance was laid out, measured, given a tooltip and answered to by every
-    // test that asked for it by name, and was invisible on screen: nobody could click
-    // the only way T-106 adds a reply. The tests could not see it because they look it
-    // up by identity; an offscreen screenshot could, and did.
-    reply->show();
+    reply->hide();
+
+    auto *insert = new QPushButton(row);
+    insert->setObjectName(QStringLiteral("blockInsertButton"));
+    insert->setText(i18n("Insert below"));
+    insert->setToolTip(i18n("Add a paragraph after this one."));
+    insert->setFocusPolicy(Qt::NoFocus);
+    insert->setCursor(Qt::PointingHandCursor);
+    QFont insertFont = insert->font();
+    insertFont.setPointSizeF(insertFont.pointSizeF() * 0.8);
+    insert->setFont(insertFont);
+    connect(insert, &QPushButton::clicked, this, [this, id = block.id] { Q_EMIT insertBelowRequested(id); });
+    insert->installEventFilter(this);
+    m_insertButtons.insert(block.id.value, insert);
+    rowLayout->addWidget(insert, 0, Qt::AlignTop);
+    insert->hide();
 
     m_rows.insert(block.id.value, row);
     m_rendered.append(RenderedBlock{block.id, displayName(block.author), block.body, block.deleted, depth});
@@ -487,6 +594,59 @@ QPushButton *ConversationBody::restoreButtonFor(const BlockId &block) const
 QPushButton *ConversationBody::replyButtonFor(const BlockId &block) const
 {
     return m_replyButtons.value(block.value, nullptr);
+}
+
+QPushButton *ConversationBody::insertButtonFor(const BlockId &block) const
+{
+    return m_insertButtons.value(block.value, nullptr);
+}
+
+void ConversationBody::revealChrome(const BlockId &block)
+{
+    const auto showOne = [](QHash<QString, QPushButton *> &buttons, const QString &id) {
+        for (auto it = buttons.begin(); it != buttons.end(); ++it) {
+            if (!it.value())
+                continue;
+            if (it.key() == id)
+                it.value()->show();
+            else
+                it.value()->hide();
+        }
+    };
+    showOne(m_replyButtons, block.value);
+    showOne(m_insertButtons, block.value);
+    showOne(m_deleteButtons, block.value);
+    showOne(m_restoreButtons, block.value);
+    relayoutRows();
+}
+
+void ConversationBody::setEditingText(const QString &text)
+{
+    if (!m_editor)
+        return;
+    m_editor->setPlainText(text);
+    m_editor->moveCursor(QTextCursor::End);
+}
+
+void ConversationBody::setReplyText(const QString &text)
+{
+    if (!m_replyEditor)
+        return;
+    m_replyEditor->setPlainText(text);
+    m_replyEditor->moveCursor(QTextCursor::End);
+}
+
+void ConversationBody::setInsertText(const QString &text)
+{
+    if (!m_insertEditor)
+        return;
+    m_insertEditor->setPlainText(text);
+    m_insertEditor->moveCursor(QTextCursor::End);
+}
+
+QString ConversationBody::insertText() const
+{
+    return m_insertEditor ? m_insertEditor->toPlainText() : QString();
 }
 
 QWidget *ConversationBody::rowFor(const BlockId &block) const
@@ -511,6 +671,7 @@ bool ConversationBody::startEditing(const BlockId &block)
     // open at once is how a reply ends up overwriting the thing it answers.
     cancelEditing();
     cancelReplying();
+    cancelInserting();
 
     const auto entry = std::find_if(m_rendered.cbegin(), m_rendered.cend(),
                                     [&block](const RenderedBlock &row) { return row.id == block; });
@@ -595,6 +756,7 @@ bool ConversationBody::startReplying(const BlockId &anchor)
 {
     cancelEditing();
     cancelReplying();
+    cancelInserting();
 
     const auto entry = std::find_if(m_rendered.cbegin(), m_rendered.cend(),
                                     [&anchor](const RenderedBlock &row) { return row.id == anchor; });
@@ -664,6 +826,77 @@ QString ConversationBody::replyText() const
     return m_replyEditor ? m_replyEditor->toPlainText() : QString();
 }
 
+bool ConversationBody::startInserting(const BlockId &after)
+{
+    cancelEditing();
+    cancelReplying();
+    cancelInserting();
+
+    const auto entry = std::find_if(m_rendered.cbegin(), m_rendered.cend(),
+                                    [&after](const RenderedBlock &row) { return row.id == after; });
+    if (entry == m_rendered.cend())
+        return false;
+
+    QWidget *anchorRow = rowFor(after);
+    if (!anchorRow)
+        return false;
+
+    // After this paragraph and after the replies hanging off it. The new block is
+    // the next paragraph in the same thread, and those replies belong to this one.
+    int insertAt = m_layout->indexOf(anchorRow) + 1;
+    for (int i = insertAt; i < m_layout->count(); ++i) {
+        QWidget *widget = m_layout->itemAt(i)->widget();
+        if (!widget)
+            break;
+        bool ok = false;
+        const int depth = widget->property("rowDepth").toInt(&ok);
+        if (!ok || depth <= entry->depth)
+            break;
+        insertAt = i + 1;
+    }
+
+    auto *row = new QWidget(this);
+    row->setObjectName(QStringLiteral("insertRow"));
+    row->setProperty("rowDepth", entry->depth);
+
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(IndentPerLevel * entry->depth, 4, 0, 4);
+    rowLayout->setSpacing(8);
+
+    auto *label = new QLabel(i18n("New paragraph"), row);
+    label->setMinimumWidth(90);
+    label->setAlignment(Qt::AlignRight | Qt::AlignTop);
+
+    m_insertEditor = new QPlainTextEdit(row);
+    m_insertEditor->setObjectName(QStringLiteral("insertEditor"));
+    m_insertEditor->setPlaceholderText(i18n("Write here. Enter adds the paragraph, Shift+Enter adds a line."));
+    m_insertEditor->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    m_insertEditor->installEventFilter(this);
+
+    rowLayout->addWidget(label);
+    rowLayout->addWidget(m_insertEditor, 1);
+    m_layout->insertWidget(insertAt, row);
+    row->show();
+    m_insertEditor->show();
+    m_insertEditor->setFocus();
+
+    m_insertingBelow = after;
+    relayoutRows();
+    return true;
+}
+
+void ConversationBody::cancelInserting()
+{
+    if (!m_insertEditor)
+        return;
+
+    QWidget *row = m_insertEditor->parentWidget();
+    m_insertEditor = nullptr;
+    m_insertingBelow.reset();
+    delete row;
+    relayoutRows();
+}
+
 QString ConversationBody::editingText() const
 {
     return m_editor ? m_editor->toPlainText() : QString();
@@ -679,6 +912,51 @@ bool ConversationBody::eventFilter(QObject *watched, QEvent *event)
         return QWidget::eventFilter(watched, event);
     if (watched != m_replyEditor && watched->parent() == m_replyEditor)
         return QWidget::eventFilter(watched, event);
+    if (watched != m_insertEditor && watched->parent() == m_insertEditor)
+        return QWidget::eventFilter(watched, event);
+
+    if (event->type() == QEvent::HoverEnter || event->type() == QEvent::FocusIn
+        || event->type() == QEvent::HoverLeave) {
+        auto *widget = qobject_cast<QWidget *>(watched);
+        QWidget *row = nullptr;
+        while (widget && widget != this) {
+            if (widget->property("blockId").isValid()) {
+                row = widget;
+                break;
+            }
+            widget = widget->parentWidget();
+        }
+        if (row) {
+            const BlockId block{row->property("blockId").toString()};
+            // Leave fires as the pointer moves from the text onto a button in the
+            // same row. Hiding then would flicker the controls off under the cursor.
+            const bool stillInside = event->type() == QEvent::HoverLeave
+                                     && row->rect().contains(row->mapFromGlobal(QCursor::pos()));
+            if (event->type() == QEvent::HoverLeave && !stillInside)
+                revealChrome(BlockId{});
+            else if (event->type() != QEvent::HoverLeave)
+                revealChrome(block);
+        }
+    }
+
+    if (watched == m_insertEditor && event->type() == QEvent::KeyPress && m_insertingBelow.has_value()) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        const bool isReturn = key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter;
+        if (isReturn && !(key->modifiers() & Qt::ShiftModifier)) {
+            const BlockId after = *m_insertingBelow;
+            const QString body = m_insertEditor->toPlainText();
+            cancelInserting();
+            Q_EMIT insertCommitted(after, body);
+            return true;
+        }
+        if (key->key() == Qt::Key_Escape) {
+            const BlockId after = *m_insertingBelow;
+            cancelInserting();
+            Q_EMIT insertCancelled(after);
+            return true;
+        }
+        return QWidget::eventFilter(watched, event);
+    }
 
     if (watched == m_replyEditor && event->type() == QEvent::KeyPress && m_replyingTo.has_value()) {
         auto *key = static_cast<QKeyEvent *>(event);

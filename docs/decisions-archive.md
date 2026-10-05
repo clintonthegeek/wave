@@ -1082,3 +1082,54 @@ T-112 is the first code, and it is only the writer. `createConversation` mints a
 neighbour that has already moved. The between-paragraph test fails if that intent
 is dropped: the block lands at the end and the ids no longer match. A null host
 is refused before a batch exists.
+
+## 2026-10-05 — T-113: the open wave is a column of paragraphs
+
+The chat skin was a docked composer, a "Started by" line, and a Reply and a
+Delete on every row. T-113 takes that off. The field that appends to the root
+thread sits in the scroll column under the last paragraph, and the spare height
+sits under the field. A stretch inside the body puts the field back at the
+bottom of the pane.
+
+Reply, Insert below, and Delete or Restore stay real buttons and stay hidden
+until the row is revealed. A button that is only not-yet-shown becomes visible
+when the window is shown, because a parent's `show()` reveals every child that
+was not hidden on purpose. The buttons call `hide()`. The three visibility
+tests that used to require the button to be up immediately now reveal the row
+first. A test that only finds the button by name would have stayed green.
+
+Insert below sends `insertInThread` on the root thread with
+`InsertIntent::after` that paragraph. The optimistic copy is inserted after the
+same neighbour, and the test fails if the paragraph is appended instead. The
+quiet line still uses `appendToRoot`, which names no neighbour. A reply is
+still an anchor and no position.
+
+Consecutive paragraphs by one author share a gutter. A reply between them
+breaks the run, so the next paragraph names its author again. The colour is a
+shell hash of the address. It is not stored and it is not a role.
+
+A reply thread collapses to a count. The set of collapsed ids lives on the
+body and dies with it. The default is expanded, so the existing "replies are
+siblings, indented, still rendered" tests keep passing. Skipping a collapsed
+thread is not the same as never having seen it: the orphan pass draws anything
+the walk did not visit, and the first collapse test failed because the reply
+came back at the root. A collapsed thread, and the threads under it, are marked
+visited.
+
+Re-rendering still rebuilds every row. That is acceptable until playback
+(T-117), and it destroys the editors. The pane copies a draft before the
+rebuild and puts it back after, unless the pane has already cleared that
+editor — which a commit does before the source answers, so the answer does not
+restore a draft over the text the host just stored. A change to a different
+block finds the editor still open and has to return the keystrokes. The
+collapse re-render is queued. Deleting the toggle inside its own click is how
+that button crashes.
+
+Rows are still keyed by block id. Full rebuild of untouched rows is the part
+T-117 is not allowed to keep.
+
+Gate steps 2–4 were driven through `MainWindow` against a real `wave.db`: two
+tail paragraphs, the middle one inserted between them, a reply under that
+middle paragraph, and an in-place edit of the first. The log and the window
+agreed. Offscreen `tst_shell` is 126, and the suite is 9/9. T-114 is next.
+The stage-1 gate is still the seven-step script, and it is not passed.

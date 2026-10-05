@@ -6,11 +6,11 @@ New here: [ONBOARDING.md](ONBOARDING.md).
 ## Current focus
 
 **Stage 1, held.** ADR 0008 makes the open wave a document; the gate is the script
-in `ROADMAP.md`. T-112 is done: the writer can create a wave and insert a paragraph
-between two others. **Next: T-113**, the document surface itself. Plan:
+in `ROADMAP.md`. T-113 is done: paragraphs, hover chrome, insert-below, and a quiet
+line at the end of the thread. **Next: T-114**, the face strip. Plan:
 `docs/plans/2026-10-05-stage1-document-surface.md`.
 
-**All 9/9 ctest targets pass.** shell 119, store-source 34, event-log 40, foundation 31,
+**All 9/9 ctest targets pass.** shell 126, store-source 34, event-log 40, foundation 31,
 seams 13, mainwindow 6 — none skipped. Dev and release both build.
 
 ## Decisions in force

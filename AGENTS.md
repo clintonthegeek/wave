@@ -5,8 +5,8 @@
 >
 > **State of the world:** see [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md).
 > Stage 0 passed its gate and T-008 repaired the foundations; stage 1 is under
-> way. The chat-form shell is being rebuilt as a document (ADR 0008). **Next
-> task: T-113.** New here: read [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
+> way. The open wave is a document (ADR 0008). **Next task: T-114.** New here:
+> read [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
 
 ---
 

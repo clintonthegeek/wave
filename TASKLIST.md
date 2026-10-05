@@ -233,13 +233,18 @@ later stage may and may not change.
   *Evidence:* `createsAConversationThroughTheWriter`, `insertsAParagraphBetweenTwoBlocks`,
   `refusesAnInsertThatNamesAMissingNeighbour`. The middle-paragraph test fails if the
   intent is dropped and the block is appended instead.
-- [ ] **T-113 — The open wave is a document.**
+- [x] **T-113 — The open wave is a document.** **Done 2026-10-05.**
   Paragraph flow, in-flow edit and insert, hover chrome, collapsible reply threads.
   The docked composer and the always-visible Reply and Delete buttons go away.
   Replies stay flat siblings. An open editor survives a change that is not its answer.
   *Done when:* three paragraphs, the middle one inserted between the others, a reply
   under it, and an in-place edit of the first, all through the real window against a
   real `wave.db`.
+  *Evidence:* `insertBelowPlacesTheParagraphAfterThatBlock` (fails if the insert is
+  appended), `rowChromeStaysHiddenUntilTheRowIsRevealed`,
+  `anOpenEditSurvivesAChangeToAnotherBlock`, `aReplyThreadCollapsesToACountAndExpandsAgain`.
+  Shell 126. A throwaway harness against a real `wave.db` inserted the middle
+  paragraph, replied under it, and edited the first through `MainWindow`.
 - [ ] **T-114 — Face strip.**
   One row of colored chips. Add is a popover. Remove is a chip menu, still offered
   for every address the window may act on, including one §3.1 will refuse. No roles

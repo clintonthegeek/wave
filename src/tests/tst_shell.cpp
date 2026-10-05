@@ -447,6 +447,13 @@ private Q_SLOTS:
     void reRendersWhenTheConversationChanges();
     void blockRowsAreAsTallAsTheirTextAndNoTaller();
     void anIndentedRowIsNotTallerThanItsText();
+    void rowChromeStaysHiddenUntilTheRowIsRevealed();
+    void consecutiveParagraphsByTheSameAuthorShareOneGutter();
+    void aReplyBetweenParagraphsNamesTheAuthorAgain();
+    void insertBelowPlacesTheParagraphAfterThatBlock();
+    void anOpenEditSurvivesAChangeToAnotherBlock();
+    void aCommittedEditDoesNotComeBackAsADraft();
+    void aReplyThreadCollapsesToACountAndExpandsAgain();
 
     // --- read state, protocol §6 ---
     void openingAConversationMarksItRead();
@@ -2089,6 +2096,231 @@ void TestShell::anIndentedRowIsNotTallerThanItsText()
     }
 }
 
+void TestShell::rowChromeStaysHiddenUntilTheRowIsRevealed()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("one paragraph")});
+    window->openConversationIn(ConversationId{id});
+    window->show();
+
+    ConversationBody *body = window->conversationPane()->body();
+    const BlockId block{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+
+    QVERIFY2(body->replyButtonFor(block)->isHidden(),
+             "Reply is visible on a row nobody is pointing at");
+    QVERIFY2(body->insertButtonFor(block)->isHidden(),
+             "Insert below is visible on a row nobody is pointing at");
+    QVERIFY2(body->deleteButtonFor(block)->isHidden(),
+             "Delete is visible on a row nobody is pointing at");
+
+    body->revealChrome(block);
+
+    QVERIFY2(body->replyButtonFor(block)->isVisible()
+                 && body->insertButtonFor(block)->isVisible()
+                 && body->deleteButtonFor(block)->isVisible(),
+             "revealing a row did not show Reply, Insert below, and Delete together");
+}
+
+namespace
+{
+
+QStringList gutterTexts(ConversationBody *body)
+{
+    QStringList texts;
+    auto *layout = body->layout();
+    for (int i = 0; layout && i < layout->count(); ++i) {
+        QWidget *row = layout->itemAt(i)->widget();
+        if (!row || row->objectName() != QLatin1String("blockRow"))
+            continue;
+        auto *author = row->findChild<QLabel *>(QStringLiteral("blockAuthor"));
+        texts.append(author ? author->text() : QString());
+    }
+    return texts;
+}
+
+} // namespace
+
+void TestShell::consecutiveParagraphsByTheSameAuthorShareOneGutter()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("alpha"), QStringLiteral("beta")});
+    window.openConversationIn(ConversationId{id});
+
+    const QStringList gutters = gutterTexts(window.conversationPane()->body());
+    QCOMPARE(gutters.size(), 2);
+    QCOMPARE(gutters.at(0), QStringLiteral("clinton"));
+    QVERIFY2(gutters.at(1).isEmpty(),
+             qPrintable(QStringLiteral("the second paragraph by the same author is labelled '%1'; "
+                                       "a continuation should leave the gutter blank")
+                            .arg(gutters.at(1))));
+}
+
+void TestShell::aReplyBetweenParagraphsNamesTheAuthorAgain()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("alpha"), QStringLiteral("beta")}, {0});
+    window.openConversationIn(ConversationId{id});
+
+    // alpha, the reply, then beta. The reply breaks the run, so beta names its
+    // author again even though the address did not change.
+    const QStringList gutters = gutterTexts(window.conversationPane()->body());
+    QCOMPARE(gutters.size(), 3);
+    QVERIFY2(!gutters.at(2).isEmpty(),
+             "the paragraph after a reply left its gutter blank, so the reply did not break the run");
+    QCOMPARE(gutters.at(2), QStringLiteral("clinton"));
+}
+
+void TestShell::insertBelowPlacesTheParagraphAfterThatBlock()
+{
+    WritableShell shell;
+    shell.transport.answerAtAll = false;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("first"), QStringLiteral("second")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId anchor = view.threads[0].blocks[0].id;
+    ConversationBody *body = window->conversationPane()->body();
+    body->revealChrome(anchor);
+    auto *button = body->insertButtonFor(anchor);
+    QVERIFY2(button != nullptr, "the first paragraph has no Insert below control");
+    button->click();
+    QVERIFY2(body->insertingBelow() == anchor,
+             "Insert below did not open an editor under the paragraph that was clicked");
+
+    body->setInsertText(QStringLiteral("between"));
+    window->conversationPane()->commitInsertBelow(anchor, QStringLiteral("between"));
+
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+    const auto *insert = std::get_if<InsertBlock>(&shell.transport.submittedBatches.first().operations.first());
+    QVERIFY2(insert != nullptr, "Insert below submitted something other than a block insert");
+    QVERIFY2(insert->parentThread.has_value() && insert->parentThread->value == QStringLiteral("root"),
+             "Insert below did not name the root thread");
+    QVERIFY2(!insert->anchorBlock.has_value(),
+             "Insert below named an anchor, which would make the paragraph a reply");
+    QVERIFY2(insert->positionIntent.has_value()
+                 && insert->positionIntent->kind() == InsertIntent::Kind::After
+                 && insert->positionIntent->neighbour() == anchor,
+             "Insert below did not ask to be placed after the paragraph that was clicked");
+    QCOMPARE(insert->body, QStringLiteral("between"));
+
+    // The host has not answered. The paragraph has to be between the two the user
+    // was looking at, not after both of them. Appending is what a missing intent does.
+    const QList<RenderedBlock> rendered = body->rendered();
+    QCOMPARE(rendered.size(), 3);
+    QCOMPARE(rendered.at(0).body, QStringLiteral("first"));
+    QCOMPARE(rendered.at(1).body, QStringLiteral("between"));
+    QCOMPARE(rendered.at(2).body, QStringLiteral("second"));
+    QCOMPARE(rendered.at(1).depth, 0);
+}
+
+void TestShell::anOpenEditSurvivesAChangeToAnotherBlock()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("first"), QStringLiteral("second")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId first = view.threads[0].blocks[0].id;
+    window->conversationPane()->beginEditing(first);
+    window->conversationPane()->body()->setEditingText(QStringLiteral("unsent draft"));
+
+    view.threads[0].blocks[1].body = QStringLiteral("rewritten by someone else");
+    shell.source.announceContentChange(id);
+
+    QVERIFY2(window->conversationPane()->body()->editingBlock() == first,
+             "a change to another block closed the editor that was open");
+    QCOMPARE(window->conversationPane()->body()->editingText(), QStringLiteral("unsent draft"));
+    QCOMPARE(window->conversationPane()->editingBlock(), std::optional<BlockId>(first));
+}
+
+void TestShell::aCommittedEditDoesNotComeBackAsADraft()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("before")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId block = view.threads[0].blocks[0].id;
+    window->conversationPane()->beginEditing(block);
+    window->conversationPane()->body()->setEditingText(QStringLiteral("landed"));
+    window->conversationPane()->commitEdit(block, QStringLiteral("landed"));
+
+    view.threads[0].blocks[0].body = QStringLiteral("landed");
+    shell.source.advanceRevision(id, block, Revision{2});
+    shell.source.announceContentChange(id);
+
+    QVERIFY2(!window->conversationPane()->editingBlock().has_value(),
+             "the re-read that answered a commit reopened the editor");
+    QVERIFY2(!window->conversationPane()->body()->editingBlock().has_value(),
+             "the committed editor was put back as a draft over the host's text");
+    QCOMPARE(window->conversationPane()->displayedBody(block), QStringLiteral("landed"));
+}
+
+void TestShell::aReplyThreadCollapsesToACountAndExpandsAgain()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("anchor")}, {0});
+    window.openConversationIn(ConversationId{id});
+
+    ConversationBody *body = window.conversationPane()->body();
+    QCOMPARE(body->rendered().size(), 2);
+
+    auto *toggle = body->findChild<QPushButton *>(QStringLiteral("threadToggle"));
+    QVERIFY2(toggle != nullptr, "a reply thread has no count to collapse");
+    QVERIFY2(toggle->parentWidget() && toggle->parentWidget()->objectName() != QLatin1String("blockRow"),
+             "the reply count is inside a block row, so the thread is a nested widget");
+    QVERIFY2(!toggle->text().contains(QStringLiteral("hidden")),
+             "a reply thread starts collapsed; the default is expanded");
+
+    toggle->click();
+    // The re-render is queued, because it deletes the button whose click is running.
+    QCoreApplication::processEvents();
+
+    QCOMPARE(body->rendered().size(), 1);
+    toggle = body->findChild<QPushButton *>(QStringLiteral("threadToggle"));
+    QVERIFY(toggle != nullptr);
+    QVERIFY2(toggle->text().contains(QStringLiteral("hidden")),
+             qPrintable(QStringLiteral("collapsing a thread left the count as '%1'").arg(toggle->text())));
+
+    toggle->click();
+    QCoreApplication::processEvents();
+    QCOMPARE(body->rendered().size(), 2);
+    QVERIFY2(body->findChildren<QWidget *>(QStringLiteral("blockRow")).size() == 2,
+             "expanding the thread did not bring the reply row back");
+}
+
 // ---------------------------------------------------------------------------
 // Read state, protocol §6
 // ---------------------------------------------------------------------------
@@ -2583,11 +2815,18 @@ void TestShell::theDeleteButtonIsOfferedOnALiveBlockAndNotOnATombstone()
     QVERIFY2(body->deleteButtonFor(tombstone) == nullptr,
              "a tombstone offered Delete again, which would be a second delete of the same flag");
 
-    // Visible, not merely constructed. The Reply button was laid out, measured and
-    // answered to by name while being invisible on screen, so the button's *existence* is
-    // not the property worth asserting — its visibility is.
+    // Hidden until the row is revealed. A button on every paragraph is a form, and
+    // the earlier bug was the opposite: a button that existed, answered to its name,
+    // and was never painted. Both have to be pinned, or the next change picks one.
+    QVERIFY2(body->deleteButtonFor(live)->isHidden(),
+             "Delete is visible before the row is revealed, so every paragraph wears a button");
+    body->revealChrome(live);
     QVERIFY2(body->deleteButtonFor(live)->isVisible(),
-             "the Delete button exists but is hidden, so nobody can click it");
+             "revealing the row left Delete hidden, so nobody can click it");
+    QVERIFY2(body->replyButtonFor(live)->isVisible(),
+             "revealing the row left Reply hidden");
+    QVERIFY2(body->insertButtonFor(live) != nullptr && body->insertButtonFor(live)->isVisible(),
+             "revealing the row left Insert below hidden");
 }
 
 void TestShell::aTombstoneOffersRestoreInsteadOfDelete()
@@ -2608,8 +2847,11 @@ void TestShell::aTombstoneOffersRestoreInsteadOfDelete()
 
     QVERIFY2(body->restoreButtonFor(tombstone) != nullptr,
              "a tombstone offers no way back, so §4.8's invertibility is unreachable from the UI");
+    QVERIFY2(body->restoreButtonFor(tombstone)->isHidden(),
+             "Restore is visible before the row is revealed");
+    body->revealChrome(tombstone);
     QVERIFY2(body->restoreButtonFor(tombstone)->isVisible(),
-             "the Restore button exists but is hidden");
+             "revealing the tombstone left Restore hidden");
     QVERIFY2(body->deleteButtonFor(tombstone) == nullptr,
              "a tombstone offers Delete as well as Restore; §4.8 has one operation with a flag");
 
@@ -2686,6 +2928,7 @@ void TestShell::aRefusedDeleteIsReportedAndTheBlockIsStillLive()
     QCOMPARE(rendered.size(), 1);
     QVERIFY2(!rendered.first().deleted,
              "a refused delete left the block struck through, so the pane is showing a state the log does not hold");
+    window->conversationPane()->body()->revealChrome(block);
     QVERIFY2(!window->conversationPane()->body()->deleteButtonFor(block)->isHidden(),
              "the Delete affordance disappeared after a refused delete, leaving no way to retry");
 }

@@ -18,15 +18,16 @@ namespace Wave
 namespace
 {
 
-/// Wave grew the composer with the conversation, in a fixed strip at the bottom. It is
-/// always visible rather than revealed on click: a control you have to find is not a
-/// document you write in.
-constexpr int ComposerMargin = 10;
+/// The quiet line at the end of the root thread. It scrolls with the paragraphs.
+/// A strip fixed under the pane is a chat box, which is the shape this surface is
+/// leaving behind. Enter still adds the paragraph; the button is kept for the
+/// send path and is not drawn.
+constexpr int ComposerMargin = 0;
 constexpr int SendButtonWidth = 92;
 
-/// The minimum height of the input. Two lines, because one line makes a conversation
-/// feel like a chat box and Wave was not that.
-constexpr int MinimumInputHeight = 56;
+/// One line, plus the frame. A tall empty box under the last paragraph reads as
+/// a message field.
+constexpr int MinimumInputHeight = 40;
 
 } // namespace
 
@@ -79,6 +80,10 @@ void ConversationComposer::buildUi()
     m_send->setIcon(QIcon::fromTheme(QStringLiteral("mail-send"),
                                      QIcon::fromTheme(QStringLiteral("go-next"))));
     m_send->setDefault(true);
+    // Not drawn. Enter adds the paragraph, and a Send button beside the last
+    // line is the chat control this field is no longer. The button stays so
+    // `requestSend` still has a target.
+    m_send->hide();
 
     row->addWidget(m_input, 1);
     row->addWidget(m_send, 0, Qt::AlignBottom);
@@ -95,7 +100,7 @@ QString ConversationComposer::placeholderText() const
     if (!m_writer)
         return i18n("This client is read-only.");
 
-    return i18n("Say something. Enter sends, Shift+Enter adds a line.");
+    return i18n("Write the next paragraph. Enter adds it, Shift+Enter adds a line.");
 }
 
 QString ConversationComposer::text() const

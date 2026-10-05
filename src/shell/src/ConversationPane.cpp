@@ -117,13 +117,14 @@ void ConversationPane::buildUi()
     m_participants = new ParticipantBar(m_openPage);
     m_participants->setObjectName(QStringLiteral("conversationParticipants"));
 
+    // Kept so a later header can name the creator without a new widget, and hidden:
+    // the document starts at the title. "Started by" was a chat transcript's byline.
     m_creator = new QLabel(m_openPage);
     m_creator->setObjectName(QStringLiteral("conversationCreator"));
-    m_creator->setWordWrap(true);
+    m_creator->hide();
 
     openLayout->addWidget(m_title);
     openLayout->addWidget(m_participants);
-    openLayout->addWidget(m_creator);
     openLayout->addSpacing(8);
 
     // --- the body -------------------------------------------------------------
@@ -140,22 +141,42 @@ void ConversationPane::buildUi()
     // trough, and a horizontal bar here would mean something is too wide.
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
-    m_body = new ConversationBody(scroll);
-    m_body->setObjectName(QStringLiteral("conversationBody"));
-    scroll->setWidget(m_body);
+    // The body and the end-of-thread field share one column inside the scroll.
+    // A field pinned under the scroll is a chat box: spare height has to sit
+    // below the field, or the last paragraph is pushed to the bottom of the pane.
+    auto *column = new QWidget(scroll);
+    column->setObjectName(QStringLiteral("conversationColumn"));
+    auto *columnLayout = new QVBoxLayout(column);
+    columnLayout->setContentsMargins(0, 0, 0, 0);
+    columnLayout->setSpacing(8);
 
+    m_body = new ConversationBody(column);
+    m_body->setObjectName(QStringLiteral("conversationBody"));
+    columnLayout->addWidget(m_body, 0);
+
+    m_composer = new ConversationComposer(nullptr, column);
+    m_composer->setObjectName(QStringLiteral("conversationComposer"));
+    connect(m_composer, &ConversationComposer::sendRequested,
+            this, &ConversationPane::submitContribution);
+    columnLayout->addWidget(m_composer, 0);
+    columnLayout->addStretch(1);
+
+    scroll->setWidget(column);
     openLayout->addWidget(scroll, 1);
 
-    // --- the composer ---------------------------------------------------------
-    //
-    // Below the scroll area, above nothing: a conversation is a document you write in,
-    // and the field does not scroll away with the content.
     connect(m_body, &ConversationBody::blockActivated, this, &ConversationPane::beginEditing);
     connect(m_body, &ConversationBody::editCommitted, this, &ConversationPane::commitEdit);
     connect(m_body, &ConversationBody::editCancelled, this, &ConversationPane::cancelEdit);
     connect(m_body, &ConversationBody::replyRequested, this, &ConversationPane::beginReply);
     connect(m_body, &ConversationBody::replyCommitted, this, &ConversationPane::commitReply);
     connect(m_body, &ConversationBody::replyCancelled, this, &ConversationPane::cancelReply);
+    connect(m_body, &ConversationBody::insertBelowRequested, this, &ConversationPane::beginInsertBelow);
+    connect(m_body, &ConversationBody::insertCommitted, this, &ConversationPane::commitInsertBelow);
+    connect(m_body, &ConversationBody::insertCancelled, this, &ConversationPane::cancelInsertBelow);
+    // The body defers the signal until the click has returned, so this can be
+    // direct: the re-render deletes the toggle, and that must not happen inside
+    // the toggle's own clicked handler.
+    connect(m_body, &ConversationBody::presentationChanged, this, &ConversationPane::renderBody);
     connect(m_body, &ConversationBody::deleteRequested, this,
             [this](const BlockId &block) { onSetDeleted(block, true); });
     connect(m_body, &ConversationBody::restoreRequested, this,
@@ -170,13 +191,6 @@ void ConversationPane::buildUi()
     connect(m_participants, &ParticipantBar::removeRequested, this, [this](const Actor &who) {
         removeParticipant(who);
     });
-
-    m_composer = new ConversationComposer(nullptr, m_openPage);
-    m_composer->setObjectName(QStringLiteral("conversationComposer"));
-    connect(m_composer, &ConversationComposer::sendRequested,
-            this, &ConversationPane::submitContribution);
-
-    openLayout->addWidget(m_composer, 0);
 
     m_stack->addWidget(m_emptyPage);
     m_stack->addWidget(m_openPage);
@@ -220,23 +234,7 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
     m_participants->setParticipants(participants, m_removableParticipants);
     m_participants->setWritable(m_writer != nullptr);
     m_membershipError.clear();
-
-    // The addresses are shown, not just a count. Wave's conversation header listed
-    // the people in the conversation, and a count alone loses the thing that makes
-    // it useful — which conversation this is with *whom*. It also makes the
-    // singular/plural question unnecessary, so there is no plural form here to get
-    // wrong.
-    //
-    // An empty participant set is a real state at stage 1 (a conversation created
-    // by an operation whose creator row has not been folded yet, or a fixture), so
-    // it is stated rather than rendered as a blank line.
-    // Arguments go *into* `i18n`, not chained as `QString::arg`. ki18n does its own
-    // placeholder substitution and reports a missing one as `[[IT8N_ARGUMENT_MISSING]]`
-    // rather than leaving the `%1` for Qt to fill; chaining produced exactly that,
-    // visible in a screenshot as garbage under the title.
-    m_creator->setText(m_view->creator.isNull()
-                           ? QString()
-                           : i18n("Started by %1", m_view->creator.address));
+    m_creator->clear();
 
     // The blocks, in the manifest's order, with nesting as indentation. Re-rendered
     // whole on every change: the list is small and a diff would be a second thing to
@@ -329,11 +327,13 @@ std::optional<Revision> ConversationPane::revisionFor(const BlockId &block) cons
 
 void ConversationPane::beginEditing(const BlockId &block)
 {
-    // An open reply editor goes first. Two editors at once — a block editor and a reply
-    // editor — is how a reply ends up overwriting the sentence it answers, so the pane's
-    // record of which one is open has to follow the body's.
+    // One editor. A reply or an insert left open beside a block editor is how a new
+    // paragraph overwrites the sentence it was written against. The pane's record has
+    // to follow the body, or the next re-render puts the abandoned draft back.
     m_body->cancelReplying();
     m_replyingTo.reset();
+    m_body->cancelInserting();
+    m_insertingBelow.reset();
 
     if (!m_writer) {
         m_composer->reportError(i18n("This client is read-only."));
@@ -408,6 +408,14 @@ void ConversationPane::beginReply(const BlockId &block)
         m_composer->reportError(i18n("This client is read-only."));
         return;
     }
+
+    // `startReplying` drops the other editors before it knows whether this block is
+    // still on screen. The pane ids have to drop with them, or a re-render restores
+    // an edit the body has already closed.
+    m_editing.reset();
+    m_editingRevision.reset();
+    m_insertingBelow.reset();
+
     if (!m_body->startReplying(block)) {
         m_composer->reportError(i18n("That block is not here, so there is nothing to reply to."));
         return;
@@ -452,6 +460,81 @@ void ConversationPane::commitReply(const BlockId &anchor, const QString &body)
     if (!created.has_value()) {
         m_body->startReplying(anchor);
         m_replyingTo = anchor;
+        m_composer->reportError(m_writer->lastError());
+        return;
+    }
+
+    m_composer->reportError(QString());
+}
+
+void ConversationPane::beginInsertBelow(const BlockId &block)
+{
+    if (!m_writer) {
+        m_composer->reportError(i18n("This client is read-only."));
+        return;
+    }
+
+    m_editing.reset();
+    m_editingRevision.reset();
+    m_replyingTo.reset();
+
+    if (!m_body->startInserting(block)) {
+        m_composer->reportError(i18n("That block is not here, so there is nowhere to insert."));
+        return;
+    }
+    m_insertingBelow = block;
+    m_composer->reportError(QString());
+}
+
+void ConversationPane::cancelInsertBelow(const BlockId &)
+{
+    m_insertingBelow.reset();
+}
+
+void ConversationPane::commitInsertBelow(const BlockId &after, const QString &body)
+{
+    const std::optional<ConversationId> conversation = m_view.has_value()
+                                                           ? std::optional<ConversationId>(m_view->id)
+                                                           : std::nullopt;
+    m_insertingBelow.reset();
+
+    if (!m_writer || !conversation.has_value()) {
+        m_composer->reportError(i18n("That paragraph could not be added."));
+        return;
+    }
+
+    // The root thread, by the absence of an anchor. The literal name `root` is the
+    // fallback a view with no thread yet still has to send. An insert below a root
+    // paragraph names that thread and the neighbour; it does not name an anchor.
+    ThreadId root{QStringLiteral("root")};
+    for (const ThreadSummary &thread : m_view->threads) {
+        if (!thread.anchorBlock.has_value() && !thread.id.isNull()) {
+            root = thread.id;
+            break;
+        }
+    }
+
+    // Shown before the host answers, in the gap the intent named. A tail append
+    // would put the paragraph after everything the user was looking past.
+    PendingContribution pending;
+    pending.body = body;
+    pending.after = after;
+    pendingFor(*conversation).append(pending);
+    renderBody();
+
+    const std::optional<BlockId> created =
+        m_writer->insertInThread(*conversation, root, InsertIntent::after(after), body);
+    if (m_writer->submission() == ConversationWriter::Submission::InFlight)
+        return;
+
+    pendingFor(*conversation).removeOne(pending);
+    renderBody();
+
+    if (!created.has_value()) {
+        if (m_body->startInserting(after)) {
+            m_body->setInsertText(body);
+            m_insertingBelow = after;
+        }
         m_composer->reportError(m_writer->lastError());
         return;
     }
@@ -712,7 +795,7 @@ void ConversationPane::onSetDeleted(const BlockId &block, bool deleted)
     m_deletionError = m_writer->lastError();
 }
 
-QList<RenderedBlock> &ConversationPane::pendingFor(const ConversationId &id)
+QList<ConversationPane::PendingContribution> &ConversationPane::pendingFor(const ConversationId &id)
 {
     return m_pending[id.value];
 }
@@ -724,31 +807,71 @@ void ConversationPane::setLocalActor(const Actor &actor)
 
 void ConversationPane::renderBody()
 {
+    // Taken before `renderThreads`, which deletes the editors. A commit clears the
+    // pane's id before this runs, so the answer to the editor that was just closed
+    // finds nothing to put back. A change to some other block finds the draft still
+    // open and has to return it: the rebuild is allowed, losing the keystrokes is not.
+    struct OpenDraft
+    {
+        enum class Kind { None, Edit, Reply, Insert };
+        Kind kind = Kind::None;
+        BlockId id;
+        QString text;
+    } draft;
+
+    if (m_editing && m_body->editingBlock() == m_editing) {
+        draft.kind = OpenDraft::Kind::Edit;
+        draft.id = *m_editing;
+        draft.text = m_body->editingText();
+    } else if (m_replyingTo && m_body->replyingTo() == m_replyingTo) {
+        draft.kind = OpenDraft::Kind::Reply;
+        draft.id = *m_replyingTo;
+        draft.text = m_body->replyText();
+    } else if (m_insertingBelow && m_body->insertingBelow() == m_insertingBelow) {
+        draft.kind = OpenDraft::Kind::Insert;
+        draft.id = *m_insertingBelow;
+        draft.text = m_body->insertText();
+    }
+
     if (!m_view.has_value()) {
         m_body->renderThreads({});
+        m_editing.reset();
+        m_editingRevision.reset();
+        m_replyingTo.reset();
+        m_insertingBelow.reset();
         return;
     }
 
     QList<ThreadSummary> threads = m_view->threads;
 
-    // Pending blocks join the root thread. They are appended to the *root* thread and
-    // not to the thread of whatever was last replied to, because §4.5.1's rule is that
-    // a reply goes into the thread derived from its anchor and a top-level contribution
-    // goes into `root`. Indenting them by hand would be a rendering decision that
-    // contradicts the operation that is actually being submitted.
-    const QList<RenderedBlock> &pending = m_pending.value(m_view->id.value);
+    // Pending paragraphs join the root thread. A tail contribution is appended.
+    // One placed with an intent is inserted after the neighbour it named, which is
+    // the only way "between these two" survives the moment before the host answers.
+    // A reply is not a pending paragraph: it joins as its own anchored thread below.
+    const QList<PendingContribution> pending = m_pending.value(m_view->id.value);
     if (!pending.isEmpty()) {
         for (ThreadSummary &thread : threads) {
             if (thread.anchorBlock.has_value())
                 continue;
-            for (const RenderedBlock &block : pending) {
+            for (const PendingContribution &item : pending) {
                 BlockSummary summary;
-                // No id: the host assigns nothing to a block (the *client* generates the
-                // id) but the one this operation will use is not known to the view yet,
-                // and inventing one here would be an id that no log row carries.
-                summary.body = block.body;
+                // No id. The writer minted one before submission, and the view does
+                // not know it yet. Inventing a second here would be an id no log row
+                // carries.
+                summary.body = item.body;
                 summary.author = m_localActor;
-                thread.blocks.append(summary);
+                bool placed = false;
+                if (item.after) {
+                    for (int i = 0; i < thread.blocks.size(); ++i) {
+                        if (thread.blocks.at(i).id == *item.after) {
+                            thread.blocks.insert(i + 1, summary);
+                            placed = true;
+                            break;
+                        }
+                    }
+                }
+                if (!placed)
+                    thread.blocks.append(summary);
             }
             break;
         }
@@ -772,6 +895,32 @@ void ConversationPane::renderBody()
     }
 
     m_body->renderThreads(threads);
+
+    // One editor. `startEditing` closes the others, so restoring more than one
+    // would keep only the last. The draft that was actually open is the one put back.
+    if (draft.kind == OpenDraft::Kind::Edit) {
+        if (m_body->startEditing(draft.id)) {
+            m_body->setEditingText(draft.text);
+            m_editing = draft.id;
+        } else {
+            m_editing.reset();
+            m_editingRevision.reset();
+        }
+    } else if (draft.kind == OpenDraft::Kind::Reply) {
+        if (m_body->startReplying(draft.id)) {
+            m_body->setReplyText(draft.text);
+            m_replyingTo = draft.id;
+        } else {
+            m_replyingTo.reset();
+        }
+    } else if (draft.kind == OpenDraft::Kind::Insert) {
+        if (m_body->startInserting(draft.id)) {
+            m_body->setInsertText(draft.text);
+            m_insertingBelow = draft.id;
+        } else {
+            m_insertingBelow.reset();
+        }
+    }
 }
 
 void ConversationPane::submitContribution(const QString &body)
@@ -787,9 +936,8 @@ void ConversationPane::submitContribution(const QString &body)
     // transport answers synchronously so the two happen back to back, but the order is
     // the property, and code that renders on response cannot be made optimistic without
     // being rewritten.
-    RenderedBlock pending;
+    PendingContribution pending;
     pending.body = body;
-    pending.author = m_localActor.address;
     pendingFor(m_view->id).append(pending);
     renderBody();
 
@@ -848,9 +996,11 @@ void ConversationPane::showNothing()
     // class of bug as a pending block belonging to a conversation that has gone.
     m_body->cancelEditing();
     m_body->cancelReplying();
+    m_body->cancelInserting();
     m_editing.reset();
     m_editingRevision.reset();
     m_replyingTo.reset();
+    m_insertingBelow.reset();
 
     // Pending blocks are *not* dropped: a submission outlives the conversation being on
     // screen, and its late answer has to find the copy to withdraw. They are keyed by

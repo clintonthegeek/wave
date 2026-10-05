@@ -19,7 +19,10 @@ class ConversationBody;
 class ConversationComposer;
 class ConversationWriter;
 
-/// The right pane: the header, the body, and the composer.
+/// The right pane: the header and the document.
+///
+/// The end of the root thread is a quiet field inside the scroll column, not a
+/// composer docked under it (ADR 0008). `composer()` is that field.
 ///
 /// ## Structure is rendered, never nested
 ///
@@ -184,6 +187,15 @@ public:
     /// Abandons a reply. Nothing was sent.
     void cancelReply(const BlockId &anchor);
 
+    /// Opens an editor that inserts a paragraph after `block` in its thread.
+    void beginInsertBelow(const BlockId &block);
+
+    /// Sends `body` as a block placed immediately after `after`.
+    void commitInsertBelow(const BlockId &after, const QString &body);
+
+    /// Abandons an insert. Nothing was sent.
+    void cancelInsertBelow(const BlockId &after);
+
     /// The block a reply is being written to, or nothing.
     std::optional<BlockId> replyingTo() const { return m_replyingTo; }
 
@@ -291,7 +303,17 @@ private:
 
     /// The pending blocks for `id`. Non-const because it creates the entry on first
     /// write, which is why callers that only read use `pendingCount()` instead.
-    QList<RenderedBlock> &pendingFor(const ConversationId &id);
+    struct PendingContribution
+    {
+        QString body;
+        /// Set when the paragraph is placed after a named block. Empty means the
+        /// tail of the root thread, which is what the end-of-thread field sends.
+        std::optional<BlockId> after;
+
+        friend bool operator==(const PendingContribution &, const PendingContribution &) = default;
+    };
+
+    QList<PendingContribution> &pendingFor(const ConversationId &id);
 
     QLabel *m_title = nullptr;
     /// Membership, and the add/remove affordances. Was a single italic summary label, which
@@ -317,7 +339,7 @@ private:
     /// Held here rather than in the composer because the body is what has to agree with
     /// them: `ConversationBody` renders the conversation, so the optimistic copy belongs
     /// beside it and nowhere else.
-    QHash<QString, QList<RenderedBlock>> m_pending;
+    QHash<QString, QList<PendingContribution>> m_pending;
 
     /// A reply composed but not yet answered, keyed by conversation like `m_pending`.
     ///
@@ -333,6 +355,7 @@ private:
     QHash<QString, QList<PendingReply>> m_pendingReplies;
 
     std::optional<BlockId> m_replyingTo;
+    std::optional<BlockId> m_insertingBelow;
 
     /// Why the last `block.set_deleted` failed, or empty.
     QString m_deletionError;

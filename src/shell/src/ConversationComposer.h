@@ -18,7 +18,7 @@ namespace Wave
 
 class ConversationWriter;
 
-/// The right pane's composer: a text box and a send button.
+/// The quiet line at the end of the root thread: a text box that commits with Enter.
 ///
 /// A read-only conversation is not a conversation, and T-104 is the smallest operation
 /// that changes that: append a block at the end of the root thread.

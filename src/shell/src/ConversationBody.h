@@ -4,6 +4,7 @@
 #include "wave/ConversationSource.h"
 
 #include <QList>
+#include <QSet>
 #include <QString>
 
 #include <QWidget>
@@ -96,9 +97,16 @@ public:
     /// The restore button for a tombstone, or nothing.
     QPushButton *restoreButtonFor(const BlockId &block) const;
 
-    /// The reply button for `block`, or nothing. The affordance itself, so a test can
-    /// press the button a user presses rather than synthesising a click at a coordinate.
+    /// The reply button for `block`, or nothing. Hidden until the row is hovered or
+    /// `revealChrome` is called. A test presses this button, not a coordinate.
     QPushButton *replyButtonFor(const BlockId &block) const;
+
+    /// Insert a root paragraph immediately after `block`. Same visibility rule as Reply.
+    QPushButton *insertButtonFor(const BlockId &block) const;
+
+    /// Shows `block`'s Reply, Insert below, and Delete or Restore controls, and hides
+    /// every other row's. Hover does this. Tests call it so they are not aiming at pixels.
+    void revealChrome(const BlockId &block);
 
     /// How many blocks are shown. Zero is a legitimate answer for a conversation
     /// whose every block is deleted.
@@ -155,6 +163,18 @@ public:
     /// The text in the reply editor.
     QString replyText() const;
 
+    /// Replaces the text in the open editor without reopening it. Used when a re-render
+    /// has to put a draft back, and by tests that are not synthesising keystrokes.
+    void setEditingText(const QString &text);
+    void setReplyText(const QString &text);
+
+    /// Opens an editor that will become a root paragraph placed after `block`.
+    bool startInserting(const BlockId &block);
+    void cancelInserting();
+    void setInsertText(const QString &text);
+    QString insertText() const;
+    std::optional<BlockId> insertingBelow() const { return m_insertingBelow; }
+
     /// The text currently in the editor, for a caller that needs it before the edit
     /// resolves. Empty when nothing is being edited.
     QString editingText() const;
@@ -184,6 +204,13 @@ Q_SIGNALS:
     /// own editor would bypass all of it.
     void replyRequested(const Wave::BlockId &block);
 
+    /// The user asked to insert a paragraph after `block`, in that block's thread.
+    void insertBelowRequested(const Wave::BlockId &block);
+
+    /// A reply thread was collapsed or expanded. The pane re-renders; the set of
+    /// collapsed thread ids stays here, because it is view state and not a log fact.
+    void presentationChanged();
+
     /// The user asked to delete `block`.
     void deleteRequested(const Wave::BlockId &block);
 
@@ -196,6 +223,12 @@ Q_SIGNALS:
 
     /// A reply was committed. Carries the **anchor** and the body — never a position.
     void replyCommitted(const Wave::BlockId &anchor, const QString &body);
+
+    /// A paragraph was committed to be placed after `after`.
+    void insertCommitted(const Wave::BlockId &after, const QString &body);
+
+    /// An insert was abandoned.
+    void insertCancelled(const Wave::BlockId &after);
 
     /// A reply was abandoned.
     void replyCancelled(const Wave::BlockId &anchor);
@@ -210,7 +243,11 @@ protected:
 
 private:
     /// Appends one block's row to the flat layout, indented by `depth`.
-    void appendBlock(const BlockSummary &block, int depth);
+    /// `showAuthor` is false when this paragraph continues the previous gutter.
+    void appendBlock(const BlockSummary &block, int depth, bool showAuthor);
+
+    /// A one-line control that collapses `thread`. A sibling, not a parent of the replies.
+    void appendThreadToggle(const ThreadSummary &thread, int depth);
 
     /// The row widget showing `block`, or nothing.
     QWidget *rowFor(const BlockId &block) const;
@@ -234,6 +271,9 @@ private:
     /// The reply button per block, so the pane and the tests can reach the affordance
     /// rather than the tests synthesising clicks on coordinates.
     QHash<QString, QPushButton *> m_replyButtons;
+    QHash<QString, QPushButton *> m_insertButtons;
+    /// Thread ids the reader has collapsed. Survives a re-render. Dies with the widget.
+    QSet<QString> m_collapsed;
     /// The delete button per block. A tombstone gets a *restore* button instead, and
     /// only one of the two is ever in these maps for a given block.
     QHash<QString, QPushButton *> m_deleteButtons;
@@ -247,6 +287,8 @@ private:
     /// The reply editor and the anchor it answers.
     QPlainTextEdit *m_replyEditor = nullptr;
     std::optional<BlockId> m_replyingTo;
+    QPlainTextEdit *m_insertEditor = nullptr;
+    std::optional<BlockId> m_insertingBelow;
 };
 
 } // namespace Wave

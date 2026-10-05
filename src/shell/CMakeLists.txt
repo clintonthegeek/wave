@@ -27,6 +27,7 @@ set(waveshell_PRIVATE_HEADERS
     src/ConversationListModel.h
     src/ConversationPane.h
     src/ConversationBody.h
+    src/ParticipantColor.h
     src/ConversationComposer.h
     src/ParticipantBar.h
 )
