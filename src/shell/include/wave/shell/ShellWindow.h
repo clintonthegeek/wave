@@ -69,6 +69,14 @@ public:
     /// gets its real author, because that comes from the log.
     void setLocalActor(const Actor &actor);
 
+    /// Who this client may offer to remove from a conversation, T-108.
+    ///
+    /// A capability, not an authorisation decision — see `ConversationPane::setRemovableParticipants`.
+    /// The default is the empty list, so a window nobody configured offers no Remove buttons at
+    /// all: membership stays something you can *see* rather than something you can change,
+    /// until somebody says otherwise.
+    void setRemovableParticipants(const QStringList &addresses);
+
     NavigationPane *navigationPane() const { return m_navigation; }
     ConversationListPane *conversationListPane() const { return m_list; }
     ConversationPane *conversationPane() const { return m_conversation; }

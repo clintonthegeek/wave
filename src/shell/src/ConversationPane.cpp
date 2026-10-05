@@ -110,12 +110,12 @@ void ConversationPane::buildUi()
     m_title->setToolTip(i18n("Click to rename this wave."));
     m_title->installEventFilter(this);
 
-    m_participants = new QLabel(m_openPage);
+    // A widget rather than a label, from T-108. The label could say who is in the
+    // conversation; it could not change it. Its object name is unchanged so every existing
+    // assertion still refers to the same thing — `renderedParticipants()` reads through to the
+    // bar rather than to a `QLabel::text()` that no longer exists.
+    m_participants = new ParticipantBar(m_openPage);
     m_participants->setObjectName(QStringLiteral("conversationParticipants"));
-    m_participants->setWordWrap(true);
-    QFont participantFont = m_participants->font();
-    participantFont.setItalic(true);
-    m_participants->setFont(participantFont);
 
     m_creator = new QLabel(m_openPage);
     m_creator->setObjectName(QStringLiteral("conversationCreator"));
@@ -161,6 +161,16 @@ void ConversationPane::buildUi()
     connect(m_body, &ConversationBody::restoreRequested, this,
             [this](const BlockId &block) { onSetDeleted(block, false); });
 
+    // T-108. The bar reports an intention; the pane decides whether it is allowed to act on
+    // it and through which writer, because a widget holding an operation would be the second
+    // place in this codebase that could assemble one.
+    connect(m_participants, &ParticipantBar::addRequested, this, [this](const Actor &who) {
+        addParticipant(who);
+    });
+    connect(m_participants, &ParticipantBar::removeRequested, this, [this](const Actor &who) {
+        removeParticipant(who);
+    });
+
     m_composer = new ConversationComposer(nullptr, m_openPage);
     m_composer->setObjectName(QStringLiteral("conversationComposer"));
     connect(m_composer, &ConversationComposer::sendRequested,
@@ -204,6 +214,13 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
 
     const QStringList participants = m_view->participants;
 
+    // Membership and nothing else. `ConversationSource` documents `participants` as
+    // "membership, not roles: the GUI has no authorisation decisions to make", so the bar is
+    // handed addresses and a capability list and nothing else.
+    m_participants->setParticipants(participants, m_removableParticipants);
+    m_participants->setWritable(m_writer != nullptr);
+    m_membershipError.clear();
+
     // The addresses are shown, not just a count. Wave's conversation header listed
     // the people in the conversation, and a count alone loses the thing that makes
     // it useful — which conversation this is with *whom*. It also makes the
@@ -217,13 +234,6 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
     // placeholder substitution and reports a missing one as `[[IT8N_ARGUMENT_MISSING]]`
     // rather than leaving the `%1` for Qt to fill; chaining produced exactly that,
     // visible in a screenshot as garbage under the title.
-    m_participants->setText(participants.isEmpty()
-                                ? i18n("No participants")
-                                : i18n("%1 participant(s): %2",
-                                       participants.size(),
-                                       participants.join(QStringLiteral(", "))));
-    m_participants->setToolTip(participants.join(QStringLiteral(", ")));
-
     m_creator->setText(m_view->creator.isNull()
                            ? QString()
                            : i18n("Started by %1", m_view->creator.address));
@@ -580,6 +590,90 @@ void ConversationPane::commitRename(const QString &title)
     m_renameError.clear();
 }
 
+void ConversationPane::setRemovableParticipants(const QStringList &addresses)
+{
+    if (m_removableParticipants == addresses)
+        return;
+    m_removableParticipants = addresses;
+    // Re-rendered rather than just remembered: the bar's buttons depend on this list, and
+    // setting it after a conversation is already open must take effect now rather than at the
+    // next read.
+    if (m_view.has_value())
+        m_participants->setParticipants(m_view->participants, m_removableParticipants);
+}
+
+void ConversationPane::addParticipant(const Actor &participant, Role role)
+{
+    if (!m_view.has_value() || !m_writer) {
+        m_membershipError = i18n("This client is read-only, so nobody can be added.");
+        return;
+    }
+
+    const ConversationId conversation = m_view->id;
+
+    // Branched on `submission()`, not on the `bool`.
+    //
+    // The boolean is `!= Refused`, so `InFlight` counts as success through it — which means a
+    // guard written as `if (submission() == InFlight) return;` before `if (accepted)` is dead
+    // code today, and dead code in a path that decides what a user is told is worse than none.
+    // Reading the three-valued verdict directly makes the three cases three cases, and the
+    // difference between "committed" and "on its way" is exactly what a user needs to be told
+    // apart at stage 2.
+    m_writer->addParticipant(conversation, participant, role);
+
+    switch (m_writer->submission()) {
+    case ConversationWriter::Submission::InFlight:
+        // Submitted, unanswered. At stage 1 that means a broken transport; at stage 2 it is the
+        // ordinary case, and `submitted`/`submissionFailed` will settle it. Nothing to report
+        // and nothing to roll back, because nothing was drawn.
+        m_membershipError.clear();
+        return;
+    case ConversationWriter::Submission::Refused:
+        break;
+    case ConversationWriter::Submission::Applied: {
+        // Cleared on success. §4.3's replay rule is idempotent by participant, so a retry of a
+        // grant that landed is harmless — but clearing is still right, because the address in
+        // the field is an invitation the user has taken up.
+        m_participants->clearPending();
+        m_membershipError.clear();
+        return;
+    }
+    }
+
+    // Refused or rejected, and the field is left holding the address so the mistake can be seen
+    // and corrected. `lastError()` is the only diagnosis available and it is a fixed string for
+    // a refusal (§7.3) — the pane reports it as "that was refused" and does not invent a reason.
+    m_membershipError = m_writer->lastError();
+}
+
+void ConversationPane::removeParticipant(const Actor &participant)
+{
+    if (!m_view.has_value() || !m_writer) {
+        m_membershipError = i18n("This client is read-only, so nobody can be removed.");
+        return;
+    }
+
+    const ConversationId conversation = m_view->id;
+    m_writer->removeParticipant(conversation, participant);
+
+    // Reported, never silently swallowed. The bar offers a Remove on the last owner on purpose,
+    // because the GUI is not permitted to decide authorisation; so §3.1's refusal arrives here
+    // routinely and the user has to be told.
+    //
+    // `InFlight` is silent, for the reason spelled out in `addParticipant`.
+    switch (m_writer->submission()) {
+    case ConversationWriter::Submission::Applied:
+        m_membershipError.clear();
+        return;
+    case ConversationWriter::Submission::InFlight:
+        m_membershipError.clear();
+        return;
+    case ConversationWriter::Submission::Refused:
+        m_membershipError = m_writer->lastError();
+        return;
+    }
+}
+
 void ConversationPane::softDelete(const BlockId &block)
 {
     onSetDeleted(block, true);
@@ -742,7 +836,8 @@ void ConversationPane::submitContribution(const QString &body)
 void ConversationPane::showNothing()
 {
     m_title->clear();
-    m_participants->clear();
+    m_participants->setParticipants({}, {});
+    m_participants->clearPending();
     m_creator->clear();
     // Cleared, not merely hidden. A stale body behind the empty page would be
     // reachable by scrolling, and "nothing is open" with the last conversation's
@@ -773,7 +868,18 @@ QString ConversationPane::renderedTitle() const
 
 QString ConversationPane::renderedParticipants() const
 {
-    return m_participants->text();
+    // Still the string a user reads: the count and the addresses, comma separated. The bar
+    // renders one row per person, and there is no single label to read — so this composes the
+    // summary from the bar's own list, which is the bar's account of itself rather than a
+    // parallel copy kept here.
+    //
+    // "No participants" is stated rather than rendered as nothing, because an empty membership
+    // is a real state (a conversation whose creator row has not been folded yet, or a fixture)
+    // and saying so is different from showing nothing.
+    const QStringList shown = m_participants->participants();
+    if (shown.isEmpty())
+        return i18n("No participants");
+    return i18n("%1 participant(s): %2", shown.size(), shown.join(QStringLiteral(", ")));
 }
 
 QString ConversationPane::renderedCreator() const

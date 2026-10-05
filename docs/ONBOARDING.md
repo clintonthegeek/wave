@@ -38,7 +38,8 @@ The three things a newcomer most often gets wrong:
 
 **Stage 0 complete. Stage 1 in progress: the shell reads a real log and renders blocks as
 flat indented rows, and you can post a contribution, edit a block in place, reply to one
-anchored by block id, delete it softly, and rename the wave. Participants (T-108) are next.**
+anchored by block id, delete it softly, rename the wave, and add or remove participants.
+Playback (T-109) is next.**
 
 ```bash
 cmake --preset dev
@@ -46,7 +47,7 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-9/9 targets pass; shell 98 + store-source 31 + event-log 40 + foundation 31 + seams 13 +
+9/9 targets pass; shell 119 + store-source 31 + event-log 40 + foundation 31 + seams 13 +
 mainwindow 6 QtTest results, none skipped. Dev and release both build.
 
 ## Reading order
@@ -181,7 +182,7 @@ a plain `-l` order drops `applyConversationFilter` and fails at link time.
 
 ### The rest
 
-5. **Layouts.** A `QVBoxLayout` spreads surplus height across items, so block rows need a
+6. **Layouts.** A `QVBoxLayout` spreads surplus height across items, so block rows need a
    trailing stretch. A word-wrapped `QLabel` cannot be sized by a layout at all — its
    `sizeHint()` answers "how tall for a very narrow width" — which is why
    `ConversationBody` measures each body in `resizeEvent` and on a queued pass after every
@@ -189,13 +190,13 @@ a plain `-l` order drops `applyConversationFilter` and fails at link time.
    as (left, right) made *indented* rows the wrong height while root rows looked fine.
    Measure every sibling when computing a text width, not just the one you remember —
    claiming width the Delete button occupies clipped the last line of the last block.
-6. **An assertion that fails without a reason is a bug in the assertion.** Every `QVERIFY`
+7. **An assertion that fails without a reason is a bug in the assertion.** Every `QVERIFY`
    in this repo carries a diagnosis, because nineteen identical unexplained failures once
    turned out to be nine different defects.
-7. **A test harness bug looks exactly like a product bug.** The worst instance: a scratch
+8. **A test harness bug looks exactly like a product bug.** The worst instance: a scratch
    database connection used a fixed name, so each test read the *previous* test's file.
    Check your fixture before you change the code.
-8. **`i18n` does its own placeholder substitution.** Pass arguments into `i18n("%1 of %2",
+9. **`i18n` does its own placeholder substitution.** Pass arguments into `i18n("%1 of %2",
    a, b)`; chaining `QString::arg` renders `[[IT8N_ARGUMENT_MISSING]]` on screen.
 
 These are also summarised in [`PROJECT-STATE.md`](PROJECT-STATE.md) § Carry forward.

@@ -59,6 +59,11 @@ void MainWindow::setLocalActor(const Actor &actor)
     m_conversation->setLocalActor(actor);
 }
 
+void MainWindow::setRemovableParticipants(const QStringList &addresses)
+{
+    m_conversation->setRemovableParticipants(addresses);
+}
+
 void MainWindow::buildUi()
 {
     setObjectName(QStringLiteral("shellMainWindow"));

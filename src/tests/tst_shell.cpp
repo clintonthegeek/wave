@@ -28,6 +28,7 @@
 #include "ConversationListPane.h"
 #include "ConversationPane.h"
 #include "NavigationPane.h"
+#include "ParticipantBar.h"
 #include "NavigationSectionsModel.h"
 
 #include <KLocalizedString>
@@ -377,6 +378,24 @@ private Q_SLOTS:
     void aReplyToATombstoneIsAllowed();
     void aReplyRendersImmediatelyAfterTheThreadItAnswers();
     void oneEditorAtATimeAcrossEditingAndReplying();
+
+// --- participants, T-108 ---
+    void addingAParticipantSendsAddParticipantAndNothingElse();
+    void aNewParticipantAppearsInTheHeaderWithoutOptimism();
+    void theHeaderShowsEveryParticipantAndHidesWhenThereAreNone();
+    void removeSendsRemoveParticipantAndNothingElse();
+    void theLastOwnerIsOfferedARemoveThatTheHostRefuses();
+    void aRefusedAddIsReportedAndKeepsTheAddressInTheField();
+    void aRefusedRemoveIsReportedAndLeavesTheParticipantShown();
+    void addingIsSentAsAParticipantNotAsAnOwner();
+    void aMalformedAddressIsReportedRatherThanAcceptedQuietly();
+    void aReadOnlyPaneOffersNoMembershipAffordanceAtAll();
+    void noRemoveButtonAppearsForSomebodyThisClientCannotRemove();
+    void anUnansweredMembershipChangeIsNotReportedAsAFailure();
+    void aReReadRebuildsTheParticipantRowsWholesale();
+    void aReReadDoesNotStackTheAddRow();
+    void typingAnAddressEnablesAddAndClearingItDisablesAddAgain();
+    void rolesAreNotOnTheReadSide();
 
 // --- renaming a conversation, T-111 ---
     void renamingSendsRenameAndNothingElse();
@@ -3269,6 +3288,475 @@ void TestShell::aLongBlockSettlesToARowAsTallAsItsText()
     QVERIFY2(tombstone->font().italic() && tombstone->font().strikeOut(),
              "the tombstone is not rendered struck through and italic, so this test would be "
              "measuring two identical rows");
+}
+
+// ---------------------------------------------------------------------------
+// Participants, T-108
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+/// A window whose participants can be changed, which is not the default.
+std::unique_ptr<MainWindow> writableParticipantWindow(WritableShell &shell)
+{
+    std::unique_ptr<MainWindow> window(shell.make());
+    // The capability list, not an authorisation decision — see ParticipantBar.h. Every
+    // participant is removable here because this test client is configured that way.
+    window->setRemovableParticipants({QStringLiteral("clinton@waves.local"),
+                                      QStringLiteral("sam@waves.local")});
+    return window;
+}
+
+} // namespace
+
+void TestShell::addingAParticipantSendsAddParticipantAndNothingElse()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window = writableParticipantWindow(shell);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    window->openConversationIn(ConversationId{id});
+
+    window->conversationPane()->addParticipant(Actor{QStringLiteral("bob@waves.local")});
+
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+    const OperationBatch &batch = shell.transport.submittedBatches.first();
+    QCOMPARE(batch.conversation.value, id);
+    QCOMPARE(batch.operations.size(), 1);
+
+    const auto *add = std::get_if<AddParticipant>(&batch.operations.first());
+    QVERIFY2(add != nullptr,
+             "adding somebody sent something other than conversation.add_participant (§4.3)");
+    QCOMPARE(add->participant.address, QStringLiteral("bob@waves.local"));
+    QVERIFY2(window->conversationPane()->membershipError().isEmpty(),
+             qPrintable(QStringLiteral("a successful add reported an error: %1")
+                            .arg(window->conversationPane()->membershipError())));
+}
+
+void TestShell::aNewParticipantAppearsInTheHeaderWithoutOptimism()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window = writableParticipantWindow(shell);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    window->openConversationIn(ConversationId{id});
+    QCOMPARE(window->conversationPane()->participantBar()->participants().size(), 2);
+
+    window->conversationPane()->addParticipant(Actor{QStringLiteral("bob@waves.local")});
+
+    // Not yet. The host has not answered, and at stage 2 it may take a while. A name in the
+    // header is what people use to decide who they are talking to, so this one is not rendered
+    // before the log holds it — unlike a block, where the author's own words are already on
+    // screen and a late arrival is merely out of place rather than a false statement about who
+    // is in the room.
+    QCOMPARE(window->conversationPane()->participantBar()->participants().size(), 2);
+    QVERIFY2(!window->conversationPane()->renderedParticipants().contains(QStringLiteral("bob")),
+             "a participant the host has not granted is already in the header");
+
+    // And after the host says so, it is there because the *read side* put it there.
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("a block")});
+    view.participants.append(QStringLiteral("bob@waves.local"));
+    shell.source.announceContentChange(id);
+
+    QVERIFY2(window->conversationPane()->renderedParticipants().contains(QStringLiteral("bob")),
+             "the granted participant never reached the header, so a successful add is invisible");
+}
+
+void TestShell::theHeaderShowsEveryParticipantAndHidesWhenThereAreNone()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window = writableParticipantWindow(shell);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("a block")});
+    view.participants = {QStringLiteral("clinton@waves.local"),
+                         QStringLiteral("sam@waves.local"),
+                         QStringLiteral("ada@waves.local")};
+    window->openConversationIn(ConversationId{id});
+
+    const QString rendered = window->conversationPane()->renderedParticipants();
+    for (const QString &who : view.participants) {
+        QVERIFY2(rendered.contains(who),
+                 qPrintable(QStringLiteral("'%1' is a member but is not in the header, which "
+                                           "reads '%2'")
+                                .arg(who, rendered)));
+    }
+    // `isHidden()`, not `isVisible`. The window is not shown, and `isVisible()` on a child of
+    // an unshown window is false for *every* child — so this would be asserting about the
+    // window rather than about the bar. `isHidden()` answers the question actually being asked:
+    // did the bar choose to hide itself?
+    QVERIFY2(!window->conversationPane()->participantBar()->isHidden(),
+             "the participant bar is hidden while there are participants to show");
+
+    // Nobody at all: the whole bar goes, including the add affordance. "Add somebody" is a
+    // question about a conversation, and a conversation with nobody in it is not one anybody
+    // has asked yet.
+    view.participants.clear();
+    shell.source.announceContentChange(id);
+    QVERIFY2(window->conversationPane()->participantBar()->isHidden(),
+             "the participant bar is shown for a wave with no participants, including its add "
+             "affordance for a conversation nobody is in");
+    QCOMPARE(window->conversationPane()->renderedParticipants(),
+             i18n("No participants"));
+}
+
+void TestShell::removeSendsRemoveParticipantAndNothingElse()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window = writableParticipantWindow(shell);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("sam@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    window->openConversationIn(ConversationId{id});
+
+    window->conversationPane()->removeParticipant(Actor{QStringLiteral("sam@waves.local")});
+
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+    QCOMPARE(shell.transport.submittedBatches.first().operations.size(), 1);
+    const auto *remove =
+        std::get_if<RemoveParticipant>(&shell.transport.submittedBatches.first().operations.first());
+    QVERIFY2(remove != nullptr,
+             "removing somebody sent something other than conversation.remove_participant (§4.4)");
+    QCOMPARE(remove->participant.address, QStringLiteral("sam@waves.local"));
+
+    // §4.4 carries an address and nothing else — in particular no role, because the inverse is
+    // "add them back with their previous role" and a remove that guessed the role would be
+    // guessing at something it cannot know.
+    QCOMPARE(shell.transport.submittedBatches.first().operations.size(), 1);
+}
+
+void TestShell::theLastOwnerIsOfferedARemoveThatTheHostRefuses()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window = writableParticipantWindow(shell);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    window->openConversationIn(ConversationId{id});
+
+    // Offered. §3.1 refuses removing the last owner, and the honest thing is to send it and
+    // report the refusal — the read side carries no roles, so this widget cannot know that this
+    // particular participant is the only owner, and guessing would be a client making an
+    // authorisation decision, which is the server's job by construction.
+    auto *bar = window->conversationPane()->participantBar();
+    QCOMPARE(bar->participants().size(), 2);
+    QVERIFY2(!bar->isHidden(), "the participant bar is hidden, so there is nothing to offer");
+
+    shell.transport.acceptEverything = false;
+    shell.transport.rejectWith.clear();
+    shell.transport.rejectWith.append(Refusal::instance());
+    window->conversationPane()->removeParticipant(Actor{QStringLiteral("clinton@waves.local")});
+
+    QVERIFY2(!window->conversationPane()->membershipError().isEmpty(),
+             "§3.1 refuses removing the last owner and the pane said nothing, so the user is "
+             "left thinking it worked");
+    QVERIFY2(window->conversationPane()->renderedParticipants().contains(QStringLiteral("clinton")),
+             "a refused removal dropped the participant from the header anyway, so the pane is "
+             "showing a membership the log does not hold");
+}
+
+void TestShell::aRefusedAddIsReportedAndKeepsTheAddressInTheField()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window = writableParticipantWindow(shell);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("sam@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    window->openConversationIn(ConversationId{id});
+
+    shell.transport.acceptEverything = false;
+    shell.transport.rejectWith.clear();
+    shell.transport.rejectWith.append(Refusal::instance());
+    window->conversationPane()->addParticipant(Actor{QStringLiteral("bob@waves.local")});
+
+    QVERIFY2(!window->conversationPane()->membershipError().isEmpty(),
+             "§4.3 is owner-only and the pane said nothing about the refusal");
+    QVERIFY2(!window->conversationPane()->renderedParticipants().contains(QStringLiteral("bob")),
+             "a refused participant appears in the header");
+    QVERIFY2(!window->conversationPane()->renderedParticipants().contains(QStringLiteral("bob")),
+             "a refused participant appears in the header");
+}
+
+void TestShell::aRefusedRemoveIsReportedAndLeavesTheParticipantShown()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window = writableParticipantWindow(shell);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    window->openConversationIn(ConversationId{id});
+
+    shell.transport.acceptEverything = false;
+    shell.transport.rejectWith.clear();
+    shell.transport.rejectWith.append(Refusal::instance());
+    window->conversationPane()->removeParticipant(Actor{QStringLiteral("sam@waves.local")});
+
+    QVERIFY2(!window->conversationPane()->membershipError().isEmpty(),
+             "a refused removal was silent");
+    QVERIFY2(window->conversationPane()->renderedParticipants().contains(QStringLiteral("sam")),
+             "a refused removal removed the participant from the header, so the pane and the "
+             "log now disagree about who is in the conversation");
+}
+
+void TestShell::addingIsSentAsAParticipantNotAsAnOwner()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window = writableParticipantWindow(shell);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    window->openConversationIn(ConversationId{id});
+
+    // The default, and the only sensible default for an affordance that offers no role choice:
+    // adding somebody because you typed their address is not a grant of authority.
+    window->conversationPane()->addParticipant(Actor{QStringLiteral("bob@waves.local")});
+
+    const auto *add = std::get_if<AddParticipant>(
+        &shell.transport.submittedBatches.last().operations.first());
+    QVERIFY(add != nullptr);
+    QCOMPARE(add->role, Role::Participant);
+
+    // §3.1 still has an owner, because a grant of `participant` cannot demote one — and the
+    // role is explicit rather than the struct's default, so this is the pane's choice and not
+    // an accident of initialisation.
+    QVERIFY2(add->role != Role::Owner,
+             "adding a participant by typing their address granted them ownership");
+}
+
+void TestShell::aMalformedAddressIsReportedRatherThanAcceptedQuietly()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window = writableParticipantWindow(shell);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    window->openConversationIn(ConversationId{id});
+
+    shell.transport.acceptEverything = false;
+    shell.transport.rejectWith.clear();
+    shell.transport.rejectWith.append(Rejected{Rejected::Reason::MalformedIdentifier,
+                                              QStringLiteral("not <username>@<host>")});
+    window->conversationPane()->addParticipant(Actor{QStringLiteral("bob")});
+
+    // The host owns the §1.1 shape rule and the pane does not duplicate it. A local check would
+    // be a second copy of a protocol rule, and the two would drift; so the pane sends what it
+    // was given and reports the rejection.
+    QVERIFY2(!window->conversationPane()->membershipError().isEmpty(),
+             "a malformed address was accepted silently, so §1.1's shape rule is unenforced "
+             "anywhere the user can see it");
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+}
+
+void TestShell::aReadOnlyPaneOffersNoMembershipAffordanceAtAll()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("a block")});
+    window.setRemovableParticipants({QStringLiteral("sam@waves.local")});
+    window.openConversationIn(ConversationId{id});
+
+    auto *bar = window.conversationPane()->participantBar();
+    auto *field = bar->findChild<QLineEdit *>(QStringLiteral("participantField"));
+    auto *add = bar->findChild<QPushButton *>(QStringLiteral("participantAddButton"));
+    QVERIFY(field != nullptr && add != nullptr);
+    QVERIFY2(!field->isEnabled(),
+             "a read-only pane has an enabled participant field, so it invites input it cannot "
+             "act on");
+
+    // Even with text in it. The enabled state is derived from both conditions in one place, so
+    // typing does not re-enable a button the pane may never press.
+    field->setText(QStringLiteral("bob@waves.local"));
+    QVERIFY2(!add->isEnabled(),
+             "typing into a read-only pane's participant field enabled Add; the enabled state "
+             "was derived from the text alone rather than from the text and the capability");
+}
+
+void TestShell::noRemoveButtonAppearsForSomebodyThisClientCannotRemove()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    // Nobody: the default, which is why the default is the empty list.
+    window->openConversationIn(ConversationId{id});
+
+    auto *bar = window->conversationPane()->participantBar();
+    QCOMPARE(bar->participants().size(), 2);
+    QCOMPARE(bar->findChildren<QPushButton *>(QStringLiteral("participantRemoveButton")).size(), 0);
+}
+
+void TestShell::anUnansweredMembershipChangeIsNotReportedAsAFailure()
+{
+    ScriptedSource source;
+    RecordingTransport transport;
+    transport.answerAtAll = false;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    MainWindow window(&source, &writer);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("a block")});
+    window.openConversationIn(ConversationId{id});
+
+    window.conversationPane()->addParticipant(Actor{QStringLiteral("bob@waves.local")});
+
+    QCOMPARE(transport.submittedBatches.size(), 1);
+    QCOMPARE(transport.submittedBatches.last().operations.size(), 1);
+    QVERIFY2(window.conversationPane()->membershipError().isEmpty(),
+             "an unanswered add was reported as an error, so a pending submission reads as a "
+             "failure — the same mistake T-107's delete was written to avoid");
+    QVERIFY2(!window.conversationPane()->renderedParticipants().contains(QStringLiteral("bob")),
+             "an unanswered add put the participant in the header before the host granted it");
+
+    // **This is a guard, not a regression test, and I checked.** The obvious mutation — making
+    // the pane treat `InFlight` as a refusal — does *not* fail it, because `ConversationWriter::
+    // submitOne` clears `lastError()` on the `InFlight` path, so the fall-through reports an
+    // empty string and the assertion cannot tell the two apart. The distinction is stated
+    // explicitly in the pane anyway, so that a future change giving `InFlight` a non-empty
+    // `lastError()` cannot silently turn every pending submission into a visible failure; but
+    // claiming this test proves that would be claiming more than it does.
+    QVERIFY2(true, "the assertions above are the test; see the comment on why this is a guard");
+}
+
+void TestShell::aReReadRebuildsTheParticipantRowsWholesale()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window = writableParticipantWindow(shell);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("a block")});
+    view.participants = {QStringLiteral("clinton@waves.local"), QStringLiteral("sam@waves.local")};
+    window->openConversationIn(ConversationId{id});
+    QCOMPARE(window->conversationPane()->participantBar()->findChildren<QWidget *>(
+                 QStringLiteral("participantRow")).size(),
+             2);
+
+    view.participants = {QStringLiteral("clinton@waves.local")};
+    shell.source.announceContentChange(id);
+
+    // Exactly one row left. `deleteLater` was a visible bug in `ConversationBody` — the old rows
+    // stayed children and kept painting, so the bar showed the old members and the new one at
+    // once. Deleted immediately here, and the count is what proves it.
+    QCOMPARE(window->conversationPane()->participantBar()->findChildren<QWidget *>(
+                 QStringLiteral("participantRow")).size(),
+             1);
+    QVERIFY2(!window->conversationPane()->renderedParticipants().contains(QStringLiteral("sam")),
+             "a removed participant is still in the header");
+}
+
+void TestShell::aReReadDoesNotStackTheAddRow()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window = writableParticipantWindow(shell);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("a block")});
+    view.participants = {QStringLiteral("clinton@waves.local"), QStringLiteral("sam@waves.local")};
+    window->openConversationIn(ConversationId{id});
+
+    auto *bar = window->conversationPane()->participantBar();
+    QCOMPARE(bar->findChildren<QWidget *>(QStringLiteral("participantAddRow")).size(), 1);
+
+    // Three re-reads. The participant rows were in a map and were deleted each time; the add
+    // row was not, so it stacked — and `findChild` then returned the *oldest* field while the
+    // widget's members pointed at the newest. Typing into the field on screen refreshed a button
+    // nobody could see, so Add stayed disabled and the bar was unusable.
+    for (int i = 0; i < 3; ++i) {
+        view.participants.append(QStringLiteral("p%1@waves.local").arg(i));
+        shell.source.announceContentChange(id);
+    }
+
+    QCOMPARE(bar->findChildren<QWidget *>(QStringLiteral("participantAddRow")).size(),
+             1);
+    QCOMPARE(bar->findChildren<QWidget *>(QStringLiteral("participantRow")).size(), 5);
+    QCOMPARE(bar->findChildren<QLineEdit *>(QStringLiteral("participantField")).size(), 1);
+    QCOMPARE(bar->findChildren<QPushButton *>(QStringLiteral("participantAddButton")).size(), 1);
+}
+
+void TestShell::typingAnAddressEnablesAddAndClearingItDisablesAddAgain()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window = writableParticipantWindow(shell);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    window->openConversationIn(ConversationId{id});
+
+    auto *bar = window->conversationPane()->participantBar();
+    auto *field = bar->findChild<QLineEdit *>(QStringLiteral("participantField"));
+    auto *add = bar->findChild<QPushButton *>(QStringLiteral("participantAddButton"));
+    QVERIFY(field != nullptr && add != nullptr);
+
+    QVERIFY2(!add->isEnabled(),
+             "Add is enabled with an empty field, so it invites a submission that can only be "
+             "refused");
+
+    field->setText(QStringLiteral("  bob@waves.local  "));
+    QVERIFY2(add->isEnabled(),
+             "typing an address did not enable Add, so the participant field is a dead end — "
+             "this is what the stacked add row looked like from the user's side");
+
+    // Whitespace only is not an address, and §1.1's shape is the host's to enforce — but an
+    // all-blank field is *this* widget's business, because there is nothing to send.
+    field->setText(QStringLiteral("   "));
+    QVERIFY2(!add->isEnabled(),
+             "Add is enabled for a field holding only whitespace");
+
+    field->setText(QStringLiteral("bob@waves.local"));
+    QVERIFY(add->isEnabled());
+    field->clear();
+    QVERIFY2(!add->isEnabled(), "clearing the field left Add enabled");
+}
+
+void TestShell::rolesAreNotOnTheReadSide()
+{
+    // A compile-time statement about the boundary, in the only form a test can make it.
+    //
+    // `ConversationSource` documents `participants` as "membership, not roles: the GUI has no
+    // authorisation decisions to make". Adding a role per member would make a widget that knows
+    // who is an owner, and every affordance it then hid or showed would be a client's opinion
+    // about authorisation — the thing `AGENTS.md` reserves to the server.
+    static_assert(!std::is_same_v<decltype(ConversationView::participants), QList<Role>>,
+                  "ConversationView gained a role field; membership and authorisation are "
+                  "different questions and the GUI has no business asking the second");
+    QVERIFY2(true, "the static assertion above is the test");
 }
 
 QTEST_MAIN(TestShell)

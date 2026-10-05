@@ -250,6 +250,25 @@ bool ConversationWriter::rename(const ConversationId &conversation, const QStrin
     return submitOne(conversation, payload) != Submission::Refused;
 }
 
+bool ConversationWriter::addParticipant(const ConversationId &conversation,
+                                       const Actor &participant,
+                                       Role role)
+{
+    AddParticipant payload;
+    payload.participant = participant;
+    payload.role = role;
+
+    return submitOne(conversation, payload) != Submission::Refused;
+}
+
+bool ConversationWriter::removeParticipant(const ConversationId &conversation, const Actor &participant)
+{
+    RemoveParticipant payload;
+    payload.participant = participant;
+
+    return submitOne(conversation, payload) != Submission::Refused;
+}
+
 bool ConversationWriter::setDeleted(const ConversationId &conversation, const BlockId &block, bool deleted)
 {
     SetDeleted setDeleted;

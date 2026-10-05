@@ -965,3 +965,91 @@ Two lessons, and both are the same one:
 - **A test that passes against the broken code is not a test.** Checking that is cheap — stash
   the fix, run the suite, see which tests fail. It is the only step that distinguishes a
   regression test from a decoration.
+
+## 2026-10-05 — T-108: a participant bar that knows membership and nothing else
+
+`ParticipantBar` is handed `QStringList`s of addresses and a list of addresses this client may
+offer removal for. It is **not** handed roles, and that is the load-bearing decision of the
+task.
+
+`ConversationSource` already documents `participants` as "membership, not roles: the GUI has no
+authorisation decisions to make". Adding a role per member would make a widget that knows who
+is an owner, and from that moment every affordance it hid or showed would be a *client's
+opinion about authorisation* — which `AGENTS.md` reserves to the server, and which §7.3's
+refusal discipline exists to prevent. So the consequence is accepted plainly:
+
+**the bar offers a Remove button on every participant it may act on, including the last owner,
+whose removal §3.1 will refuse.**
+
+That reads like a bug and is the opposite. A button that is sometimes refused is worse than one
+that is never wrong; the alternative — hiding it by guessing at roles — is a guess about
+authorisation made by the one component that must not make one. The refusal is reported, and
+`theLastOwnerIsOfferedARemoveThatTheHostRefuses` pins the whole sequence.
+
+`MainWindow::setRemovableParticipants` defaults to the **empty** list. A window nobody
+configured therefore offers no Remove buttons at all: membership is something you can see
+rather than something you can change, until somebody says otherwise. Defaulting to "everybody"
+would have made the capability invisible and the buttons always-on.
+
+**Membership changes are not optimistic**, unlike a contribution, a reply or a rename. A
+participant the host refused must not appear in the header, and the header is what people use
+to decide who they are talking to — a stronger lie than a block being briefly late. So the
+field keeps the typed address on failure and the header changes only after a re-read.
+
+The `role` parameter on `addParticipant` exists because §4.3's inverse is "restore the previous
+role with `add_participant`": a writer that could only grant `Participant` could not express its
+own inverse, and the inverse is what undo needs. The *pane's* default is `Participant`, and
+`addingIsSentAsAParticipantNotAsAnOwner` pins it — typing somebody's address is not a grant of
+authority.
+
+## 2026-10-05 — T-108: the add row was never deleted, so Add could never be enabled
+
+Found by driving the real window: `field->setText("ada@waves.local"); add->isEnabled()` came
+back **false**. The participant field was a dead end.
+
+`rebuild` deleted the participant rows because they were in `m_rows`. The add row was not in
+that map — it was created straight into the layout — so every re-read stacked another one.
+Three reads meant three `participantAddRow`s and three `participantField`s stacked in the same
+column. `findChild` returns the **first** match, so a caller got the oldest field, while the
+widget's `m_field`/`m_add` members pointed at the newest. Typing into the visible field
+refreshed a button nobody could see; Add stayed disabled; the bar was unusable.
+
+Every one of the 117 tests passed, because all of them drove
+`ConversationPane::addParticipant` — the pane's method — rather than the button. The feature was
+tested at a layer above the defect, which is the usual way a defect like this survives: the
+affordance under test was a different one from the affordance that existed.
+
+Two fixes, both structural rather than defensive:
+
+- `m_addRow` is held so `rebuild` can delete it, and `m_field`/`m_add` are **nulled first** so
+  nothing can read text off a widget that is about to be deleted. A dangling `m_field` is how
+  the previous version read an orphan.
+- The fresh button is put into the right state at construction (`refreshAddEnabled`), because
+  the bar's writability outlives a rebuild. Otherwise a re-read between opening a wave and typing
+  re-disabled Add and the field became a dead end *again*.
+
+`aReReadDoesNotStackTheAddRow` counts the rows, the field and the button after three re-reads.
+Verified by mutation: restoring the buggy version fails it. It was written *after* the fix,
+which is the only reason it could be — the original `aReReadRebuildsTheParticipantRowsWholesale`
+counted only `participantRow`, which is precisely the widget that was being cleaned up
+correctly.
+
+## 2026-10-05 — T-108: a guard, and how I established it was only a guard
+
+`anUnansweredMembershipChangeIsNotReportedAsAFailure` is the fourth test in a row that I tried
+to make fail and could not. The obvious mutation — treating `Submission::InFlight` as a refusal
+— passes either way, because `ConversationWriter::submitOne` **clears** `lastError()` on the
+`InFlight` path, so the fall-through reports an empty string and the assertion cannot tell the
+two apart.
+
+The pane branches on the three-valued `submission()` rather than on the `bool` regardless. That
+is not for this test: the `bool` is `!= Refused`, so `InFlight` already passes through it, which
+makes an `if (submission() == InFlight) return;` guard *dead code today*. Dead code in the path
+that decides what a user is told is worse than none. Spelling out all three cases means a future
+change giving `InFlight` a non-empty `lastError()` cannot silently turn every pending
+submission into a visible failure.
+
+The test says in its own comment that it is a guard and not a regression test. That sentence is
+the point: the previous entry in this archive is about a test which passed against the broken
+code while being presented as a fix, and the cheapest defence is to say plainly which kind of
+test each one is.

@@ -4,6 +4,7 @@
 #include "wave/ConversationSource.h"
 
 #include "ConversationBody.h"
+#include "ParticipantBar.h"
 
 #include <QWidget>
 
@@ -76,6 +77,29 @@ public:
     /// The composer, bound to the same conversation as the body.
     ConversationComposer *composer() const { return m_composer; }
 
+    /// Membership, and the two operations that change it. T-108.
+    ParticipantBar *participantBar() const { return m_participants; }
+
+    /// §4.3: grants `participant` `role` in the open conversation.
+    ///
+    /// Not optimistic, unlike a contribution or a reply. A participant the host refused must
+    /// not appear in the header, and a name in the header that the log does not hold is a
+    /// stronger lie than a block that is briefly late: the header is what people use to decide
+    /// who they are talking to.
+    ///
+    /// A **rejection** (a malformed address, §1.1) keeps the typed address in the field. A
+    /// **refusal** (not an owner, §4.3) clears it, because a refusal must carry no detail about
+    /// why and leaving the address there would invite the same attempt again.
+    void addParticipant(const Actor &participant, Role role = Role::Participant);
+
+    /// §4.4: removes `participant` from the open conversation.
+    void removeParticipant(const Actor &participant);
+
+    /// A short, user-facing account of the last refused or rejected membership change, or
+    /// empty. Reported rather than swallowed: §3.1 refuses removing the last owner, and this
+    /// bar offers that button on purpose.
+    QString membershipError() const { return m_membershipError; }
+
     /// Gives the pane a writer to send through. Held, not owned; null makes the pane
     /// read-only.
     ///
@@ -84,6 +108,15 @@ public:
     /// past the injection point that ADR 0007 established.
     void setWriter(ConversationWriter *writer);
     ConversationWriter *writer() const { return m_writer; }
+
+    /// Which participants this user may be offered removal for, or an empty list for none.
+    ///
+    /// A **client-side capability**, not an authorisation decision. It comes from how this
+    /// client is configured — stage 1 has one identity and no accounts, so in practice it is
+    /// "everybody" or "nobody" — and never from the view. The bar is deliberately not told
+    /// roles, so it cannot work out for itself who is allowed to remove whom.
+    void setRemovableParticipants(const QStringList &addresses);
+    QStringList removableParticipants() const { return m_removableParticipants; }
 
     /// Who a pending block is displayed as. Optional, and never defaulted: an unknown
     /// author renders as no name rather than as a fabricated one, because a block
@@ -261,7 +294,10 @@ private:
     QList<RenderedBlock> &pendingFor(const ConversationId &id);
 
     QLabel *m_title = nullptr;
-    QLabel *m_participants = nullptr;
+    /// Membership, and the add/remove affordances. Was a single italic summary label, which
+    /// could describe who is in a conversation but not change it. Kept the name so the existing
+    /// object name in the tests still means the same thing.
+    ParticipantBar *m_participants = nullptr;
     QLabel *m_creator = nullptr;
     ConversationBody *m_body = nullptr;
     ConversationComposer *m_composer = nullptr;
@@ -317,6 +353,16 @@ private:
 
     /// Why the last rename failed, or empty.
     QString m_renameError;
+
+    /// Why the last membership change failed, or empty.
+    QString m_membershipError;
+
+    /// Which participants the local user may be offered removal for.
+    ///
+    /// A *client-side capability*, not an authorisation judgement: it comes from how this
+    /// window was configured, never from the view. `ParticipantBar` is documented on why it is
+    /// not given roles.
+    QStringList m_removableParticipants;
 
 protected:
     /// Clicks on the title become `beginRename`. The filter also covers the line edit's

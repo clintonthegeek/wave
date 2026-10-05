@@ -173,8 +173,19 @@ later stage may and may not change.
   *Found by the real store, not a fixture:* the reader dropped a thread with no live
   blocks, which removed an anchor whose replies still named it. Fixed in
   `StoreConversationSource` — a tombstone something anchors to is still returned.
-- [ ] **T-108 — Participant management.**
-  Add and remove participants as logged events.
+- [x] **T-108 — Participant management.** **Done 2026-10-05.**
+  One row per participant with a Remove, plus a field and an Add. `ConversationWriter::
+  addParticipant(conversation, participant, role)` and `removeParticipant(conversation,
+  participant)` send §4.3 and §4.4. New `ParticipantBar`, a shell widget that knows
+  **membership and nothing else**.
+  *Done when:* both operations arrive in the log as §4.3/§4.4 carrying nothing else, and a
+  refusal is reported rather than swallowed.
+  *Evidence:* shell 119 QtTest results, none skipped; 9/9 ctest; dev/release builds; an
+  address typed into the real field and added with the real button, and a Remove clicked,
+  reading back as `conversation.add_participant {"participant": "ada@waves.local", "role":
+  "participant"}` and `conversation.remove_participant {"participant": "sam@waves.local"}`.
+  *Found by the real window:* the add row was never deleted on rebuild, so each re-read
+  stacked another one and Add could never be enabled. See decisions-archive.
 - [ ] **T-109 — Playback slider.**
   Crude: a slider from 0 to current sequence. Moving it replays to N and renders
   the result. Semantic playback is stage 8.

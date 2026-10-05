@@ -134,6 +134,31 @@ public:
     /// empty title (T-102's note); renaming it back to empty means exactly that.
     bool rename(const ConversationId &conversation, const QString &title);
 
+    /// §4.3: `conversation.add_participant { participant, role }`.
+    ///
+    /// `role` is a parameter rather than being hard-coded, because §4.3's inverse is "restore
+    /// the previous role with `add_participant`" — a writer that could only ever grant
+    /// `Participant` could not express its own inverse, and the inverse is what undo needs.
+    ///
+    /// Owner-only, and the refusal is *refusal* rather than rejection: §3.1's rule that a
+    /// conversation always has at least one owner is stated as a refusal precisely because
+    /// refusing discloses strictly less. `HostValidator` already gets that right and this
+    /// does not second-guess it.
+    ///
+    /// Returns false with `lastError()` set when refused. There is no optimistic copy: a
+    /// participant that was not granted must not appear in the header, and the alternative —
+    /// showing a name the log does not hold — is the same lie as showing a block the host
+    /// refused.
+    bool addParticipant(const ConversationId &conversation, const Actor &participant, Role role);
+
+    /// §4.4: `conversation.remove_participant { participant }`.
+    ///
+    /// Revokes *future* disclosure and does not recall what was already delivered. §4.4 says
+    /// so in a blockquote about the network, and the GUI must not pretend otherwise: removing
+    /// somebody from a wave does not unsend them the conversation, and a UI that implied it
+    /// would be lying in a direction nobody can undo.
+    bool removeParticipant(const ConversationId &conversation, const Actor &participant);
+
     /// §4.8: `block.set_deleted { block_id, deleted }`.
     ///
     /// One method taking the flag rather than a `delete` and a `restore`, because §4.8 is
