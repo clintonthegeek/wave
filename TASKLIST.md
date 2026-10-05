@@ -161,9 +161,18 @@ later stage may and may not change.
   *Evidence:* shell 78 QtTest results, none skipped; 9/9 ctest; dev/release builds; a
   reply composed through the real UI was read back out of `wave.db` as event 7
   anchored to a block id, with no offset anywhere in the payload.
-- [ ] **T-107 — Delete a block, softly.**
-  Deletion leaves the block's identity intact so anchored replies survive. Mirrors
-  Wave's `<blip deleted="true">`.
+- [x] **T-107 — Delete a block, softly.** **Done 2026-10-05.**
+  Every live block carries a Delete affordance; a tombstone carries Restore instead and
+  never both. `ConversationWriter::setDeleted(conversation, block, bool)` is §4.8's
+  boolean setter and nothing else — the tombstone is an id and a flag, so "delete" here
+  cannot mean the content is gone even by mistake. Anchored replies are untouched.
+  *Done when:* deleting a block leaves every reply anchored to it in place, readable.
+  *Evidence:* shell 87 QtTest results, store-source 31, none skipped; 9/9 ctest; dev and
+  release builds; Delete clicked on a real window against a real `wave.db` and read back
+  struck through with its reply indented beneath it.
+  *Found by the real store, not a fixture:* the reader dropped a thread with no live
+  blocks, which removed an anchor whose replies still named it. Fixed in
+  `StoreConversationSource` — a tombstone something anchors to is still returned.
 - [ ] **T-108 — Participant management.**
   Add and remove participants as logged events.
 - [ ] **T-109 — Playback slider.**

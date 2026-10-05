@@ -261,6 +261,8 @@ private Q_SLOTS:
     void omitsParticipantsWhoHaveLeft();
     void marksDeletedBlocksWithoutDroppingThem();
     void aThreadWithNoBlocksIsNotReturned();
+    void anAnchoredTombstoneIsStillReturnedWithItsReply();
+    void aTombstoneWithNothingAnchoredToItIsStillDropped();
 
     // --- the invalidation rule ---
     void announcesAChangeWhenSomethingIsWritten();
@@ -659,6 +661,102 @@ void tst_store_source::aThreadWithNoBlocksIsNotReturned()
     // nothing in it.
     QVERIFY2(view->threads.isEmpty(),
              "an emptied thread is still returned; §4.8 says the read model discards it");
+}
+
+void tst_store_source::anAnchoredTombstoneIsStillReturnedWithItsReply()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+
+    // One root block, and one reply anchored to it. Then delete the root block, which is
+    // the *only* live block in its thread.
+    const BlockId anchor = blockId(QStringLiteral("a0"));
+    const BlockId reply = blockId(QStringLiteral("a9"));
+    QVERIFY(applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")),
+                       {insertPayload(reply, anchor, QStringLiteral("a reply"))}));
+
+    SetDeleted setDeleted;
+    setDeleted.block = anchor;
+    setDeleted.deleted = true;
+    QVERIFY(applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")), {setDeleted}));
+
+    const std::optional<ConversationView> view =
+        fixture.conversationSource().conversation(conversationId(QStringLiteral("a")));
+    QVERIFY(view.has_value());
+
+    // §4.5.1: "If an existing anchor block is deleted, its existing reply thread survives
+    // and the block renders as a tombstone with its replies beneath it."
+    //
+    // The previous version of this reader dropped any thread with no live blocks, which
+    // removed the anchor from the view and left the reply orphaned at depth 0. Every test
+    // passed: the one above checks an emptied thread with nothing anchored to it, and the
+    // shell tests use a scripted source that never reduces a thread to nothing. It was
+    // found by clicking the real Delete button against a real store.
+    const auto blockIn = [&view](const BlockId &id) -> const BlockSummary * {
+        for (const ThreadSummary &thread : view->threads) {
+            for (const BlockSummary &block : thread.blocks) {
+                if (block.id == id)
+                    return &block;
+            }
+        }
+        return nullptr;
+    };
+
+    const BlockSummary *tombstone = blockIn(anchor);
+    QVERIFY2(tombstone != nullptr,
+             "the anchor block vanished from the view when its thread lost its last live "
+             "block; §4.5.1 requires the tombstone to remain visible with its replies "
+             "beneath it");
+    QVERIFY2(tombstone->deleted, "the block is in the view but not marked deleted");
+    QVERIFY2(tombstone->body == QStringLiteral("block 1 of Roadmap"),
+             qPrintable(QStringLiteral("§4.8 retains the content of a tombstone, so the "
+                                       "block text should still read 'block 1 of Roadmap'; "
+                                       "it reads '%1'")
+                            .arg(tombstone->body)));
+
+    const BlockSummary *survivor = blockIn(reply);
+    QVERIFY2(survivor != nullptr,
+             "§4.8: deleting a block does not delete its replies. The reply is gone.");
+    QVERIFY2(!survivor->deleted,
+             "the reply was tombstoned along with its anchor; §4.8 marks only the named block");
+
+    // And the thread relationship still holds, which is the part that makes the reply
+    // render beneath rather than beside.
+    bool replyAnchored = false;
+    for (const ThreadSummary &thread : view->threads) {
+        if (thread.anchorBlock.has_value() && thread.anchorBlock->value == anchor.value)
+            replyAnchored = true;
+    }
+    QVERIFY2(replyAnchored,
+             "the reply's thread no longer names its anchor, so the rendering lost the "
+             "structure §4.5.1 derives");
+}
+
+void tst_store_source::aTombstoneWithNothingAnchoredToItIsStillDropped()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 2));
+
+    SetDeleted setDeleted;
+    for (const char *id : {"a0", "a1"}) {
+        setDeleted.block = blockId(QString::fromLatin1(id));
+        setDeleted.deleted = true;
+        QVERIFY(applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")), {setDeleted}));
+    }
+
+    const std::optional<ConversationView> view =
+        fixture.conversationSource().conversation(conversationId(QStringLiteral("a")));
+    QVERIFY(view.has_value());
+
+    // The other half of the rule, kept deliberately. A fully tombstoned thread that nothing
+    // points at renders as an empty indentation if it is returned, and §4.8 says the read
+    // model discards it. "Keep every tombstone" would be a different rule and a worse one:
+    // it would show a reader a ghost of a conversation that is over.
+    QVERIFY2(view->threads.isEmpty(),
+             "an emptied thread nothing anchors to was returned; it renders as an "
+             "indentation with nothing in it");
 }
 
 // ---------------------------------------------------------------------------

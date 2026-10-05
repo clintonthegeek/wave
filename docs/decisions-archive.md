@@ -757,3 +757,66 @@ the payload** — T-106's Done-when, satisfied through the application rather th
 
 What this does *not* establish: deletion is T-107, and a reply's optimistic window is
 exercised against a transport that declines to answer rather than a real one.
+
+## 2026-10-05 — T-107: a tombstone is an id and a flag, and the type says so
+
+`ConversationWriter::setDeleted(conversation, block, bool)` replaced a `softDelete` that
+took no flag. The one-method form is not tidiness: §4.8 is a **boolean setter** on an
+existing block, so a delete and a restore are the same operation with a different
+argument, and two methods would let a caller learn a distinction that does not exist —
+and each would need its own tests to prove they agree.
+
+The stronger statement is in the test. `deletingABlockCarriesNoBodyTextAndNoPosition`
+asserts, at compile time and by member *name*, that `SetDeleted` has no `body`, no
+`offset`, no `position` and no `revision`. That is the assertion that would fail first if
+someone "fixed" deletion by making it a `replace_body` with the text emptied — a change
+which looks equivalent because the block stops being shown, and which silently destroys
+the content §4.8 exists to retain. A runtime check on serialised bytes would have needed
+`Wave::Store` in a shell test, and a shell test that reaches into the store's canonical
+encoding to make a point about the shell is the boundary ADR 0007 exists to hold. So the
+check is on the type, at the layer that owns it.
+
+**Deletion is the one write here that is not optimistic.** A contribution and a reply
+both render before submission, because a paragraph the user just wrote must not vanish
+into a round trip. A tombstone does not: there is no text at stake, the flag travels in a
+single operation, and a block that strikes through and un-strikes through is worse than
+one that waits a few milliseconds. The log is the truth and the refusal arrives
+immediately. This is a deliberate asymmetry and the refusal test pins it, because the
+obvious "make it optimistic for consistency" instinct would add a visible flicker.
+
+`Restore` is offered on a tombstone and `Delete` is not — never both. They are the same
+operation with a different argument, and offering both invites the reader to think
+deleting and restoring were different *kinds* of act, which is the belief that makes
+people hesitate to press either one.
+
+## 2026-10-05 — T-107 found a reader bug that no fixture could have found
+
+Clicking the real Delete button against a real `wave.db`, on a wave whose only root block
+had a reply under it, removed the anchor from the view and left the reply orphaned at
+depth 0. The strike-through was never rendered.
+
+The cause was in `StoreConversationSource`: it dropped any thread with no live blocks,
+citing §4.8's "the thread becomes empty and is discarded by the read model". But §4.8's
+line describes a thread **nothing points at**, and §4.5.1 says specifically that a
+tombstoned anchor "renders as a tombstone with its replies beneath it". The reader had
+implemented the general case and broken the specific one, and every test passed:
+
+- the store test for the drop rule seeded a thread with two blocks and tombstoned both,
+  with nothing anchored — which is the case §4.8's sentence is actually about;
+- the shell's tombstone tests use `ScriptedSource`, which is handed a view directly and
+  never reduces a thread to nothing;
+- `aDeletedAnchorStillShowsItsReply` did exist, and passed, because the scripted source was
+  built with the anchor already deleted and the reply already present — a state the
+  reader could not previously produce at all.
+
+The fix keeps the drop rule and narrows it: a thread survives if it has a live block **or**
+if a reply thread anchors to one of its blocks. Both halves now have tests, and the second
+one asserts the retained tombstone still carries its body — because "retained" is the
+whole claim and a tombstone rendered as an empty row would satisfy everything else.
+
+The lesson is the same one as T-106's invisible Reply button, and it is now the third time
+it has paid: **a fixture is a statement about what you already believe.** The scripted
+source asserted the shape T-107 wanted to produce, so it agreed with every assertion made
+against it. The defect lived in the code between the log and the fixture, which is exactly
+the code a fixture replaces. Assertions cover what is true of the thing you built; only
+running the thing covers whether the thing is right.

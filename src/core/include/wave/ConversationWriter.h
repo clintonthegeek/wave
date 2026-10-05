@@ -116,10 +116,18 @@ public:
     /// interpreted here, not in the GUI, because the code is the writer's to read.
     bool lastWasAStaleRevision() const { return m_lastWasStaleRevision; }
 
-    /// §4.8: soft-deletes `block`. Its identity and content are retained so anchored
-    /// replies keep resolving; this is Wave's `<blip deleted="true">` without Wave's
-    /// destruction of inline replies.
-    bool softDelete(const ConversationId &conversation, const BlockId &block);
+    /// §4.8: `block.set_deleted { block_id, deleted }`.
+    ///
+    /// One method taking the flag rather than a `delete` and a `restore`, because §4.8 is
+    /// a *boolean setter* on an existing block and the spec says so for a reason: content
+    /// is retained, so nothing about a restore differs from a delete except the flag. Two
+    /// methods would let a caller learn the difference where there is none, and would each
+    /// need their own tests to prove they are the same operation.
+    ///
+    /// This is Wave's `<blip deleted="true">` **without** Wave's destruction of inline
+    /// replies — the part that makes deleting a block safe to do here at all, and the
+    /// reason "delete" in this codebase never means the content is gone.
+    bool setDeleted(const ConversationId &conversation, const BlockId &block, bool deleted);
 
     /// Inserts `body` as a reply anchored to `anchorBlock`.
     ///

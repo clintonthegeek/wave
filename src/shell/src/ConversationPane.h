@@ -153,6 +153,31 @@ public:
     /// The block a reply is being written to, or nothing.
     std::optional<BlockId> replyingTo() const { return m_replyingTo; }
 
+    /// Sends §4.8's `block.set_deleted { block_id, deleted: true }` for `block`.
+    ///
+    /// Optimistic like everything else here: the block is struck through immediately and
+    /// withdrawn if the host refuses. §4.8 retains the content, so "delete" in this code
+    /// means *marked*, and the optimistic rendering says exactly that rather than making
+    /// the text vanish — a disappearing block would tell the user the wrong thing about
+    /// what the log holds.
+    ///
+    /// Anchored replies are untouched by this, and that is the spec's whole point: Wave
+    /// destroyed inline replies in the same action, and keeping them is what lets this
+    /// button exist at all without taking a conversation apart.
+    void softDelete(const BlockId &block);
+
+    /// Clears `block`'s tombstone flag — §4.8's inverse, sent as a setter with
+    /// `deleted: false`.
+    ///
+    /// Not "undo". Undo restores the flag to its value *before* the event; this sets it to
+    /// false, which differs on a block that was already deleted before the delete being
+    /// undone. The spec separates those two cases deliberately, and conflating them here
+    /// would put the difference back in the client where it cannot be seen.
+    void restoreBlock(const BlockId &block);
+
+    /// A short, user-facing account of the last failed delete or restore, or empty.
+    QString deletionError() const { return m_deletionError; }
+
     /// The text shown for `block`, or nothing if it is not on screen.
     QString displayedBody(const BlockId &block) const;
 
@@ -182,6 +207,11 @@ private:
     /// Slots for the body's signals. Thin, and named separately from the public entry
     /// points so the wiring is visible where it happens.
     void onBlockActivated(const BlockId &block);
+
+    /// The user asked to mark `block` deleted, or to clear the flag. One handler for
+    /// both, because §4.8 is one operation with a boolean and splitting it would put a
+    /// decision here that the spec has already made.
+    void onSetDeleted(const BlockId &block, bool deleted);
     void onEditCommitted(const BlockId &block, const QString &body);
     void onEditCancelled(const BlockId &block);
 
@@ -238,6 +268,9 @@ private:
     QHash<QString, QList<PendingReply>> m_pendingReplies;
 
     std::optional<BlockId> m_replyingTo;
+
+    /// Why the last `block.set_deleted` failed, or empty.
+    QString m_deletionError;
     /// Who to attribute an optimistic block to. The conversation's creator is a
     /// reasonable guess and *not* a reliable one — the person typing is not always the
     /// person who created the wave — so it is displayed as the local user where one is

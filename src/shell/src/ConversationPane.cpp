@@ -122,6 +122,10 @@ void ConversationPane::buildUi()
     connect(m_body, &ConversationBody::replyRequested, this, &ConversationPane::beginReply);
     connect(m_body, &ConversationBody::replyCommitted, this, &ConversationPane::commitReply);
     connect(m_body, &ConversationBody::replyCancelled, this, &ConversationPane::cancelReply);
+    connect(m_body, &ConversationBody::deleteRequested, this,
+            [this](const BlockId &block) { onSetDeleted(block, true); });
+    connect(m_body, &ConversationBody::restoreRequested, this,
+            [this](const BlockId &block) { onSetDeleted(block, false); });
 
     m_composer = new ConversationComposer(nullptr, m_openPage);
     m_composer->setObjectName(QStringLiteral("conversationComposer"));
@@ -394,6 +398,44 @@ void ConversationPane::commitReply(const BlockId &anchor, const QString &body)
     }
 
     m_composer->reportError(QString());
+}
+
+void ConversationPane::softDelete(const BlockId &block)
+{
+    onSetDeleted(block, true);
+}
+
+void ConversationPane::restoreBlock(const BlockId &block)
+{
+    onSetDeleted(block, false);
+}
+
+void ConversationPane::onSetDeleted(const BlockId &block, bool deleted)
+{
+    const std::optional<ConversationId> conversation =
+        m_view.has_value() ? std::optional<ConversationId>(m_view->id) : std::nullopt;
+
+    if (!m_writer) {
+        m_deletionError = i18n("This client is read-only, so this block cannot be deleted.");
+        return;
+    }
+    if (!conversation.has_value()) {
+        m_deletionError = i18n("No conversation is open, so there is nothing to delete in.");
+        return;
+    }
+
+    m_deletionError.clear();
+
+    const bool accepted = m_writer->setDeleted(*conversation, block, deleted);
+    if (accepted)
+        return;
+
+    // Refused. Nothing was applied optimistically — unlike a contribution or a reply,
+    // there is no optimistic tombstone here, because rendering the strike first and then
+    // taking it away would be a visible flicker in exchange for a few milliseconds, and
+    // §4.8's flag travels in one operation with no body text to get wrong. The log is the
+    // truth; the host's refusal is immediate at stage 1 and near-immediate at stage 2.
+    m_deletionError = m_writer->lastError();
 }
 
 QList<RenderedBlock> &ConversationPane::pendingFor(const ConversationId &id)

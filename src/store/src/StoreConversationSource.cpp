@@ -9,6 +9,7 @@
 
 #include <QHash>
 #include <QSqlError>
+#include <QSet>
 #include <QSqlQuery>
 #include <QVariant>
 
@@ -367,25 +368,49 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
         view.threads[it.value()].blocks.append(block);
     }
 
-    // §4.8: a thread whose last block is deleted "becomes empty and is discarded by
-    // the read model", even though its row survives for an anchor that may still name
-    // it. Rendering an empty thread would show an indentation with nothing in it.
+    // Which blocks a reply thread anchors to, per §4.5.1's derived thread ids. Collected
+    // before any thread is removed, because the answer depends on threads that may
+    // themselves be about to go.
+    QSet<QString> anchored;
+    for (const ThreadSummary &thread : view.threads) {
+        if (thread.anchorBlock.has_value())
+            anchored.insert(thread.anchorBlock->value);
+    }
+
+    // A thread with no live blocks is dropped — unless something anchors to one of its
+    // blocks, in which case it stays and its tombstones render struck through with the
+    // replies beneath them.
     //
-    // Counted over *live* blocks, not over rows. §4.8 also says content is retained,
-    // so a fully-tombstoned thread still has block rows and `ProjectionState::
-    // visibleThreads()` still lists it — a correct statement about that projection,
-    // which knows about tombstones rather than about display. Dropping it here is a
-    // rendering decision, so it is made here and commented as one.
+    // §4.8 says a thread whose last block is deleted "becomes empty and is discarded by
+    // the read model", and §4.5.1 says a tombstoned anchor "renders as a tombstone with
+    // its replies beneath it". The second sentence is the more specific one and it is
+    // about the case the first sentence does not describe: §4.8's line is about a thread
+    // nothing points at, where dropping it and keeping it differ only by an empty
+    // indentation. Where a reply *does* anchor, "discarded" would delete the anchor out
+    // from under it — which is Wave's behaviour, and the thing this codebase exists to
+    // not do.
     //
-    // Safe for anchors: a thread that an anchor names has a reply in it, and a reply
-    // is not deleted just because its anchor was.
+    // The previous version dropped such threads unconditionally. It passed every test,
+    // because every test seeded a thread with a live block left in it or checked only
+    // that an emptied thread went away; deleting the last live block of a block that had
+    // replies under it removed the anchor from the view and left the replies orphaned at
+    // depth 0. It was found by clicking the real Delete button against a real store and
+    // reading what came back, which is the only way a fixture-seeded test could not have
+    // known to check.
+    //
+    // Safe by construction: a thread that a reply anchors to keeps its own tombstone, and
+    // §4.5.1's rule that a reply is not deleted just because its anchor was means that
+    // thread always has a live block.
     view.threads.erase(std::remove_if(view.threads.begin(), view.threads.end(),
-                                      [](const ThreadSummary &thread) {
-                                          return std::none_of(thread.blocks.cbegin(),
-                                                              thread.blocks.cend(),
-                                                              [](const BlockSummary &block) {
-                                                                  return !block.deleted;
-                                                              });
+                                      [&anchored](const ThreadSummary &thread) {
+                                          if (std::any_of(thread.blocks.cbegin(),
+                                                          thread.blocks.cend(),
+                                                          [&anchored](const BlockSummary &block) {
+                                                              return !block.deleted
+                                                                     || anchored.contains(block.id.value);
+                                                          }))
+                                              return false;
+                                          return true;
                                       }),
                        view.threads.end());
 

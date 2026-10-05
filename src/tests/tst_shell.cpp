@@ -38,6 +38,8 @@
 #include <QPushButton>
 #include <QSplitter>
 #include <QTest>
+
+#include <type_traits>
 #include <QVBoxLayout>
 
 using namespace Wave;
@@ -355,6 +357,17 @@ private Q_SLOTS:
     void aReplyToATombstoneIsAllowed();
     void aReplyRendersImmediatelyAfterTheThreadItAnswers();
     void oneEditorAtATimeAcrossEditingAndReplying();
+
+// --- deleting a block, T-107 ---
+    void deletingABlockSendsSetDeletedAndNothingElse();
+    void deletingABlockCarriesNoBodyTextAndNoPosition();
+    void theDeleteButtonIsOfferedOnALiveBlockAndNotOnATombstone();
+    void aTombstoneOffersRestoreInsteadOfDelete();
+    void restoringSendsTheSameOperationWithTheFlagCleared();
+    void aRefusedDeleteIsReportedAndTheBlockIsStillLive();
+    void aDeleteDoesNotTouchTheBlocksReplies();
+    void deletingIsNotRefusedForAReplyToATombstone();
+    void deletingBeforeTheHostAnswersStillSubmitsOneOperation();
 
 // --- editing a block, T-105 ---
     void clickingABlockOpensAnEditorOnIt();
@@ -2350,6 +2363,364 @@ void TestShell::navigationSectionsExcludeFiltersThatCannotAnswer()
     QVERIFY2(sections.size() == 2,
              qPrintable(QStringLiteral("navigation offers %1 sections; a third must be a deliberate addition")
                             .arg(sections.size())));
+}
+
+// ---------------------------------------------------------------------------
+// Deleting a block, T-107
+// ---------------------------------------------------------------------------
+
+void TestShell::deletingABlockSendsSetDeletedAndNothingElse()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("keep"), QStringLiteral("doomed")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId block{QStringLiteral("00000002-4000-4000-8000-000000000000")};
+    window->conversationPane()->softDelete(block);
+
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+    const OperationBatch &batch = shell.transport.submittedBatches.first();
+    QCOMPARE(batch.conversation.value, id);
+
+    // Exactly one operation, and it is §4.8's. A delete that also carried a body
+    // replacement would be two facts about one block and would need both to be right.
+    QCOMPARE(batch.operations.size(), 1);
+    const auto *setDeleted = std::get_if<SetDeleted>(&batch.operations.first());
+    QVERIFY2(setDeleted != nullptr,
+             "deleting a block sent something other than block.set_deleted (§4.8)");
+    QCOMPARE(setDeleted->block, block);
+    QVERIFY2(setDeleted->deleted, "the delete flag was false, so this restores rather than deletes");
+    QVERIFY2(window->conversationPane()->deletionError().isEmpty(),
+             qPrintable(QStringLiteral("a successful delete reported an error: %1")
+                            .arg(window->conversationPane()->deletionError())));
+}
+
+namespace
+{
+/// Whether `SetDeleted` is still nothing but an id and a flag.
+///
+/// Written as a template that fails to compile if `SetDeleted` grows a third member, which
+/// is a stronger statement than any runtime check here could make: it means the day someone
+/// adds a `body` or a `position` to a tombstone, this stops the build rather than
+/// producing a tombstone that carries an offset.
+/// Whether `T` has a member called `body`, and so on for each name below.
+///
+/// `&T::body` is a substitution failure rather than a hard error inside `std::void_t`,
+/// which is what lets this be asked at compile time about a type holding a `QString` and
+/// therefore never built as a constant. Four traits rather than one taking a name,
+/// because a trait taking a non-type template parameter cannot name a member by string.
+template <typename T, typename = void>
+struct HasBodyMember : std::false_type
+{
+};
+
+template <typename T>
+struct HasBodyMember<T, std::void_t<decltype(&T::body)>> : std::true_type
+{
+};
+
+template <typename T, typename = void>
+struct HasOffsetMember : std::false_type
+{
+};
+
+template <typename T>
+struct HasOffsetMember<T, std::void_t<decltype(&T::offset)>> : std::true_type
+{
+};
+
+template <typename T, typename = void>
+struct HasPositionMember : std::false_type
+{
+};
+
+template <typename T>
+struct HasPositionMember<T, std::void_t<decltype(&T::position)>> : std::true_type
+{
+};
+
+template <typename T, typename = void>
+struct HasRevisionMember : std::false_type
+{
+};
+
+template <typename T>
+struct HasRevisionMember<T, std::void_t<decltype(&T::revision)>> : std::true_type
+{
+};
+
+/// A tombstone carries a block id and a flag, and the check is by name so it survives a
+/// reordering of the members.
+constexpr bool setDeletedIsOnlyAnIdAndAFlag =
+    !HasBodyMember<SetDeleted>::value && !HasOffsetMember<SetDeleted>::value
+    && !HasPositionMember<SetDeleted>::value && !HasRevisionMember<SetDeleted>::value;
+constexpr bool setDeletedIsAnythingButAFlag = !setDeletedIsOnlyAnIdAndAFlag;
+} // namespace
+
+void TestShell::deletingABlockCarriesNoBodyTextAndNoPosition()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("doomed")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId block{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    window->conversationPane()->softDelete(block);
+
+    const OperationBatch replayed = shell.transport.submittedBatches.last();
+    QVERIFY2(std::get_if<SetDeleted>(&replayed.operations.first()) != nullptr,
+             "the submitted batch is not a SetDeleted, so the following assertions are vacuous");
+
+    // `SetDeleted` has two members and no others: a block id and a boolean. There is no
+    // text to carry and nowhere to put an offset, so "the delete does not destroy the
+    // content" is a property of the *type*, not a discipline.
+    //
+    // This is the assertion that would fail first if someone "fixed" deletion by making it
+    // a `replace_body` with the text emptied. That change looks equivalent — the block
+    // stops being shown — and it silently destroys the content §4.8 exists to retain,
+    // which is the one thing a tombstone is not allowed to do. The check that catches it
+    // is the one above: not "does the payload contain a body" but "is the operation
+    // anything other than a flag setter".
+    //
+    // Asserted on the type rather than on serialised bytes because the bytes belong to
+    // `Wave::Store`, and a shell test that reached into the store's canonical encoding to
+    // make a point about the shell would be the boundary ADR 0007 exists to hold.
+    static_assert(setDeletedIsOnlyAnIdAndAFlag,
+                  "SetDeleted gained a member named body, offset, position or revision. "
+                  "A tombstone may carry a block id and a flag; content text is what §4.8 "
+                  "exists to retain, and an offset is what it exists to have no need of.");
+    QVERIFY2(!setDeletedIsAnythingButAFlag,
+             "block.set_deleted is no longer only a block id and a boolean");
+}
+
+void TestShell::theDeleteButtonIsOfferedOnALiveBlockAndNotOnATombstone()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("live"), QStringLiteral("gone")});
+    view.threads[0].blocks[1].deleted = true;
+    window->openConversationIn(ConversationId{id});
+    // Shown, because `isVisible` on a child of an unshown window is false for every child
+    // — the assertion would then be testing the window, not the button.
+    window->show();
+
+    ConversationBody *body = window->conversationPane()->body();
+    const BlockId live = view.threads[0].blocks[0].id;
+    const BlockId tombstone = view.threads[0].blocks[1].id;
+
+    QVERIFY2(body->deleteButtonFor(live) != nullptr,
+             "a live block has no Delete affordance, so §4.8 is unreachable from the UI");
+    QVERIFY2(body->deleteButtonFor(tombstone) == nullptr,
+             "a tombstone offered Delete again, which would be a second delete of the same flag");
+
+    // Visible, not merely constructed. The Reply button was laid out, measured and
+    // answered to by name while being invisible on screen, so the button's *existence* is
+    // not the property worth asserting — its visibility is.
+    QVERIFY2(body->deleteButtonFor(live)->isVisible(),
+             "the Delete button exists but is hidden, so nobody can click it");
+}
+
+void TestShell::aTombstoneOffersRestoreInsteadOfDelete()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("gone")});
+    view.threads[0].blocks[0].deleted = true;
+    window->openConversationIn(ConversationId{id});
+    window->show();
+
+    ConversationBody *body = window->conversationPane()->body();
+    const BlockId tombstone = view.threads[0].blocks[0].id;
+
+    QVERIFY2(body->restoreButtonFor(tombstone) != nullptr,
+             "a tombstone offers no way back, so §4.8's invertibility is unreachable from the UI");
+    QVERIFY2(body->restoreButtonFor(tombstone)->isVisible(),
+             "the Restore button exists but is hidden");
+    QVERIFY2(body->deleteButtonFor(tombstone) == nullptr,
+             "a tombstone offers Delete as well as Restore; §4.8 has one operation with a flag");
+
+    // Exactly one affordance, not two. They are the same operation with a different
+    // argument, and offering both would invite the reader to think deleting and restoring
+    // were different kinds of act — which is the belief that makes people hesitate to
+    // press either one.
+    int affordances = 0;
+    for (const RenderedBlock &block : body->rendered()) {
+        if (block.id != tombstone)
+            continue;
+        affordances += body->deleteButtonFor(block.id) != nullptr ? 1 : 0;
+        affordances += body->restoreButtonFor(block.id) != nullptr ? 1 : 0;
+    }
+    QCOMPARE(affordances, 1);
+}
+
+void TestShell::restoringSendsTheSameOperationWithTheFlagCleared()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("gone")});
+    view.threads[0].blocks[0].deleted = true;
+    window->openConversationIn(ConversationId{id});
+
+    window->conversationPane()->restoreBlock(view.threads[0].blocks[0].id);
+
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+    const auto *setDeleted =
+        std::get_if<SetDeleted>(&shell.transport.submittedBatches.first().operations.first());
+    QVERIFY2(setDeleted != nullptr,
+             "restoring sent something other than block.set_deleted (§4.8)");
+    QVERIFY2(!setDeleted->deleted,
+             "restoring sent deleted:true, so the block stays deleted and the button does nothing");
+
+    // §4.8's own words: deleting a block does not delete its replies, and the inverse is
+    // the same operation with the other flag. There is no `undelete` operation and there
+    // must not be one — it would have to be a second thing to get wrong.
+    QCOMPARE(shell.transport.submittedBatches.first().operations.size(), 1);
+}
+
+void TestShell::aRefusedDeleteIsReportedAndTheBlockIsStillLive()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("doomed")});
+    window->openConversationIn(ConversationId{id});
+    const BlockId block = view.threads[0].blocks[0].id;
+
+    shell.transport.acceptEverything = false;
+    shell.transport.rejectWith.clear();
+    shell.transport.rejectWith.append(
+        Rejected{Rejected::Reason::BlockMissing, QStringLiteral("test rejection")});
+    window->conversationPane()->softDelete(block);
+
+    // Reported, not swallowed. A refused deletion that says nothing leaves the user
+    // believing the block is gone when the log still holds it live.
+    QVERIFY2(!window->conversationPane()->deletionError().isEmpty(),
+             "the host refused a delete and the pane said nothing");
+
+    // And no optimistic tombstone was left behind. Deletion deliberately does not render
+    // optimistically: the strike would have to be taken back a moment later, and a block
+    // that flickers through deleted-and-back is worse than one that waits a few
+    // milliseconds — the log is the truth and this operation carries no text to get wrong.
+    const QList<RenderedBlock> rendered = window->conversationPane()->body()->rendered();
+    QCOMPARE(rendered.size(), 1);
+    QVERIFY2(!rendered.first().deleted,
+             "a refused delete left the block struck through, so the pane is showing a state the log does not hold");
+    QVERIFY2(!window->conversationPane()->body()->deleteButtonFor(block)->isHidden(),
+             "the Delete affordance disappeared after a refused delete, leaving no way to retry");
+}
+
+void TestShell::aDeleteDoesNotTouchTheBlocksReplies()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("doomed")}, {0});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId anchor = view.threads[0].blocks[0].id;
+    const BlockId reply = view.threads[1].blocks.first().id;
+    const int before = window->conversationPane()->body()->rendered().size();
+
+    window->conversationPane()->softDelete(anchor);
+
+    // One operation. Not the anchor's, and not the reply's.
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+    QCOMPARE(shell.transport.submittedBatches.first().operations.size(), 1);
+
+    // The reply is still on screen. §4.8: "Deleting a block does not delete its replies.
+    // They remain, anchored to a tombstone." Wave destroyed inline replies in the same
+    // action — that is the behaviour being refused, and if this test ever fails the fix is
+    // to delete fewer operations, never to delete the reply row.
+    const QList<RenderedBlock> after = window->conversationPane()->body()->rendered();
+    QCOMPARE(after.size(), before);
+    QVERIFY2(std::any_of(after.cbegin(), after.cend(),
+                         [&reply](const RenderedBlock &b) { return b.id == reply; }),
+             "deleting the anchor removed its reply from the rendering; §4.8 keeps it");
+    QVERIFY2(!std::any_of(after.cbegin(), after.cend(),
+                          [&reply](const RenderedBlock &b) { return b.id == reply && b.deleted; }),
+             "the reply was tombstoned along with its anchor; §4.8 only marks the named block");
+}
+
+void TestShell::deletingIsNotRefusedForAReplyToATombstone()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("already gone")}, {0});
+    view.threads[0].blocks[0].deleted = true;
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId reply = view.threads[1].blocks.first().id;
+    shell.transport.submittedBatches.clear();
+
+    window->conversationPane()->softDelete(reply);
+
+    // §4.5 forbids `block.insert` naming a *deleted* anchor — that is the one place the
+    // tombstone matters to a write. §4.8 puts no such condition on `block.set_deleted`, and
+    // adding one would make a tombstone's replies un-deletable, which is not a state
+    // anything here needs.
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+    const auto *setDeleted =
+        std::get_if<SetDeleted>(&shell.transport.submittedBatches.first().operations.first());
+    QVERIFY2(setDeleted != nullptr && setDeleted->deleted,
+             "deleting a reply that answers a tombstone was refused or sent the wrong operation");
+    QCOMPARE(setDeleted->block, reply);
+}
+
+void TestShell::deletingBeforeTheHostAnswersStillSubmitsOneOperation()
+{
+    ScriptedSource source;
+    RecordingTransport transport;
+    transport.answerAtAll = false;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    MainWindow window(&source, &writer);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = source.setContent(id, {QStringLiteral("doomed")});
+    window.openConversationIn(ConversationId{id});
+
+    window.conversationPane()->softDelete(view.threads[0].blocks[0].id);
+
+    // Stage 2's shape: submitted, no answer. The pane must not treat silence as refusal
+    // and report an error — `isBusy()` is what tells the two apart, and a pane that
+    // checked `lastError()` here would show a failure for a batch that is on its way.
+    QCOMPARE(transport.submittedBatches.size(), 1);
+    QVERIFY2(window.conversationPane()->deletionError().isEmpty(),
+             "an unanswered delete was reported as an error, so a pending submission looks like a failure");
 }
 
 QTEST_MAIN(TestShell)

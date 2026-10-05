@@ -88,6 +88,14 @@ public:
     /// is the manifest's, resolved by the read side (§1.2's total order).
     QList<RenderedBlock> rendered() const { return m_rendered; }
 
+    /// The delete button for `block`, or nothing — and nothing for a tombstone, because a
+    /// button that would only ever restore is not what a reader is looking for. Use
+    /// `restoreButtonFor` for that.
+    QPushButton *deleteButtonFor(const BlockId &block) const;
+
+    /// The restore button for a tombstone, or nothing.
+    QPushButton *restoreButtonFor(const BlockId &block) const;
+
     /// The reply button for `block`, or nothing. The affordance itself, so a test can
     /// press the button a user presses rather than synthesising a click at a coordinate.
     QPushButton *replyButtonFor(const BlockId &block) const;
@@ -176,6 +184,16 @@ Q_SIGNALS:
     /// own editor would bypass all of it.
     void replyRequested(const Wave::BlockId &block);
 
+    /// The user asked to delete `block`.
+    void deleteRequested(const Wave::BlockId &block);
+
+    /// The user asked to restore a tombstoned `block`.
+    ///
+    /// §4.8's inverse is a flag flip, not a resurrection: the content was never erased,
+    /// so "restore" means "clear the flag". Naming it separately is what stops the word
+    /// "delete" implying content loss anywhere in this code.
+    void restoreRequested(const Wave::BlockId &block);
+
     /// A reply was committed. Carries the **anchor** and the body — never a position.
     void replyCommitted(const Wave::BlockId &anchor, const QString &body);
 
@@ -216,6 +234,10 @@ private:
     /// The reply button per block, so the pane and the tests can reach the affordance
     /// rather than the tests synthesising clicks on coordinates.
     QHash<QString, QPushButton *> m_replyButtons;
+    /// The delete button per block. A tombstone gets a *restore* button instead, and
+    /// only one of the two is ever in these maps for a given block.
+    QHash<QString, QPushButton *> m_deleteButtons;
+    QHash<QString, QPushButton *> m_restoreButtons;
     /// The live editor, or nothing. Held so `cancelEditing` and the commit path do not
     /// have to search for it, and so exactly one block can be in edit mode.
     QPlainTextEdit *m_editor = nullptr;

@@ -5,6 +5,12 @@ New here: [ONBOARDING.md](ONBOARDING.md).
 
 ## Current focus
 
+**2026-10-05 — T-107 deletes blocks softly.** A Delete affordance on every live block,
+Restore in place of Delete on a tombstone, and §4.8's boolean setter with no third
+parameter to put content in. **9/9 ctest targets pass; shell 87, store-source 31,
+mainwindow 6, seams 13, event-log 40 and foundation 31 QtTest results pass with none
+skipped; dev/release builds pass.** **Next is T-111**, renaming a conversation.
+
 **2026-10-05 — T-106 replies, anchored to block ids.** A Reply affordance on every live
 block opens an editor in that block's thread; the submitted operation carries an anchor
 and nothing else, and the optimistic copy is rendered as a thread anchored to the same

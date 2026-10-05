@@ -239,14 +239,15 @@ bool ConversationWriter::replaceBody(const ConversationId &conversation,
     return submitOne(conversation, replace) != Submission::Refused;
 }
 
-bool ConversationWriter::softDelete(const ConversationId &conversation, const BlockId &block)
+bool ConversationWriter::setDeleted(const ConversationId &conversation, const BlockId &block, bool deleted)
 {
     SetDeleted setDeleted;
     setDeleted.block = block;
-    // Explicit true rather than relying on the struct's default. §4.8 is a soft
-    // delete: content is retained and only the tombstone flag is set, which is what
-    // lets an anchored reply keep resolving.
-    setDeleted.deleted = true;
+    // The flag as given, not `!deleted` and not a constant. §4.8's invertibility note is
+    // about *undo* — the inverse sets the flag to its value immediately before the event,
+    // which is not the same as negating what was submitted. This call is not an undo; it
+    // is a setter, and honouring the argument is the whole of it.
+    setDeleted.deleted = deleted;
 
     return submitOne(conversation, setDeleted) != Submission::Refused;
 }

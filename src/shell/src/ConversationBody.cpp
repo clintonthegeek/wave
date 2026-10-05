@@ -289,7 +289,16 @@ void ConversationBody::relayoutRows()
         // looks at pixel widths.
         int buttonWidth = 0;
         if (auto *replyButton = row->findChild<QPushButton *>(QStringLiteral("blockReplyButton")))
-            buttonWidth = replyButton->width();
+            buttonWidth += replyButton->width();
+        // The delete or restore button too. It was added to the row's layout, so it
+        // occupies width whether or not anything measures for it — and the previous
+        // version measured only the reply button, which is precisely the bug of "the last
+        // sibling I remembered". Deleting one line and putting two in its place would
+        // reintroduce the clipping it fixed.
+        if (auto *deleteButton = row->findChild<QPushButton *>(QStringLiteral("blockDeleteButton")))
+            buttonWidth += deleteButton->width();
+        if (auto *restoreButton = row->findChild<QPushButton *>(QStringLiteral("blockRestoreButton")))
+            buttonWidth += restoreButton->width();
 
         const int textWidth = std::max(1, available - authorWidth - buttonWidth - 2 * rowLayout->spacing());
         const int textHeight = body->heightForWidth(textWidth);
@@ -419,6 +428,28 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth)
     row->installEventFilter(this);
     row->setProperty("blockId", block.id.value);
 
+    // Delete and reply, in that order: the destructive one is not the first thing your
+    // eye lands on, and it is not adjacent to the body text it applies to.
+    auto *remove = new QPushButton(row);
+    remove->setObjectName(block.deleted ? QStringLiteral("blockRestoreButton")
+                                        : QStringLiteral("blockDeleteButton"));
+    remove->setText(block.deleted ? i18n("Restore") : i18n("Delete"));
+    remove->setToolTip(block.deleted
+                           ? i18n("Clear this block's deleted flag. The content was never erased (§4.8).")
+                           : i18n("Delete this block. Its replies stay, and still resolve against it (§4.8)."));
+    remove->setFocusPolicy(Qt::NoFocus);
+    remove->setCursor(Qt::PointingHandCursor);
+    if (block.deleted) {
+        connect(remove, &QPushButton::clicked, this, [this, id = block.id] { Q_EMIT restoreRequested(id); });
+        m_restoreButtons.insert(block.id.value, remove);
+    } else {
+        connect(remove, &QPushButton::clicked, this, [this, id = block.id] { Q_EMIT deleteRequested(id); });
+        m_deleteButtons.insert(block.id.value, remove);
+    }
+    rowLayout->addWidget(remove, 0, Qt::AlignTop);
+    // Shown explicitly; see the note on the reply button below for why.
+    remove->show();
+
     // The reply affordance. Wave had one on every blip, and its absence is why a
     // conversation stops being something you reply into and becomes a transcript.
     auto *reply = new QPushButton(row);
@@ -445,6 +476,16 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth)
 
     m_rows.insert(block.id.value, row);
     m_rendered.append(RenderedBlock{block.id, displayName(block.author), block.body, block.deleted, depth});
+}
+
+QPushButton *ConversationBody::deleteButtonFor(const BlockId &block) const
+{
+    return m_deleteButtons.value(block.value, nullptr);
+}
+
+QPushButton *ConversationBody::restoreButtonFor(const BlockId &block) const
+{
+    return m_restoreButtons.value(block.value, nullptr);
 }
 
 QPushButton *ConversationBody::replyButtonFor(const BlockId &block) const
