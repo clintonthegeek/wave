@@ -23,10 +23,15 @@ namespace
 /// says the same thing about a mock-up: it is indistinguishable from progress.
 QString bodyNotice()
 {
-    return i18n("No conversation is open.\n\n"
-                "This is the stage-1 shell: navigation, the wave list and the\n"
-                "conversation header. Reading and rendering a conversation's blocks\n"
-                "is T-103, and creating one is T-104.");
+    // Says what this build cannot do, not that there is nothing here. "No
+    // conversation is open" was wrong the moment one was: the pane above it was
+    // showing a title, so the body contradicted its own header. Naming the missing
+    // subsystem is the honest version — it is also what makes the next task's
+    // arrival visible.
+    return i18n("This is the stage-1 shell: navigation, the wave list and the\n"
+                "conversation header.\n\n"
+                "Reading and rendering a conversation's blocks is T-103; creating\n"
+                "a contribution is T-104.");
 }
 
 QString emptyNotice()
@@ -132,9 +137,25 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
     m_title->setText(m_view->title);
 
     const QStringList participants = m_view->participants;
+
+    // The addresses are shown, not just a count. Wave's conversation header listed
+    // the people in the conversation, and a count alone loses the thing that makes
+    // it useful — which conversation this is with *whom*. It also makes the
+    // singular/plural question unnecessary, so there is no plural form here to get
+    // wrong.
+    //
+    // An empty participant set is a real state at stage 1 (a conversation created
+    // by an operation whose creator row has not been folded yet, or a fixture), so
+    // it is stated rather than rendered as a blank line.
+    // Arguments go *into* `i18n`, not chained as `QString::arg`. ki18n does its own
+    // placeholder substitution and reports a missing one as `[[IT8N_ARGUMENT_MISSING]]`
+    // rather than leaving the `%1` for Qt to fill; chaining produced exactly that,
+    // visible in a screenshot as garbage under the title.
     m_participants->setText(participants.isEmpty()
-                                 ? i18n("No participants")
-                                 : i18n("%n participant(s)", nullptr, int(participants.size())));
+                                ? i18n("No participants")
+                                : i18n("%1 participant(s): %2",
+                                       participants.size(),
+                                       participants.join(QStringLiteral(", "))));
     m_participants->setToolTip(participants.join(QStringLiteral(", ")));
 
     m_creator->setText(m_view->creator.isNull()

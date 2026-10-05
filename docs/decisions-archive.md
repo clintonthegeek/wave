@@ -378,3 +378,97 @@ inspected to confirm three columns in Wave's order with honest empty states. The
 seam guard's self-test now covers six injected violations including the read side
 reaching for `EventStore.h`. No conversation is created, read or rendered by this
 task, so none of stage 1's content properties are established by it.
+
+## 2026-10-05 — T-102: the read side over real history, and read state in its own file
+
+`EmptyConversationSource` is now `StoreConversationSource`, in `wavestore` — which is
+the whole argument of ADR 0007 expressed as a link line: `waveshell` does not link
+`Wave::Store`, so a pane that needed the store would not compile. `main.cpp` opens
+`wave.db` and `local.db`, constructs the transport and the source, and injects the
+source into the window.
+
+The read side reads projections, never raw events. `EventStore::open()` has already
+recovered them from verified history, and schema §3 says so outright. Reading the log
+directly would be a second implementation of the reducer, and it would be the one that
+skips the recovery rules T-008 fixed.
+
+Read state is `local.db`, and that is structural rather than conventional: the source
+holds a connection per file, so §6's "strictly local, per-device, never federated,
+never in the log" cannot be violated by accident. This cost the spec's attached-form
+inbox query (schema §3.3) and bought one extra round trip *per list query, not per
+row* — §3.3's N+1 warning is about per-row work and none of this is per-row.
+
+`last_seen_event_seq` is a cursor, not a receipt, and the tests pin that distinction
+directly: re-reading an older sequence is accepted and ignored rather than rejected,
+because walking backwards through a conversation is ordinary reading and a cursor that
+followed would mark everything already read as unread again. A cursor *above* the
+high-water mark reads as seen, which §6 requires explicitly.
+
+`visible_seq` is passed *into* `LocalStore::isUnreadIn` rather than looked up there.
+What an actor may see is a fact about the host's ACL, not a fact `local.db` holds, and
+at stage 2 it is *less* than a high-water mark for a non-participant. A lookup inside
+`LocalStore` would have needed a `wave.db` handle and would have returned the wrong
+answer the moment ACL filtering exists.
+
+The local identity comes from `WAVE_ACTOR` and the program exits if it is unset. A
+defaulted address would be a lie: read state is keyed by actor and a conversation's
+`@host` names its provider, so an invented identity yields an empty inbox rather than
+an obvious failure. Stage 1 has no accounts; T-201 introduces them.
+
+Read state advances when a conversation is *opened*, and only when it was actually
+visible. Not on close — that would leave a conversation unread for as long as it
+stayed open, the opposite of what the cursor means. Not on focus-loss — that would mark
+conversations the user only glanced past. And `onSourceChanged` deliberately does *not*
+re-mark an open conversation read: activity arriving for a conversation already on
+screen is exactly what §6 counts as news.
+
+Six defects and three harness faults, each recorded at its fix site:
+
+- `LocalStore`'s UPSERT reused `?3` for the UPDATE. Valid raw SQLite, but Qt counts
+  occurrences and reported "Parameter count mismatch" against three binds. It now binds
+  `?4`, with a comment so nobody "simplifies" it back.
+- `markSeen`'s monotonic check accepted and returned true for an older cursor, but the
+  same code path wrote it, so a stale value could land. The check and the write are now
+  separate, and the UPSERT carries its own `WHERE` so two paths cannot both decide to
+  insert.
+- `conversation()` filtered out threads with no *rows*, but §4.8 retains content, so a
+  fully-tombstoned thread still has rows and was still returned. It now filters on *live*
+  blocks — a rendering decision, made in the read side and commented as one.
+- The test fixture took a `QTemporaryDir &` created once in `initTestCase`, so every
+  test shared one `wave.db` and test order would have decided results. It now owns a
+  unique directory per instance.
+- Test conversation ids were built with `leftJustified`, giving `1…00` instead of
+  `0…01`, and root-thread inserts passed neither `parent_thread_id` nor
+  `anchor_block_id`, which §4.5 rejects as `AmbiguousTarget`. Every seed failed.
+- `readStateIsPerActor` read as if clinton and sam shared a device with no membership
+  check, so the second actor saw an empty list and the test passed for the wrong reason.
+- `omitsAConversationTheActorLeft` had clinton removing himself, which §3.1 refuses —
+  the last owner may not leave — so the removal never happened and the assertion held for
+  the wrong reason. Sam now owns it and removes clinton.
+
+One defect was only visible in a screenshot, which is worth recording because no test
+caught it: `i18n("%1 participant(s): %2").arg(...)` rendered
+`[[IT8N_ARGUMENT_MISSING]]`. ki18n does its own placeholder substitution and reports a
+missing argument itself rather than leaving `%1` for `QString::arg` to fill, so the
+chained form never had a chance. Arguments now go into `i18n` directly. The same bug
+was latent in `main.cpp`'s two error messages and is fixed there too.
+
+That screenshot also caught a lie: the body notice opened with "No conversation is
+open." while the pane above it displayed a title and a creator. It now describes what
+this build cannot do rather than asserting emptiness.
+
+Validation: dev configure and build with -j 10, all 9 ctest targets passed;
+tst_store_source 26, tst_shell 30, tst_mainwindow 6, tst_seams 13, tst_eventlog 40,
+Foundation 31, zero failures or skips. Release configured and built with -j 10.
+`wave --self-test` exits 0 with `WAVE_ACTOR` set and 2 without, with the reason
+printed; `wave.db` and `local.db` appear under the dev-isolated
+`~/.local/share/wave-dev/`. A store was seeded with three conversations and a reply,
+and an offscreen grab of the real window against it was inspected: three columns, the
+three titles in high-water order, the header correct, and the status bar naming the
+log it is reading.
+
+What this does *not* establish: no block is rendered, so T-103's job is untouched and
+none of stage 1's content properties are proven here. Read state is stored and read
+correctly, but T-110 is still the task that pins the semantics across edits and
+participant changes, and this task's tests cover those cases only where they interact
+with the read side.

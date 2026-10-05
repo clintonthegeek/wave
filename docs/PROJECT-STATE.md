@@ -5,14 +5,12 @@ New here: [ONBOARDING.md](ONBOARDING.md).
 
 ## Current focus
 
-**2026-10-05 — T-101 built the stage-1 three-pane shell** over a new fourth seam,
-`ConversationSource` (ADR 0007): navigation and search left, wave list and inbox
-middle, open conversation right, all wired to a read model that
-`EmptyConversationSource` answers honestly with no conversations.
-**8/8 ctest targets pass; shell 26, mainwindow 6, seams 13, event-log 40 and
-foundation 31 QtTest results pass with none skipped; dev/release builds pass.** No
-block is rendered yet — that is T-103. **Next is T-102**, the block model and
-`StoreConversationSource`.
+**2026-10-05 — T-102 replaced the empty source with `StoreConversationSource`:**
+`main.cpp` opens real `wave.db`/`local.db`, the wave list reads projections, and read
+state lives in `local.db` as a monotonic `last_seen_event_seq` per protocol §6.
+**9/9 ctest targets pass; store-source 26, shell 30, mainwindow 6, seams 13,
+event-log 40 and foundation 31 QtTest results pass with none skipped; dev/release
+builds pass.** No block is rendered yet — **next is T-103**.
 
 ## Decisions in force
 
@@ -22,14 +20,17 @@ block is rendered yet — that is T-103. **Next is T-102**, the block model and
 - ADR 0006: manifest owns order; Document owns content/within-block positions;
   retries retain final results; CRDT deltas need explicit replay/fallback gates.
 - ADR 0007: the GUI reads through `ConversationSource`, never through storage;
-  `unread` is answered behind the interface and never recomputed in a widget.
+  `unread` and `markRead` both live behind that interface.
 
 ## Carry forward
 
-- `waveshell` deliberately does not link `Wave::Store`. T-102 adds
-  `StoreConversationSource`; if it needs to, the boundary is wrong.
-- `NavigationSectionsModel::registered()` omits `CreatedByMe` until the summary
-  carries a creator — a control that filters to nothing is worse than no control.
+- `WAVE_ACTOR` supplies the local identity; the program exits without it. T-201
+  brings accounts and should remove the environment variable.
+- `waveshell` still does not link `Wave::Store`; only `main.cpp` does.
+- `visible_seq` is passed into `LocalStore::isUnreadIn` — what an actor may see is
+  an ACL fact, not a `local.db` fact. T-206 narrows it, not the widget.
+- `i18n` does its own placeholder substitution: pass arguments into it, never chain
+  `QString::arg`. Chaining renders `[[IT8N_ARGUMENT_MISSING]]`, and no test caught it.
 - Model rebuilds emit `selectionInvalidated` *after* `endResetModel`, and the pane
   re-checks membership by conversation id. Both orderings are load-bearing.
 - Startup replay is the correctness baseline; verified-cache optimization is later.

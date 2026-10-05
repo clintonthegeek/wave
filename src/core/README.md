@@ -25,7 +25,7 @@ interfaces cost almost nothing now and a rewrite later.
 | `wave/WaveTransport.h` | operations and events in and out of the authoritative host | `LocalTransport` (Wave::Store) | `WebSocketTransport` (T-202), `XmppTransport` (T-705) |
 | `wave/Document.h` | block content and positions within a block | `WholeDocumentDocument` | CRDT-backed (T-401) |
 | `wave/FederationAdapter.h` | invalidation notices between providers | `LocalFederationAdapter` | XMPP (T-706) |
-| `wave/ConversationSource.h` | what the GUI reads: the wave list, one open conversation, and change notices (T-101, ADR 0007) | `EmptyConversationSource` | `StoreConversationSource` (T-102) |
+| `wave/ConversationSource.h` | what the GUI reads: the wave list, one open conversation, read state, and change notices (T-101, ADR 0007) | `StoreConversationSource` (Wave::Store) | a snapshot-backed source at stage 5 |
 
 `ConversationFilter.h` sits beside the read side rather than being a seam: it is
 the navigation filter rule, it takes and returns `ConversationSummary`, and it
@@ -77,10 +77,11 @@ must not. Read those before adding a method.
   model exposing ordered block ids, behind `ConversationSource`. That manifest owns
   structure/order (ADR 0006); the GUI must never construct physical ordering keys,
   which is why `ConversationView` carries no `SortKey`.
-- **Any store-backed source.** `EmptyConversationSource` reports nothing and that is
-  its whole job. `StoreConversationSource` arrives with T-102 and belongs in
-  `wavestore`, not here — this target links no SQL, which is what keeps the GUI from
-  reaching a database handle even by accident.
+- **Any store-backed source.** `StoreConversationSource` reads `wave.db` and
+  `local.db`, and it lives in `wavestore` rather than here — this target links no SQL,
+  which is what keeps the GUI from reaching a database handle even by accident. What
+  belongs on this side is the *shape*: `ConversationSummary`, `ConversationView` and
+  the `markRead` contract.
 
 ## Dependencies
 

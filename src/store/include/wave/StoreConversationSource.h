@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "wave/ConversationSource.h"
+#include "wave/LocalStore.h"
+
+#include <QObject>
+#include <QString>
+
+namespace Wave
+{
+
+class EventStore;
+class LocalTransport;
+
+/// The stage-1 `ConversationSource`: reads the read model out of the event log.
+///
+/// ## Where this lives and why
+///
+/// In `wavestore`, not in `waveshell`. That is the whole point of ADR 0007: the
+/// shell cannot name a `QSqlDatabase`, and this class is the code that is allowed
+/// to. `waveshell` links `Wave::Core` and not `Wave::Store`, so if a pane ever
+/// needed this class it would not compile — which is a better diagnostic than a
+/// code review catching it.
+///
+/// ## What it reads and what it believes
+///
+/// Projections, never raw event decoding. `EventStore::open()` has already
+/// recovered them from verified history, and schema §3 says so outright: "UI
+/// queries use projections after startup recovery." Reading the log directly would
+/// be a second implementation of the reducer, and it would be the one that skips
+/// the recovery rules T-008 fixed.
+///
+/// `unread` is `visible_seq > last_seen_event_seq` (§6) and is computed here, once.
+/// The GUI asks; it does not work it out. `visible_seq` is the conversation's
+/// high-water mark *for an actor who participates*, and at stage 1 participation
+/// is the only filter there is, so it is the mark itself — stage 2's T-206 is where
+/// a narrower answer becomes required, and it will narrow *this* method rather than
+/// the widget that called it.
+///
+/// ## The identity is not optional
+///
+/// `setActor` must be called before `conversations()` means anything, and
+/// `actorIsNull()` says so. There is deliberately no default address: a default
+/// would be a *lie*, because read state is keyed by actor and a fabricated address
+/// would silently produce an empty inbox rather than an obvious failure. This is
+/// the same reasoning as `SortKey` having no public constructor.
+class StoreConversationSource : public ConversationSource
+{
+    Q_OBJECT
+
+public:
+    /// Takes stores it does not own; both must outlive this source. `transport` may
+    /// be null, in which case the source reads committed history only and reports
+    /// `describe()` accordingly — a read-only shell is a legitimate configuration.
+    StoreConversationSource(EventStore &store,
+                            LocalTransport *transport,
+                            LocalStore &local,
+                            QObject *parent = nullptr);
+    ~StoreConversationSource() override;
+
+    /// Who this source reads as. Must be set; see the header.
+    void setActor(const Actor &actor);
+    const Actor &actor() const { return m_actor; }
+
+    /// True when no actor has been set, i.e. every `conversations()` call would
+    /// return nothing for want of a key. Named because "why is my wave list empty"
+    /// is the first question T-102 raises and it deserves an answer the caller can
+    /// read.
+    bool actorIsNull() const { return m_actor.isNull(); }
+
+    /// §6: records that this actor has seen `conversation` up to its current
+    /// high-water mark, and emits the change so the list re-reads.
+    ///
+    /// Advancing to the high-water mark rather than taking a `seq` is deliberate:
+    /// the caller's intent is "I have read this conversation", and how far it has
+    /// got is `visible_seq`'s business. A caller that passed a cursor instead would
+    /// be able to mark a conversation read without having read it.
+    ///
+    /// Returns false with `lastError()` set on a SQL failure. The read state is
+    /// local and disposable, so a failure here is reported and not fatal.
+    bool markConversationRead(const ConversationId &conversation);
+
+    QList<ConversationSummary> conversations() const override;
+    std::optional<ConversationView> conversation(const ConversationId &id) const override;
+
+    /// `ConversationSource::markRead`, advancing §6's cursor to the conversation's
+    /// current high-water mark. A SQL failure returns false and leaves the stored
+    /// cursor untouched.
+    bool markRead(const ConversationId &conversation) override;
+
+    QString describe() const override;
+
+    /// The last SQL or diagnostic failure, or empty. Empty is not a diagnosis, so
+    /// this is only ever set with text.
+    QString lastError() const { return m_error; }
+
+Q_SIGNALS:
+    /// `markConversationRead` advanced the cursor, so the list's unread column
+    /// changed. Emitted in addition to `conversationsChanged`, never instead of it:
+    /// unread is visible in the wave list, and the list has to re-read it.
+    void readStateChanged(const Wave::ConversationId &conversation);
+
+private:
+    /// §6's high-water mark for `actor` in `conversation`, or nothing when the
+    /// actor is not a current member. Nothing is the answer §3.1 requires for a
+    /// non-participant, and it is what keeps a conversation out of the list entirely
+    /// rather than present and greyed.
+    std::optional<Seq> visibleSeqFor(const ConversationId &conversation) const;
+
+    EventStore &m_store;
+    LocalTransport *m_transport;
+    LocalStore &m_local;
+    Actor m_actor;
+    mutable QString m_error;
+};
+
+} // namespace Wave

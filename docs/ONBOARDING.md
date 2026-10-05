@@ -36,8 +36,8 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-**Stage 0 complete. Stage 1 started: the three-pane shell exists. Next task:
-T-102, the block model and local store.**
+**Stage 0 complete. Stage 1: the three-pane shell exists and reads a real event log.
+Next task: T-103, reading and rendering a conversation.**
 
 ```bash
 cmake --preset dev
@@ -45,8 +45,8 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-8/8 targets pass; shell 26 + mainwindow 6 + seams 13 + event-log 40 + foundation 31
-QtTest results, none skipped.
+9/9 targets pass; store-source 26 + shell 30 + mainwindow 6 + seams 13 + event-log 40
++ foundation 31 QtTest results, none skipped.
 
 ## Reading order
 
@@ -111,7 +111,7 @@ widgets:
 - **`FederationAdapter`** — provider-to-provider. A no-op until stage 7.
 - **`ConversationSource`** — what the GUI reads: the wave list, one open
   conversation, and the change notice that invalidates both. ADR 0007.
-  `EmptyConversationSource` now, `StoreConversationSource` at T-102.
+  `StoreConversationSource` now, reading projections and §6's read state.
 
 **If a change requires conversation-model or GUI code to know what transport,
 engine or store it is talking to, the boundary is wrong.** Fix the boundary; do not
@@ -123,12 +123,17 @@ because "the middle pane is a database view" is the exact failure ADR 0007 preve
 
 `src/shell/` is `waveshell` (`Wave::Shell`): the window and the three panes, with
 only `ShellWindow.h` exported. It links `Wave::Core` and Qt Widgets and deliberately
-does **not** link `Wave::Store`. `main.cpp` constructs the source and injects it, so
-construction policy stays out of the widget layer and the tests drive the same wiring
-the application runs.
+does **not** link `Wave::Store`. `main.cpp` is the only place that opens a database,
+so construction policy stays out of the widget layer and a pane that needed storage
+would not compile — a better diagnostic than a review catching it.
 
-Read `src/tests/tst_shell.cpp` next. It is where T-101's real behaviour is, and the
-comments explain the three defects the tests found rather than just the passing state.
+Running it needs an identity: `WAVE_ACTOR=me@example.net ./wave`. Stage 1 has no
+accounts, and read state is keyed by actor, so the program exits with a printed reason
+rather than inventing one. T-201 brings accounts and removes the variable.
+
+Read `src/tests/tst_shell.cpp` and then `src/tests/tst_store_source.cpp`. They are
+where T-101 and T-102's real behaviour is, and their comments explain the defects the
+tests found rather than just the passing state.
 
 ## Two things that will waste your time if nobody tells you
 
@@ -187,5 +192,6 @@ anything that crosses a boundary.
 Start with `src/tests/tst_eventlog.cpp`. It is the specification made executable,
 together with `tst_foundation.cpp`. The latter covers multiple conversations,
 process boundaries, schema upgrades, inversion variants and SQL failure recovery.
-Then read `tst_shell.cpp` for how the GUI is expected to behave. Counts describe
-coverage; they do not establish unbuilt network/CRDT guarantees.
+Then read `tst_shell.cpp` for how the GUI is expected to behave and
+`tst_store_source.cpp` for the read side over a real log. Counts describe coverage;
+they do not establish unbuilt network/CRDT guarantees, and no block is rendered yet.

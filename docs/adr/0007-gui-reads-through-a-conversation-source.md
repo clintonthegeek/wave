@@ -88,6 +88,13 @@ conversations exist and which are unread" — asking the transport for a list
 would mean asking the network a question whose answer is local state, which is
 the transport leaking upward in its most tempting form.
 
+- **T-102 amends one thing.** `markRead` was added to the interface rather than
+  left to a later task. `unread` is already computed behind this interface by the
+  decision above, so a consumer that could ask "is this unread" but not say "I have
+  read it" would have to be handed the cursor — and a widget holding
+  `last_seen_event_seq` is precisely how read state ends up computed in a pane. The
+  cursor is the other half of the same fact, so it belongs on the same interface.
+
 An alternative was considered and rejected: **let the list be a projection over
 one conversation at a time, and rebuild it from `LocalTransport`'s delivery
 signals.** It has no invalidation rule for conversations the user is not

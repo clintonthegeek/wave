@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "wave/StoreConversationSource.h"
+
+#include "wave/Bind.h"
+#include "wave/EventStore.h"
+#include "wave/LocalTransport.h"
+
+#include <QHash>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QVariant>
+
+namespace Wave
+{
+
+namespace
+{
+
+/// §5's `conversation_state` plus the identity fields, one row per conversation the
+/// actor is a *current member* of.
+///
+/// The `left_seq IS NULL` predicate is §3.1's authorisation read: it is what keeps
+/// a conversation the local user has left out of their list. At stage 1 the local
+/// user cannot receive events for a conversation they are not in anyway (there is
+/// no server), but the predicate is written as the rule rather than left to
+/// assumption, because T-206 turns it into a security property.
+const QByteArray kListQuery = QByteArrayLiteral(
+    "SELECT c.id, s.title, s.seq_high_water\n"
+    "FROM conversation AS c\n"
+    "JOIN conversation_state AS s ON s.conversation_id = c.id\n"
+    "WHERE EXISTS (SELECT 1 FROM participant AS p\n"
+    "              WHERE p.conversation_id = c.id AND p.actor = ?1 AND p.left_seq IS NULL)\n"
+    // §3.3's ordering: unread count descending, then high-water mark. The unread
+    // count is not available as a column here because `read_state` lives in
+    // local.db and this connection has only wave.db — see the note at the top of
+    // `conversations()`. The high-water mark is the tiebreak instead, which is
+    // what the spec's own second ORDER BY term is for.
+    "ORDER BY s.seq_high_water DESC, c.id COLLATE BINARY ASC");
+
+/// Every current member of `ids`, in one query.
+const QByteArray kParticipantsQuery = QByteArrayLiteral(
+    "SELECT conversation_id, actor FROM participant\n"
+    "WHERE left_seq IS NULL AND conversation_id IN (%1)\n"
+    "ORDER BY conversation_id, joined_seq, actor COLLATE BINARY ASC");
+
+/// Blocks for one conversation, in manifest order.
+///
+/// Schema §3.2's `thread_order` view plus `body`, which the view does not carry —
+/// the view was specified as an ordering device, not a content one. The ordering
+/// is spelled out here rather than taken from the view so the ORDER BY that
+/// §1.2 calls a total order is visible at the call site, and so there is no
+/// question of which index SQLite chose.
+const QByteArray kBlocksQuery = QByteArrayLiteral(
+    "SELECT block_id, thread_id, body, author, revision, deleted, created_seq, last_changed_seq\n"
+    "FROM block WHERE conversation_id = ?1\n"
+    "ORDER BY thread_id, sort_key, block_id COLLATE BINARY ASC");
+
+/// Threads for one conversation, with their anchor.
+const QByteArray kThreadsQuery = QByteArrayLiteral(
+    "SELECT thread_id, anchor_block_id, created_seq FROM thread\n"
+    "WHERE conversation_id = ?1\n"
+    "ORDER BY thread_id COLLATE BINARY ASC");
+
+/// `read_state` is joined in C++ rather than in SQL.
+///
+/// Schema §3.1 says the inbox query spans two databases and therefore "CANNOT be a
+/// view", and gives it with `ATTACH`. This source keeps two separate connections —
+/// one per file, which is what makes "read state is never in the log" structural
+/// rather than a convention — so it cannot use the attached form. The trade is one
+/// extra round trip per list query, not per row: §3.3's N+1 warning is about
+/// per-row work, and none of this is per-row.
+QString placeholdersFor(int count)
+{
+    QString out;
+    for (int i = 0; i < count; ++i)
+        out += (i == 0 ? QStringLiteral("?") : QStringLiteral(",?"));
+    return out;
+}
+
+} // namespace
+
+StoreConversationSource::StoreConversationSource(EventStore &store,
+                                                 LocalTransport *transport,
+                                                 LocalStore &local,
+                                                 QObject *parent)
+    : ConversationSource(parent)
+    , m_store(store)
+    , m_transport(transport)
+    , m_local(local)
+{
+}
+
+StoreConversationSource::~StoreConversationSource() = default;
+
+void StoreConversationSource::setActor(const Actor &actor)
+{
+    if (m_actor == actor)
+        return;
+
+    m_actor = actor;
+
+    // Every visible fact about this source is keyed by the actor: the list is the
+    // conversations they are in, and unread is their cursor. A change of actor
+    // therefore changes both, so the list must re-read.
+    Q_EMIT conversationsChanged();
+}
+
+bool StoreConversationSource::markRead(const ConversationId &conversation)
+{
+    return markConversationRead(conversation);
+}
+
+bool StoreConversationSource::markConversationRead(const ConversationId &conversation)
+{
+    if (m_actor.isNull()) {
+        m_error = QStringLiteral("cannot mark read without a local actor");
+        return false;
+    }
+
+    const std::optional<Seq> visible = visibleSeqFor(conversation);
+    if (!visible.has_value()) {
+        // Not an error: §3.1's answer for a non-member is "not visible", and
+        // recording a cursor for a conversation you cannot see would be storing
+        // read state for content that was never sent.
+        m_error.clear();
+        return true;
+    }
+
+    if (!m_local.markSeen(m_actor, conversation, *visible)) {
+        // The store's own diagnosis is the useful one; repeating it here would only
+        // add a layer that has to be kept in step.
+        m_error = m_local.lastError();
+        return false;
+    }
+
+    m_error.clear();
+    Q_EMIT readStateChanged(conversation);
+    // The unread column of the wave list has changed. Not optional: without this the
+    // list keeps showing a conversation as unread after it has been read, which is
+    // the exact symptom that makes read state look broken.
+    Q_EMIT conversationsChanged();
+    return true;
+}
+
+QList<ConversationSummary> StoreConversationSource::conversations() const
+{
+    if (m_actor.isNull()) {
+        // Not an error and not a warning: an unset actor is a configuration state
+        // the caller can ask about with `actorIsNull()`. Returning nothing is the
+        // honest answer, because any conversation listed here would be attributed
+        // to an actor that does not exist.
+        m_error.clear();
+        return {};
+    }
+
+    if (!m_store.isOpen()) {
+        m_error = QStringLiteral("cannot list conversations: the event store is not open");
+        return {};
+    }
+
+    QSqlDatabase db = m_transport ? m_transport->connection() : QSqlDatabase();
+
+    QList<ConversationSummary> rows;
+
+    if (db.isValid()) {
+        QSqlQuery query(db);
+        query.prepare(QString::fromUtf8(kListQuery));
+        query.addBindValue(m_actor.address);
+
+        if (!query.exec()) {
+            m_error = QStringLiteral("conversation list query failed: %1").arg(query.lastError().text());
+            return {};
+        }
+        while (query.next()) {
+            ConversationSummary summary;
+            summary.id = ConversationId{query.value(0).toString()};
+            summary.title = query.value(1).toString();
+            summary.lastActivity = Seq{query.value(2).toLongLong()};
+            rows.append(summary);
+        }
+        m_error.clear();
+    } else {
+        // No transport, so no projection connection. `EventStore::conversations()`
+        // is the durable frontier and needs no projection — which makes this a real
+        // fallback rather than a stub, though the rows it yields have no title,
+        // because a title only exists in the projection.
+        for (const ConversationId &id : m_store.conversations()) {
+            ConversationSummary summary;
+            summary.id = id;
+            rows.append(summary);
+        }
+        m_error.clear();
+    }
+
+    // Participants, in one query for the whole page.
+    if (!rows.isEmpty() && db.isValid()) {
+        QSqlQuery participants(db);
+        participants.prepare(QString::fromUtf8(kParticipantsQuery)
+                                .replace("%1", placeholdersFor(rows.size()).toUtf8()));
+        for (const ConversationSummary &summary : rows)
+            participants.addBindValue(summary.id.value);
+
+        if (participants.exec()) {
+            while (participants.next()) {
+                const QString conversationId = participants.value(0).toString();
+                for (ConversationSummary &summary : rows) {
+                    if (summary.id.value == conversationId) {
+                        summary.participants.append(participants.value(1).toString());
+                        break;
+                    }
+                }
+            }
+        } else {
+            m_error = QStringLiteral("participant query failed: %1").arg(participants.lastError().text());
+        }
+    }
+
+    // Unread last, once per row: §6's comparison against this device's cursor.
+    for (ConversationSummary &summary : rows)
+        summary.unread = m_local.isUnreadIn(m_actor, summary.id, summary.lastActivity);
+
+    return rows;
+}
+
+std::optional<ConversationView> StoreConversationSource::conversation(const ConversationId &id) const
+{
+    if (m_actor.isNull()) {
+        m_error.clear();
+        return std::nullopt;
+    }
+
+    // §3.1 before anything else. A conversation this actor does not currently
+    // participate in must answer with nothing — not an empty view, and not an
+    // error, because "not visible" and "no content" must be indistinguishable to
+    // the caller.
+    if (!visibleSeqFor(id).has_value()) {
+        m_error.clear();
+        return std::nullopt;
+    }
+
+    if (!m_transport) {
+        m_error = QStringLiteral("cannot read conversation %1: no projection attached").arg(id.value);
+        return std::nullopt;
+    }
+
+    ConversationProjection &projection = m_transport->projectionFor(id);
+    if (!projection.lastError().isEmpty()) {
+        m_error = QStringLiteral("projection for %1 is unusable: %2")
+                      .arg(id.value, projection.lastError());
+        return std::nullopt;
+    }
+
+    const ProjectionState &state = projection.state();
+
+    ConversationView view;
+    view.id = state.conversation;
+    view.title = state.title;
+    view.creator = state.creator;
+    view.lastActivity = state.seqHighWater;
+
+    for (auto it = state.participants.cbegin(); it != state.participants.cend(); ++it) {
+        // Members only. A row kept after removal exists so "when did Bob leave" is
+        // answerable from replay (§1.4), and a left participant is not in the
+        // conversation.
+        if (it.value().isMember())
+            view.participants.append(it.key());
+    }
+
+    QSqlDatabase db = m_transport->connection();
+
+    // Threads first, so blocks can be attached to one and the ordering is the
+    // manifest's rather than the block query's incidental row order.
+    QHash<QString, int> threadIndex;
+    QSqlQuery threads(db);
+    threads.prepare(QString::fromUtf8(kThreadsQuery));
+    threads.addBindValue(id.value);
+    if (!threads.exec()) {
+        m_error = QStringLiteral("thread query failed for %1: %2").arg(id.value, threads.lastError().text());
+        return std::nullopt;
+    }
+    while (threads.next()) {
+        ThreadSummary thread;
+        thread.id = ThreadId{threads.value(0).toString()};
+        if (!threads.value(1).isNull())
+            thread.anchorBlock = BlockId{threads.value(1).toString()};
+        threadIndex.insert(thread.id.value, view.threads.size());
+        view.threads.append(thread);
+    }
+
+    QSqlQuery blocks(db);
+    blocks.prepare(QString::fromUtf8(kBlocksQuery));
+    blocks.addBindValue(id.value);
+    if (!blocks.exec()) {
+        m_error = QStringLiteral("block query failed for %1: %2").arg(id.value, blocks.lastError().text());
+        return std::nullopt;
+    }
+    while (blocks.next()) {
+        const QString threadId = blocks.value(1).toString();
+        const auto it = threadIndex.constFind(threadId);
+        if (it == threadIndex.constEnd()) {
+            // A block naming a thread row that does not exist. §1.4's foreign keys
+            // should make this impossible, so it is a real corruption rather than a
+            // case to tolerate: skipping the block silently would render a
+            // conversation that is missing content.
+            m_error = QStringLiteral("block %1 names thread %2, which has no row in conversation %3")
+                          .arg(blocks.value(0).toString(), threadId, id.value);
+            return std::nullopt;
+        }
+
+        BlockSummary block;
+        block.id = BlockId{blocks.value(0).toString()};
+        block.body = blocks.value(2).toString();
+        block.author = Actor{blocks.value(3).toString()};
+        block.revision = Revision{blocks.value(4).toLongLong()};
+        block.deleted = blocks.value(5).toInt() != 0;
+        view.threads[it.value()].blocks.append(block);
+    }
+
+    // §4.8: a thread whose last block is deleted "becomes empty and is discarded by
+    // the read model", even though its row survives for an anchor that may still name
+    // it. Rendering an empty thread would show an indentation with nothing in it.
+    //
+    // Counted over *live* blocks, not over rows. §4.8 also says content is retained,
+    // so a fully-tombstoned thread still has block rows and `ProjectionState::
+    // visibleThreads()` still lists it — a correct statement about that projection,
+    // which knows about tombstones rather than about display. Dropping it here is a
+    // rendering decision, so it is made here and commented as one.
+    //
+    // Safe for anchors: a thread that an anchor names has a reply in it, and a reply
+    // is not deleted just because its anchor was.
+    view.threads.erase(std::remove_if(view.threads.begin(), view.threads.end(),
+                                      [](const ThreadSummary &thread) {
+                                          return std::none_of(thread.blocks.cbegin(),
+                                                              thread.blocks.cend(),
+                                                              [](const BlockSummary &block) {
+                                                                  return !block.deleted;
+                                                              });
+                                      }),
+                       view.threads.end());
+
+    m_error.clear();
+    return view;
+}
+
+QString StoreConversationSource::describe() const
+{
+    // A diagnostic string, printed and never branched on.
+    return m_transport ? QStringLiteral("local event log (%1)").arg(m_store.path())
+                       : QStringLiteral("local event log, no projections (%1)").arg(m_store.path());
+}
+
+std::optional<Seq> StoreConversationSource::visibleSeqFor(const ConversationId &conversation) const
+{
+    if (!m_store.isOpen())
+        return std::nullopt;
+
+    QSqlDatabase db = m_transport ? m_transport->connection() : QSqlDatabase();
+
+    // Without a projection connection there is no membership check available, and
+    // answering "visible" without one would be exactly the server-sends-to-a-
+    // non-participant failure ADR 0002 exists to prevent. So: not visible.
+    if (!db.isValid())
+        return std::nullopt;
+
+    QSqlQuery query(db);
+    query.prepare(QStringLiteral(
+        "SELECT s.seq_high_water FROM conversation_state AS s\n"
+        "WHERE s.conversation_id = ?1\n"
+        "  AND EXISTS (SELECT 1 FROM participant AS p\n"
+        "              WHERE p.conversation_id = s.conversation_id AND p.actor = ?2\n"
+        "                AND p.left_seq IS NULL)"));
+    query.addBindValue(conversation.value);
+    query.addBindValue(m_actor.address);
+
+    if (!query.exec()) {
+        m_error = QStringLiteral("visibility query failed for %1: %2")
+                      .arg(conversation.value, query.lastError().text());
+        return std::nullopt;
+    }
+    if (!query.next())
+        return std::nullopt;
+
+    return Seq{query.value(0).toLongLong()};
+}
+
+} // namespace Wave

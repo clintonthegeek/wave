@@ -157,6 +157,27 @@ public:
     /// refusal or an empty view.
     virtual std::optional<ConversationView> conversation(const ConversationId &id) const = 0;
 
+    /// §6: records that this user has read `conversation` up to what they can see.
+    ///
+    /// On this interface, beside the reads, and not as a separate "read state"
+    /// seam. The reason is that `unread` is already computed behind this interface
+    /// by contract — so a caller that can ask "is this unread" and cannot say "I
+    /// have read it" would have to be handed the cursor too, and a widget holding
+    /// `last_seen_event_seq` is how read state ends up computed in a pane. T-110
+    /// makes the *semantics* precise; this is where the call goes.
+    ///
+    /// The default is a no-op returning true, so a source with no durable read
+    /// state (a stage-1 fixture, a read-only mount) behaves as "everything stays
+    /// unread" rather than refusing the call.
+    ///
+    /// Returns false when the cursor could not be advanced. Read state is local and
+    /// disposable, so a failure here is reported and never fatal.
+    virtual bool markRead(const ConversationId &conversation)
+    {
+        Q_UNUSED(conversation)
+        return true;
+    }
+
     /// A human-readable name for logs and diagnostics. **Never branch on this.**
     virtual QString describe() const = 0;
 

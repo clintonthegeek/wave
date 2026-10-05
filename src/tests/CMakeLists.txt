@@ -66,6 +66,14 @@ add_executable(tst_foundation tst_foundation.cpp)
 target_link_libraries(tst_foundation PRIVATE Wave::Store Qt6::Test)
 add_test(NAME tst_foundation COMMAND tst_foundation)
 
+# The read side over a real event log (T-102). Needs the store, because that is
+# where the log, the projections and `local.db` live — and the point of these tests
+# is that `StoreConversationSource` answers correctly from them.
+add_executable(tst_store_source tst_store_source.cpp)
+target_link_libraries(tst_store_source PRIVATE Wave::Store Qt6::Sql Qt6::Test)
+add_test(NAME tst_store_source COMMAND tst_store_source)
+set_tests_properties(tst_store_source PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_test(NAME tst_seam_guard
     COMMAND ${CMAKE_COMMAND}
         -DSOURCE_HEADERS=${CMAKE_SOURCE_DIR}/src/core/include

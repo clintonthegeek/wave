@@ -115,9 +115,18 @@ later stage may and may not change.
   skipped; dev/release builds; `--self-test` and an offscreen grab of the real
   window inspected. No conversation is created, read or rendered — T-103 does
   blocks, T-104 creates them.
-- [ ] **T-102 — Block model and local store.**
+- [x] **T-102 — Block model and local store.** **Done 2026-10-05.**
   Conversations, participants, blocks, anchors, read state — T-002's schema, with
-  all writes going through the event log.
+  all writes going through the event log. `LocalStore` holds `local.db` and §6's
+  monotonic `last_seen_event_seq`; `StoreConversationSource` reads projections and
+  answers `unread`/`markRead` behind ADR 0007's seam. `main.cpp` opens both stores
+  and takes its identity from `WAVE_ACTOR`. No writes originate in the UI yet —
+  T-104 adds them.
+  *Done when:* the wave list is real history, read state is per-actor and monotonic,
+  a non-participant sees nothing at all, and the shell has no storage link.
+  *Evidence:* 9/9 ctest targets; store-source 26 + shell 30 QtTest results, none
+  skipped; dev/release builds; `--self-test` exits 0 with an actor and 2 without;
+  an offscreen grab of the real window against a seeded store was inspected.
 - [ ] **T-103 — Read and render a conversation.**
   Manifest-plus-blocks rendering. Nesting replies as DOM is forbidden as the
   canonical shape; it may be a *rendering* of structure read from the event log.
@@ -136,9 +145,10 @@ later stage may and may not change.
 - [ ] **T-109 — Playback slider.**
   Crude: a slider from 0 to current sequence. Moving it replays to N and renders
   the result. Semantic playback is stage 8.
-- [ ] **T-110 — Read state as `last_seen_event_seq`.**
-  Per user, per conversation. An edit or a participant change marks a
-  conversation unread just as a new contribution does.
+- [~] **T-110 — Read state as `last_seen_event_seq`.** Storage and monotonicity
+  landed with T-102; this task owns the *semantics* end to end. Per user, per
+  conversation. An edit or a participant change marks a conversation unread just as
+  a new contribution does.
   *Done when:* editing an old block while a conversation is open bumps it unread
   for another user.
 - [ ] **T-111 — Rename a conversation.**

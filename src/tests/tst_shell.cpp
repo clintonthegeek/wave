@@ -130,6 +130,33 @@ public:
 
     void announceContentChange(const QString &id) { Q_EMIT conversationChanged(ConversationId{id}); }
 
+    /// Every `markRead` this source was asked for, in order.
+    QList<ConversationId> readMarks;
+    bool readSucceeds = true;
+
+    bool markRead(const ConversationId &conversation) override
+    {
+        readMarks.append(conversation);
+        return readSucceeds;
+    }
+
+    /// Gives `id` real content: one thread with one block. A conversation with no
+    /// view at all is "not visible", which §3.1 requires to look the same as one the
+    /// user cannot see — so a test about *opening* something needs actual content.
+    ConversationView &giveContent(const QString &id, const QString &title = QStringLiteral("Roadmap"))
+    {
+        ConversationView &view = mutateView(id);
+        view.title = title;
+        ThreadSummary thread;
+        thread.id = ThreadId{QStringLiteral("root")};
+        BlockSummary block;
+        block.id = BlockId{QStringLiteral("00000000-4000-4000-8000-000000000001")};
+        block.body = QStringLiteral("Something was said.");
+        thread.blocks.append(block);
+        view.threads.append(thread);
+        return view;
+    }
+
 private:
     QList<ConversationSummary> m_conversations;
     QHash<QString, ConversationView> m_views;
@@ -163,6 +190,12 @@ private Q_SLOTS:
     void openingProgrammaticallyMovesTheSelection();
     void closingClearsBothPanes();
     void renameIsReflectedWithoutRestart();
+
+    // --- read state, protocol §6 ---
+    void openingAConversationMarksItRead();
+    void openingAConversationWithNoContentDoesNotMarkItRead();
+    void closingAConversationDoesNotUnreadIt();
+    void contentArrivingForAnOpenConversationLeavesItUnread();
 
     // --- the two filters ---
     void inboxShowsOnlyUnread();
@@ -429,6 +462,96 @@ void TestShell::renameIsReflectedWithoutRestart()
                          .data(ConversationListModel::TitleRole)
                          .toString();
     QCOMPARE(row, QStringLiteral("Roadmap 2026"));
+}
+
+// ---------------------------------------------------------------------------
+// Read state, protocol §6
+// ---------------------------------------------------------------------------
+
+void TestShell::openingAConversationMarksItRead()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, true),
+    });
+    source.giveContent(id);
+
+    window.openConversationIn(ConversationId{id});
+
+    // §6: read state advances when the conversation is opened. Not when it is
+    // closed — that would leave a conversation unread for as long as it stayed open,
+    // which is the opposite of what the cursor means.
+    QVERIFY2(source.readMarks.size() == 1,
+             qPrintable(QStringLiteral("opening a conversation produced %1 markRead calls; it should produce exactly one")
+                            .arg(source.readMarks.size())));
+    QCOMPARE(source.readMarks.first().value, id);
+}
+
+void TestShell::openingAConversationWithNoContentDoesNotMarkItRead()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+
+    // In the list, but with no view: §3.1's "not visible" answer.
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, true),
+    });
+
+    window.openConversationIn(ConversationId{id});
+
+    // Recording a cursor for content this client was never sent would manufacture
+    // the exact state §6 says arises from an ACL change and must stay distinguishable.
+    QVERIFY2(source.readMarks.isEmpty(),
+             "a conversation the source has no view of was marked read, recording a cursor for content never sent");
+}
+
+void TestShell::closingAConversationDoesNotUnreadIt()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, true),
+    });
+    source.giveContent(id);
+
+    window.openConversationIn(ConversationId{id});
+    window.openConversationIn(std::nullopt);
+
+    // Closing is not reading backwards. `last_seen_event_seq` is a cursor, and §6
+    // makes advancing monotonic, so nothing here may move it.
+    QCOMPARE(source.readMarks.size(), 1);
+}
+
+void TestShell::contentArrivingForAnOpenConversationLeavesItUnread()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, true),
+    });
+    source.giveContent(id);
+
+    window.openConversationIn(ConversationId{id});
+    QCOMPARE(source.readMarks.size(), 1);
+
+    // New activity arrives for the conversation already on screen. The window must
+    // re-read it, and must *not* re-mark it read: activity you have not seen is
+    // exactly what §6 counts as news, and an open conversation is being written to
+    // more often than not.
+    source.giveContent(id, QStringLiteral("Roadmap (edited)"));
+    source.announceContentChange(id);
+
+    QVERIFY2(source.readMarks.size() == 1,
+             qPrintable(QStringLiteral("content arriving for an open conversation produced %1 markRead calls; it should not re-mark it read")
+                            .arg(source.readMarks.size())));
+    QVERIFY2(window.conversationPane()->renderedTitle() == QStringLiteral("Roadmap (edited)"),
+             qPrintable(QStringLiteral("the right pane still reads '%1' after the change")
+                            .arg(window.conversationPane()->renderedTitle())));
 }
 
 // ---------------------------------------------------------------------------

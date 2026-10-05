@@ -63,6 +63,14 @@ public:
     /// the right pane are set together, so they cannot disagree.
     void openConversationIn(const std::optional<ConversationId> &conversation);
 
+    /// §6: records that the open conversation has been read, by asking the source.
+    ///
+    /// Called when a conversation is *opened* — not when it is closed, and not when
+    /// the window loses focus. Marking on close would leave a conversation unread for
+    /// as long as it stayed open, which is the opposite of what the cursor means;
+    /// marking on focus-loss would mark conversations the user only glanced past.
+    void markCurrentConversationRead();
+
     ConversationSource *source() const { return m_source; }
 
     /// The status bar's current text. Exposed so a test asserts what the user is

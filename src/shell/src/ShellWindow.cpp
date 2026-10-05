@@ -152,14 +152,37 @@ void MainWindow::openConversationIn(const std::optional<ConversationId> &convers
     // because the conversation's existence is exactly what must not be revealed.
     m_conversation->setConversation(m_source ? m_source->conversation(*m_open)
                                              : std::nullopt);
+
+    // Read state advances on *opening*, and only when the conversation was actually
+    // visible. Marking a conversation that came back as not-visible would record a
+    // cursor for content this client was never sent, which is precisely the state
+    // §6 describes as arising from an ACL change and must not be manufactured.
+    if (m_conversation->hasConversation())
+        markCurrentConversationRead();
+}
+
+void MainWindow::markCurrentConversationRead()
+{
+    if (!m_source || !m_open)
+        return;
+
+    // A failure here is local, disposable and reported by the source's own
+    // `lastError()`; the window does not treat it as fatal and does not pretend it
+    // succeeded. Nothing else in the shell depends on the cursor having advanced.
+    m_source->markRead(*m_open);
 }
 
 void MainWindow::onSourceChanged()
 {
-    // The open conversation's content may have changed underneath us — a new
-    // block, an edited body, a renamed wave, a participant change. Re-reading is
-    // cheap and is what keeps the right pane from showing a stale view of a
-    // conversation that is still on screen.
+    // The open conversation's content may have changed underneath us — a new block,
+    // an edited body, a renamed wave, a participant change. Re-reading is cheap and
+    // is what keeps the right pane from showing a stale view of a conversation that
+    // is still on screen.
+    //
+    // Deliberately does **not** re-mark it read. Activity arriving for a
+    // conversation you already have open is exactly what §6 counts as news, and
+    // re-advancing here would make an open conversation permanently "read" while it
+    // is being written to. T-110's test is the one that pins that.
     if (m_open)
         m_conversation->setConversation(m_source ? m_source->conversation(*m_open)
                                                  : std::nullopt);

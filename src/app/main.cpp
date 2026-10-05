@@ -4,10 +4,14 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QDir>
 #include <QIcon>
+#include <QStandardPaths>
 
-#include "wave/ConversationSource.h"
-#include "wave/EmptyConversationSource.h"
+#include "wave/EventStore.h"
+#include "wave/LocalStore.h"
+#include "wave/LocalTransport.h"
+#include "wave/StoreConversationSource.h"
 #include "wave/shell/ShellWindow.h"
 
 namespace
@@ -40,6 +44,49 @@ QString displayName()
 #else
     return i18n("Wave");
 #endif
+}
+
+/// Where this installation keeps `wave.db` and `local.db`.
+///
+/// `QStandardPaths::AppDataLocation`, which resolves through the application name
+/// set above and is therefore already dev-isolated. Created if absent: this is the
+/// first version of the program to write anything, so somebody has to make the
+/// directory. A later stage may move it; nothing above this function should care.
+QString dataDirectory()
+{
+    const QString path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QDir().mkpath(path);
+    return path;
+}
+
+/// Who this client is.
+///
+/// Stage 1 is a single local user with no accounts and no server, so there is
+/// nothing to authenticate against — T-201 introduces users and sessions. What
+/// exists here is an *address*, and it has to be explicit rather than defaulted:
+///
+///   * Read state is keyed by actor (protocol §6), so an invented address would
+///     silently produce an empty inbox rather than an obvious failure.
+///   * A conversation's `@host` names its authoritative provider (§1.1), and the
+///     host is fixed at creation.
+///
+/// The value comes from `WAVE_ACTOR` so a developer can run two instances against
+/// one store as two different users — which is the only way to see the unread
+/// marker behave like a per-user thing before there are accounts. If it is unset the
+/// program says so and exits rather than inventing an identity.
+QString localActorAddress()
+{
+    const QString configured = qEnvironmentVariable("WAVE_ACTOR");
+    if (!configured.isEmpty())
+        return configured;
+
+    // No identity is not a state the program can paper over: with one, the wave list
+    // would be empty and the reason would not be visible anywhere.
+    qCritical().noquote()
+        << i18n("No local actor address configured. Set WAVE_ACTOR to something like 'me@example.net'.\n"
+                "Stage 1 has no accounts yet; an address is needed because read state is keyed by actor\n"
+                "(protocol §6) and a conversation's @host names its provider (§1.1).");
+    return QString();
 }
 
 } // namespace
@@ -79,15 +126,43 @@ int main(int argc, char *argv[])
     parser.addOption(selfTestOption);
     parser.process(app);
 
-    // The source is constructed here and outlives the window, which is the whole
-    // point of injecting it (ADR 0007): construction policy stays out of the widget
-    // layer, and T-102 replaces this one line with a store-backed source without
-    // touching the shell.
+    const QString actorAddress = localActorAddress();
+    if (actorAddress.isEmpty()) {
+        return 2;
+    }
+
+    // The stores, constructed here and outliving the window. This is the whole of
+    // ADR 0007's argument in one place: `waveshell` cannot open a database, and
+    // everything below is either a store or the wiring between them.
     //
-    // `EmptyConversationSource` rather than a placeholder list of fake waves. There
-    // is no conversation model until T-102 and no block rendering until T-103, and
-    // an invented conversation is indistinguishable from a real one on screen.
-    Wave::EmptyConversationSource source;
+    // `EventStore::open()` recovers every projection from verified history before
+    // returning, so a cache lost to a crash is rebuilt rather than trusted.
+    const QString dataPath = dataDirectory();
+
+    Wave::EventStore store(QDir(dataPath).filePath(QStringLiteral("wave.db")));
+    if (const auto failure = store.open()) {
+        qCritical().noquote() << i18n("Cannot open the wave database: %1", failure->reason);
+        return 3;
+    }
+
+    // `local.db` is read state and the snapshot cache. It is a separate file because
+    // §6 says read state is strictly local and never in the log — and it takes the
+    // *directory* rather than a path so it cannot be paired with another
+    // installation's `wave.db`.
+    Wave::LocalStore local(dataPath);
+    if (const auto failure = local.open()) {
+        qCritical().noquote() << i18n("Cannot open local state: %1", failure->reason);
+        return 4;
+    }
+
+    // The transport is the conversation model's way to reach the log. The window
+    // never sees it: at stage 1 nothing is written from the UI yet, so it is here to
+    // own the projections the source reads.
+    Wave::LocalTransport transport(store);
+    transport.setActor(Wave::Actor{actorAddress});
+
+    Wave::StoreConversationSource source(store, &transport, local);
+    source.setActor(Wave::Actor{actorAddress});
 
     Wave::MainWindow window(&source);
     window.show();
