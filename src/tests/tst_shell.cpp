@@ -207,6 +207,23 @@ public:
     /// Gives `id` real content: one thread with one block. A conversation with no
     /// view at all is "not visible", which §3.1 requires to look the same as one the
     /// user cannot see — so a test about *opening* something needs actual content.
+    /// Sets a block's revision, as the host would after an accepted edit.
+    ///
+    /// §4.6 increments it on every body replacement and on nothing else — a move does
+    /// not, which is ADR 0006's whole point about order and content being separate.
+    void advanceRevision(const QString &conversationId, const BlockId &block, Revision revision)
+    {
+        const auto view = m_views.find(conversationId);
+        if (view == m_views.end())
+            return;
+        for (ThreadSummary &thread : view->threads) {
+            for (BlockSummary &row : thread.blocks) {
+                if (row.id == block)
+                    row.revision = revision;
+            }
+        }
+    }
+
     ConversationView &giveContent(const QString &id, const QString &title = QStringLiteral("Roadmap"))
     {
         ConversationView &view = mutateView(id);
@@ -267,6 +284,11 @@ public:
         block.id = BlockId{QStringLiteral("0000%1-4000-4000-8000-000000000000").arg(n, 4, 16, QLatin1Char('0'))};
         block.body = body;
         block.author = Actor{QStringLiteral("clinton@waves.local")};
+        // §1.1: a block is at `FirstRevision` immediately after `block.insert`. The
+        // struct defaults to `NoRevision`, which means "does not exist" — so a fixture
+        // that leaves it alone has every block looking absent, and an edit asserts a
+        // revision the host never issued.
+        block.revision = FirstRevision;
         return block;
     }
 
@@ -322,7 +344,20 @@ private Q_SLOTS:
     void aLateAcceptanceWithdrawsThePendingBlock();
     void aLateAnswerForAnotherConversationIsIgnored();
 
-    // --- rendering blocks, T-103 ---
+    // --- editing a block, T-105 ---
+    void clickingABlockOpensAnEditorOnIt();
+    void theEditorStartsWithTheBlocksOwnText();
+    void committingSendsReplaceBodyWithTheRevisionOnScreen();
+    void committingASecondTimeSendsTheNewRevision();
+    void aStaleRevisionIsReportedAndNothingIsOverwritten();
+    void escapeAbandonsAnEditAndSendsNothing();
+    void aDeletedBlockCannotBeEdited();
+    void editingABlockThatIsNoLongerThereIsRefused();
+    void oneBlockIsEditedAtATime();
+    void closingTheConversationClosesTheEditor();
+    void aRejectedEditLeavesThePaneShowingWhatTheHostHolds();
+
+// --- rendering blocks, T-103 ---
     void rendersEveryBlockInManifestOrder();
     void rendersNothingButAnEmptyStateForANewConversation();
     void rendersAReplyIndentedUnderItsAnchor();
@@ -1083,6 +1118,272 @@ void TestShell::aLateAnswerForAnotherConversationIsIgnored()
     // and the reason `onSubmissionResolved` checks the conversation.
     QVERIFY2(window.conversationPane()->pendingCount() == 0,
              "switching conversations left a pending block from the previous one on screen");
+}
+
+// ---------------------------------------------------------------------------
+// Editing a block, T-105
+// ---------------------------------------------------------------------------
+
+void TestShell::clickingABlockOpensAnEditorOnIt()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("first"), QStringLiteral("second")});
+    window->openConversationIn(ConversationId{id});
+
+    QVERIFY2(!window->conversationPane()->editingBlock().has_value(),
+             "an editor is open before anything was clicked");
+
+    window->conversationPane()->beginEditing(BlockId{QStringLiteral("00000001-4000-4000-8000-000000000000")});
+
+    QVERIFY2(window->conversationPane()->editingBlock().has_value(),
+             "clicking a block did not open an editor; §4.6 has no other way to start an edit");
+}
+
+void TestShell::theEditorStartsWithTheBlocksOwnText()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("the original words")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId block{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    window->conversationPane()->beginEditing(block);
+
+    QVERIFY2(window->conversationPane()->body()->editingText() == QStringLiteral("the original words"),
+             qPrintable(QStringLiteral("the editor opened with '%1' rather than the block's own text")
+                            .arg(window->conversationPane()->body()->editingText())));
+}
+
+void TestShell::committingSendsReplaceBodyWithTheRevisionOnScreen()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("before")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId block{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    window->conversationPane()->beginEditing(block);
+    window->conversationPane()->commitEdit(block, QStringLiteral("after"));
+
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+    const OperationBatch &batch = shell.transport.submittedBatches.first();
+    QCOMPARE(batch.conversation.value, id);
+    QCOMPARE(batch.operations.size(), 1);
+
+    const auto *replace = std::get_if<ReplaceBody>(&batch.operations.first());
+    QVERIFY2(replace != nullptr, "an edit submitted something other than replace_body");
+    QCOMPARE(replace->block, block);
+    QCOMPARE(replace->body, QStringLiteral("after"));
+
+    // The whole of §4.6's conflict detection, and the whole of T-205: the revision sent
+    // is the one the user was shown. `FirstRevision` is 1 (§1.1), and a client that sent
+    // anything else would be asserting a belief about the block it had never been told.
+    QCOMPARE(replace->expectedRevision, FirstRevision);
+}
+
+void TestShell::committingASecondTimeSendsTheNewRevision()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("before")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId block{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+
+    window->conversationPane()->beginEditing(block);
+    window->conversationPane()->commitEdit(block, QStringLiteral("first edit"));
+    // The host applied it, so the block is now at revision 2 and the read model says so.
+    shell.source.advanceRevision(id, block, Revision{2});
+    shell.source.announceContentChange(id);
+
+    window->conversationPane()->beginEditing(block);
+    window->conversationPane()->commitEdit(block, QStringLiteral("second edit"));
+
+    QCOMPARE(shell.transport.submittedBatches.size(), 2);
+    const auto *second = std::get_if<ReplaceBody>(&shell.transport.submittedBatches.last().operations.first());
+    QVERIFY(second != nullptr);
+    QCOMPARE(second->expectedRevision, Revision{2});
+
+    // Not the first revision again. Sending the revision from the *first* read would make
+    // every second edit of the same session fail, which is the shape of "conflict
+    // detection" that looks careful and is simply broken.
+    QVERIFY2(second->expectedRevision != FirstRevision,
+             "the second edit in a session sent the revision of the first read");
+}
+
+void TestShell::aStaleRevisionIsReportedAndNothingIsOverwritten()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("before")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId block{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    window->conversationPane()->beginEditing(block);
+
+    // The host refuses: §4.6's stale revision, which is what stage 2 turns into a
+    // two-way conflict. T-205 owns that UI; T-105's job is that the refusal is *visible*
+    // and that nothing was overwritten.
+    shell.transport.rejectWith = {Rejected{Rejected::Reason::StaleRevision, QStringLiteral("stale")}};
+    shell.transport.acceptEverything = false;
+    window->conversationPane()->commitEdit(block, QStringLiteral("my version"));
+
+    QVERIFY2(!window->conversationPane()->composer()->errorText().isEmpty(),
+             "the host refused an edit as stale and the pane said nothing; a silent refusal is a lost paragraph");
+    QVERIFY2(window->conversationPane()->composer()->errorText().contains(
+                 QStringLiteral("Someone else")),
+             qPrintable(QStringLiteral("a stale revision is reported as '%1', which does not say what happened")
+                            .arg(window->conversationPane()->composer()->errorText())));
+}
+
+void TestShell::escapeAbandonsAnEditAndSendsNothing()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("original")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId block{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    window->conversationPane()->beginEditing(block);
+    window->conversationPane()->cancelEdit(block);
+
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "abandoning an edit submitted something; the body was never sent so nothing should have been");
+    QVERIFY2(!window->conversationPane()->editingBlock().has_value(),
+             "abandoning an edit left the editor open");
+    QVERIFY2(window->conversationPane()->displayedBody(block) == QStringLiteral("original"),
+             qPrintable(QStringLiteral("abandoning an edit changed the block to '%1'")
+                            .arg(window->conversationPane()->displayedBody(block))));
+}
+
+void TestShell::aDeletedBlockCannotBeEdited()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("doomed")});
+    view.threads[0].blocks[0].deleted = true;
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId block{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    QVERIFY2(!window->conversationPane()->body()->startEditing(block),
+             "a tombstone opened an editor, offering a control §4.6 must always refuse");
+    QVERIFY2(!window->conversationPane()->editingBlock().has_value(),
+             "editing a deleted block left an editor open");
+}
+
+void TestShell::editingABlockThatIsNoLongerThereIsRefused()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("present")});
+    window->openConversationIn(ConversationId{id});
+
+    window->conversationPane()->beginEditing(BlockId{QStringLiteral("0000ffff-4000-4000-8000-000000000000")});
+
+    QVERIFY2(!window->conversationPane()->editingBlock().has_value(),
+             "a block that is not on screen opened an editor, so the revision would have been invented");
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "editing a block that is not there submitted something");
+}
+
+void TestShell::oneBlockIsEditedAtATime()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("one"), QStringLiteral("two")});
+    window->openConversationIn(ConversationId{id});
+
+    window->conversationPane()->beginEditing(BlockId{QStringLiteral("00000000-4000-4000-8000-000000000000")});
+    window->conversationPane()->beginEditing(BlockId{QStringLiteral("00000001-4000-4000-8000-000000000000")});
+
+    // Exactly one editor, and it is the second block's. Two editors would make "which
+    // revision am I editing?" ambiguous, and §4.6's conflict detection needs one answer.
+    QCOMPARE(window->conversationPane()->body()->findChildren<QWidget *>(QStringLiteral("blockEditor")).size(), 1);
+    QVERIFY2(window->conversationPane()->editingBlock()->value == QStringLiteral("00000001-4000-4000-8000-000000000000"),
+             "the wrong block is being edited after clicking a second one");
+}
+
+void TestShell::closingTheConversationClosesTheEditor()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("one")});
+    window->openConversationIn(ConversationId{id});
+    window->conversationPane()->beginEditing(BlockId{QStringLiteral("00000000-4000-4000-8000-000000000000")});
+    QVERIFY(window->conversationPane()->editingBlock().has_value());
+
+    window->openConversationIn(std::nullopt);
+
+    // The editor's text belongs to a view that is closing. Left open it would reappear
+    // attached to whatever block took that row.
+    QVERIFY2(!window->conversationPane()->editingBlock().has_value(),
+             "closing the conversation left an editor open");
+    QCOMPARE(window->conversationPane()->body()->findChildren<QWidget *>(QStringLiteral("blockEditor")).size(), 0);
+}
+
+void TestShell::aRejectedEditLeavesThePaneShowingWhatTheHostHolds()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("what the host holds")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId block{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    window->conversationPane()->beginEditing(block);
+    shell.transport.acceptEverything = false;
+    window->conversationPane()->commitEdit(block, QStringLiteral("what I hoped for"));
+
+    // Not the client's optimistic text. A refused edit rendered as though it had landed is
+    // the exact confusion T-103 had to be careful about, and the pane has one rule about
+    // it: what is on screen is what the host holds.
+    QVERIFY2(window->conversationPane()->displayedBody(block) == QStringLiteral("what the host holds"),
+             qPrintable(QStringLiteral("after a refused edit the pane shows '%1'")
+                            .arg(window->conversationPane()->displayedBody(block))));
 }
 
 // ---------------------------------------------------------------------------

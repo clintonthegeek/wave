@@ -6,7 +6,9 @@
 #include <QFont>
 #include <QHash>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QPlainTextEdit>
 #include <QResizeEvent>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -74,6 +76,13 @@ void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
     // would have to re-derive indent levels and match blocks by id across a rebuild
     // anyway — which is more code for a list this small, and one more place for the
     // rendered state and the view to disagree.
+    // Any editor goes with its row: a re-render means the pane has already re-read, so
+    // an open editor is showing text from a view that no longer exists.
+    m_editor = nullptr;
+    m_editorRow = nullptr;
+    m_editorReplaced = nullptr;
+    m_editing.reset();
+
     while (m_layout->count() > 0) {
         QLayoutItem *item = m_layout->takeAt(0);
         if (QWidget *widget = item->widget()) {
@@ -294,6 +303,13 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth)
     // inside the anchor's widget to hold the reply.
     auto *row = new QWidget(this);
     row->setObjectName(QStringLiteral("blockRow"));
+    // Live rows are activatable; a tombstone is not, because §4.6 refuses an edit to it
+    // and a control that always fails is worse than no control. Wave dimmed and
+    // unclickable tombstones for the same reason.
+    if (!block.deleted) {
+        row->setCursor(Qt::IBeamCursor);
+        row->setToolTip(i18n("Click to edit this block."));
+    }
 
     auto *rowLayout = new QHBoxLayout(row);
     rowLayout->setContentsMargins(IndentPerLevel * depth, 4, 0, 4);
@@ -319,6 +335,9 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth)
     // that cannot be selected makes that impossible without a screenshot.
     body->setWordWrap(true);
     body->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    // Selectable, so a line can be copied out of a conversation — and *not* activatable:
+    // a label that both selects text and opens an editor makes clicking to copy open an
+    // editor instead, and T-105's whole affordance is a click.
     body->setTextInteractionFlags(Qt::TextSelectableByMouse);
     // `Minimum` vertically, and this is load-bearing rather than cosmetic.
     //
@@ -360,7 +379,167 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth)
     // disagreement an offscreen grab exists to catch.
     row->show();
 
+    // A tiny event filter rather than a `mousePressEvent` override on someone else's
+    // widget: `QWidget::mousePressEvent` is protected, so the only way to connect to it
+    // is to subclass — and subclassing a row we build and throw away every render is more
+    // machinery than the click is worth.
+    row->installEventFilter(this);
+    row->setProperty("blockId", block.id.value);
+
+    m_rows.insert(block.id.value, row);
     m_rendered.append(RenderedBlock{block.id, displayName(block.author), block.body, block.deleted, depth});
+}
+
+QWidget *ConversationBody::rowFor(const BlockId &block) const
+{
+    return m_rows.value(block.value, nullptr);
+}
+
+QString ConversationBody::displayedBody(const BlockId &block) const
+{
+    QWidget *row = rowFor(block);
+    if (!row)
+        return QString();
+    auto *label = row->findChild<QLabel *>(QStringLiteral("blockBody"));
+    return label ? label->text() : QString();
+}
+
+bool ConversationBody::startEditing(const BlockId &block)
+{
+    // One block at a time, always. Two editors would make "which revision am I editing?"
+    // ambiguous, and §4.6's conflict detection depends on there being one answer.
+    cancelEditing();
+
+    const auto entry = std::find_if(m_rendered.cbegin(), m_rendered.cend(),
+                                    [&block](const RenderedBlock &row) { return row.id == block; });
+    if (entry == m_rendered.cend())
+        return false;
+
+    // §4.6 refuses `replace_body` on a deleted block, so the affordance is not offered
+    // rather than offered and then refused. A control that always fails is worse than no
+    // control, and the tombstone is visibly struck through anyway.
+    if (entry->deleted)
+        return false;
+
+    QWidget *row = rowFor(block);
+    if (!row)
+        return false;
+
+    auto *label = row->findChild<QLabel *>(QStringLiteral("blockBody"));
+    if (!label)
+        return false;
+
+    // The editor takes the label's place in the row's own layout, so the block does not
+    // move and its indent is unchanged. Not a dialog: a dialog would be a message
+    // editor, and the point of editing a document is that you do not leave it.
+    m_editor = new QPlainTextEdit(row);
+    m_editor->setObjectName(QStringLiteral("blockEditor"));
+    m_editor->setPlainText(entry->body);
+    // Wrapped and scrollable, because a block whose text grows must grow with it. The
+    // row's height is measured in `relayoutRows`, so the block reflows instead of
+    // clipping — the same fix the read-only body needed.
+    m_editor->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    m_editor->setFixedHeight(m_editor->document()->size().height());
+    m_editor->installEventFilter(this);
+
+    auto *rowLayout = qobject_cast<QHBoxLayout *>(row->layout());
+    if (!rowLayout) {
+        delete m_editor;
+        m_editor = nullptr;
+        return false;
+    }
+
+    const int index = rowLayout->indexOf(label);
+    rowLayout->removeWidget(label);
+    rowLayout->insertWidget(index, m_editor);
+    m_editor->show();
+    m_editor->setFocus();
+    m_editor->selectAll();
+
+    m_editorReplaced = label;
+    m_editorRow = row;
+    m_editing = block;
+    return true;
+}
+
+void ConversationBody::cancelEditing()
+{
+    if (!m_editor)
+        return;
+
+    // Put the label back where it was. Deliberately silent: cancelling is not a
+    // submission, so nothing was sent and nothing has to be withdrawn.
+    if (m_editorRow && m_editorReplaced) {
+        auto *rowLayout = qobject_cast<QHBoxLayout *>(m_editorRow->layout());
+        if (rowLayout) {
+            const int index = rowLayout->indexOf(m_editor);
+            rowLayout->removeWidget(m_editor);
+            rowLayout->insertWidget(index < 0 ? rowLayout->count() : index, m_editorReplaced);
+            m_editorReplaced->show();
+        }
+    }
+
+    delete m_editor;
+    m_editor = nullptr;
+    m_editorRow = nullptr;
+    m_editorReplaced = nullptr;
+    m_editing.reset();
+
+    // The editor may have been taller than the label, so the row's fixed height is stale.
+    relayoutRows();
+}
+
+QString ConversationBody::editingText() const
+{
+    return m_editor ? m_editor->toPlainText() : QString();
+}
+
+bool ConversationBody::eventFilter(QObject *watched, QEvent *event)
+{
+    // Row clicks, via the property set above. Checked before the editor branch because a
+    // click inside the editor is a click on the row too, and must not open a second
+    // editor.
+    if (watched != m_editor && watched->parent() == m_editor)
+        return QWidget::eventFilter(watched, event);
+
+    if (event->type() == QEvent::MouseButtonPress && watched != m_editor) {
+        auto *widget = qobject_cast<QWidget *>(watched);
+        if (widget && widget->property("blockId").isValid()) {
+            const QString id = widget->property("blockId").toString();
+            const BlockId block{id};
+            const auto entry = std::find_if(m_rendered.cbegin(), m_rendered.cend(),
+                                            [&block](const RenderedBlock &row) { return row.id == block; });
+            if (entry != m_rendered.cend() && !entry->deleted)
+                Q_EMIT blockActivated(block);
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+    if (watched != m_editor || event->type() != QEvent::KeyPress || !m_editing.has_value())
+        return QWidget::eventFilter(watched, event);
+
+    auto *key = static_cast<QKeyEvent *>(event);
+
+    // Enter commits, Shift+Enter breaks the line. A block is one paragraph in Wave's
+    // model, so committing on Enter is right; the escape hatch is a modifier rather than
+    // a different gesture.
+    const bool isReturn = key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter;
+    if (isReturn && !(key->modifiers() & Qt::ShiftModifier)) {
+        const BlockId block = *m_editing;
+        const QString body = m_editor->toPlainText();
+        cancelEditing();
+        Q_EMIT editCommitted(block, body);
+        return true;
+    }
+
+    if (key->key() == Qt::Key_Escape) {
+        const BlockId block = *m_editing;
+        cancelEditing();
+        Q_EMIT editCancelled(block);
+        return true;
+    }
+
+    return QWidget::eventFilter(watched, event);
 }
 
 } // namespace Wave

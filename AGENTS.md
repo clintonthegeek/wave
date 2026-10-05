@@ -5,7 +5,7 @@
 >
 > **State of the world:** see [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md).
 > Stage 0 passed its gate and T-008 repaired the foundations; stage 1 is under
-> way. **Next task: T-105.** New here: read [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
+> way. **Next task: T-106.** New here: read [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
 
 ---
 

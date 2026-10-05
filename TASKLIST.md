@@ -145,8 +145,13 @@ later stage may and may not change.
   *Evidence:* shell 58 QtTest results, none skipped; 9/9 ctest; dev/release builds;
   a contribution composed through the real window was read back out of the seeded log
   and an offscreen grab inspected.
-- [ ] **T-105 — Edit an existing block.**
-  Click any block, edit it. `ReplaceBody(expected_revision, body)`.
+- [x] **T-105 — Edit an existing block.** **Done 2026-10-05.**
+  Click any block, edit it. `ReplaceBody(expected_revision, body)`. The editor opens
+  *in place* and the pane owns the revision, because `expected_revision` is what the
+  user was shown and only the pane knows which read produced it.
+  *Done when:* Enter commits, Escape abandons without sending, a stale revision is
+  reported rather than silently dropped, and a tombstone offers no editor at all.
+  *Evidence:* shell 69 QtTest results, none skipped; 9/9 ctest; dev/release builds.
 - [ ] **T-106 — Inline replies anchored to block ids.**
   Insert a reply attached to a specific block — never a character offset.
   *Done when:* inserting text before the anchor block does not detach the reply.

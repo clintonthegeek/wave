@@ -116,6 +116,10 @@ void ConversationPane::buildUi()
     //
     // Below the scroll area, above nothing: a conversation is a document you write in,
     // and the field does not scroll away with the content.
+    connect(m_body, &ConversationBody::blockActivated, this, &ConversationPane::beginEditing);
+    connect(m_body, &ConversationBody::editCommitted, this, &ConversationPane::commitEdit);
+    connect(m_body, &ConversationBody::editCancelled, this, &ConversationPane::cancelEdit);
+
     m_composer = new ConversationComposer(nullptr, m_openPage);
     m_composer->setObjectName(QStringLiteral("conversationComposer"));
     connect(m_composer, &ConversationComposer::sendRequested,
@@ -239,6 +243,93 @@ void ConversationPane::onSubmissionResolved(const ConversationId &conversation, 
     m_composer->reportError(reason);
 }
 
+std::optional<Revision> ConversationPane::revisionFor(const BlockId &block) const
+{
+    if (!m_view.has_value())
+        return std::nullopt;
+
+    // Searched in the view, not cached. A cached revision is the number the user was
+    // shown, and it must be that number and no other: §4.6's whole conflict detection is
+    // a client asserting what it believed, and a revision kept across a re-read would be
+    // asserting something stale while looking precise.
+    for (const ThreadSummary &thread : m_view->threads) {
+        for (const BlockSummary &row : thread.blocks) {
+            if (row.id == block)
+                return row.revision;
+        }
+    }
+    return std::nullopt;
+}
+
+void ConversationPane::beginEditing(const BlockId &block)
+{
+    if (!m_writer) {
+        m_composer->reportError(i18n("This client is read-only."));
+        return;
+    }
+
+    // The revision is taken *before* the editor opens, because the editor is where the
+    // user stops looking at the view. Taking it afterwards would record whatever the view
+    // says now, which is a different and weaker claim.
+    const std::optional<Revision> revision = revisionFor(block);
+    if (!revision.has_value()) {
+        m_composer->reportError(i18n("That block is no longer here, so it cannot be edited."));
+        return;
+    }
+
+    if (!m_body->startEditing(block)) {
+        m_composer->reportError(i18n("A deleted block cannot be edited (§4.8), though its replies still resolve."));
+        return;
+    }
+
+    m_editing = block;
+    m_editingRevision = revision;
+    m_composer->reportError(QString());
+}
+
+void ConversationPane::cancelEdit(const BlockId &)
+{
+    m_editing.reset();
+    m_editingRevision.reset();
+}
+
+void ConversationPane::commitEdit(const BlockId &block, const QString &body)
+{
+    const std::optional<Revision> revision = m_editingRevision;
+    const std::optional<ConversationId> conversation = m_view.has_value()
+                                                           ? std::optional<ConversationId>(m_view->id)
+                                                           : std::nullopt;
+    m_editing.reset();
+    m_editingRevision.reset();
+
+    if (!m_writer || !conversation.has_value() || !revision.has_value()) {
+        m_composer->reportError(i18n("That edit could not be sent, so it was not applied."));
+        return;
+    }
+
+    if (!m_writer->replaceBody(*conversation, block, *revision, body)) {
+        // §4.6's conflict, at stage 1, is a rejection with no negotiation: the honest
+        // report is *why*, and T-205 is what turns it into a conflict the user can resolve.
+        // Nothing is re-rendered, so the pane still shows what the host holds — which is
+        // the thing the user has to decide about.
+        m_composer->reportError(m_writer->lastWasAStaleRevision()
+                                   ? i18n("Someone else changed this block first. Nothing was overwritten; "
+                                          "your text is still in the conversation below.")
+                                   : m_writer->lastError());
+        return;
+    }
+
+    m_composer->reportError(QString());
+    // The source's change signal re-renders. Waiting for it rather than rendering here
+    // means the block on screen is the one the host holds, not the one the client hoped
+    // for — and it is the same rule as everywhere else in this pane.
+}
+
+QString ConversationPane::displayedBody(const BlockId &block) const
+{
+    return m_body->displayedBody(block);
+}
+
 QList<RenderedBlock> &ConversationPane::pendingFor(const ConversationId &id)
 {
     return m_pending[id.value];
@@ -352,8 +443,13 @@ void ConversationPane::showNothing()
     // reachable by scrolling, and "nothing is open" with the last conversation's
     // blocks still in the widget tree is a bug waiting to be seen.
     //
-    // Pending blocks go too. A pending block belongs to a conversation, and the
-    // conversation is gone.
+    // An open editor goes with the page. Its text belongs to a view that is closing, and
+    // left open it would reappear attached to whatever block took that row — the same
+    // class of bug as a pending block belonging to a conversation that has gone.
+    m_body->cancelEditing();
+    m_editing.reset();
+    m_editingRevision.reset();
+
     // Pending blocks are *not* dropped: a submission outlives the conversation being on
     // screen, and its late answer has to find the copy to withdraw. They are keyed by
     // conversation precisely so this is safe — nothing renders them because nothing is

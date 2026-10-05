@@ -5,12 +5,11 @@ New here: [ONBOARDING.md](ONBOARDING.md).
 
 ## Current focus
 
-**2026-10-05 — T-104 writes: a contribution can be composed, sent and read back.**
-`ConversationWriter` (wavecore) assembles the operation, `ConversationComposer` is the
-input, and the pane renders the block *before* the host answers — so stage 2 widens the
-same code path rather than rewriting it. **9/9 ctest targets pass; shell 58, store-source
-29, mainwindow 6, seams 13, event-log 40 and foundation 31 QtTest results pass with none
-skipped; dev/release builds pass.** **Next is T-105**, editing a block.
+**2026-10-05 — T-105 edits blocks in place.** Clicking a block opens an editor where it
+sits, and committing sends `ReplaceBody(expected_revision, body)` with the revision the
+pane recorded from the read that produced the display. **9/9 ctest targets pass; shell 69,
+store-source 29, mainwindow 6, seams 13, event-log 40 and foundation 31 QtTest results
+pass with none skipped; dev/release builds pass.** **Next is T-106**, inline replies.
 
 ## Decisions in force
 

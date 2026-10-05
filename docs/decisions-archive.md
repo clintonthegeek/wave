@@ -637,3 +637,64 @@ the replies still indented beneath.
 What this does *not* establish: nothing can yet be edited, replied to or deleted — T-105
 through T-107 own those — and the optimistic path's *late* half is exercised only against
 a transport that deliberately does not answer, not against a real one.
+
+## 2026-10-05 — T-105: the revision is what the user was shown, so the pane owns it
+
+Editing opens an editor **in place**, in the block's own row, and `ReplaceBody(expected_
+revision, body)` carries a revision the pane looked up in the `ConversationView` that
+produced the display. Three decisions sit behind that, and each is a place the obvious
+implementation is wrong.
+
+**The pane holds the revision, not the body.** `ConversationBody` emits `editCommitted`
+with a block and a body and no revision, because the revision is the *host's* answer
+about what the user was shown and only the pane knows which read produced it. A body that
+cached its own revision would be asserting something across re-reads that it cannot
+actually know, and the assertion is precisely what §4.6's conflict detection is built on.
+
+**The revision is taken when the editor opens, not when the edit is committed.** The
+editor is where the user stops looking at the view. Taking it afterwards would record
+whatever the view says *now* — a different and much weaker claim — and is the shape of
+"conflict detection" that looks careful and is broken.
+
+**It is searched in the view, never cached across a read.** A cached revision is a number
+from an earlier view; a stale one is stale while looking precise. The test that pins this
+is `committingASecondTimeSendsTheNewRevision`: after an accepted edit the host has issued
+revision 2, and sending revision 1 again would make every second edit of a session fail.
+
+A tombstone offers **no editor at all**. §4.6 refuses `replace_body` on a deleted block,
+so a control that is always refused is worse than no control — and the strike-through
+already says why. This is the one place where refusing locally is better than submitting
+and reporting, and the difference is that a tombstone can never succeed while other
+rejections might.
+
+A rejected edit is reported by *kind*, not by code: `StaleRevision` becomes "someone else
+changed this block first", because T-205's job is to make that a conflict the user can
+resolve and "the host rejected this operation (code 6)" is not a sentence. Nothing is
+re-rendered on refusal, so the pane keeps showing what the host holds — the same rule
+everywhere else in this pane, and the thing a refused edit would most naturally violate.
+
+Two harness faults, both the shape this repo keeps hitting:
+
+- `BlockSummary::revision` defaults to `NoRevision`, which *means "does not exist"*. A
+  fixture that left it alone made every block look absent and the first revision test
+  failed on an assertion about a revision the host never issued. §1.1 puts a block at
+  `FirstRevision` immediately after `block.insert`, so the fixture now says so.
+- The first pass called `emit blockActivated(...)` from a test, which needs the signal to
+  be public and says nothing about the real path. The pane's `beginEditing` /
+  `commitEdit` / `cancelEdit` are public because they *are* real operations — anything
+  that knows which block a user means can use them — and the click path is a thin slot
+  that calls them, so the test and the click take the same road.
+
+Editing is deliberately **not** optimistic. The composer's contribution is rendered before
+the host answers because a paragraph the user just typed must not disappear into a round
+trip; an edit of existing content has no such need, and rendering the client's hoped-for
+text while the host holds something else is the confusion T-103 had to be careful about.
+So the pane waits for the source's change signal and shows what the host holds.
+
+Validation: dev configure and build with -j 10, all 9 ctest targets passed; tst_shell 69
+(up from 58), tst_store_source 29, tst_mainwindow 6, tst_seams 13, tst_eventlog 40,
+Foundation 31, zero failures or skips. Release configured and built with -j 10.
+
+What this does *not* establish: nothing can be replied to or deleted yet (T-106, T-107),
+and the stale-revision path is exercised against a transport that refuses on demand — no
+real conflict has occurred, because there is only one client.

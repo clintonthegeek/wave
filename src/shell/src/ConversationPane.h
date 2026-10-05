@@ -114,8 +114,46 @@ public:
     /// a user who loses nothing can retry.
     void submitContribution(const QString &body);
 
+    /// The block currently being edited, or nothing.
+    std::optional<BlockId> editingBlock() const { return m_editing; }
+
+    /// Opens `block` for editing, recording the revision the view holds for it.
+    ///
+    /// Public because it is a real operation and not a test affordance: the body's click
+    /// calls it, and so can anything else that knows which block a user means.
+    void beginEditing(const BlockId &block);
+
+    /// Commits an edit with `body`, sending §4.6's
+    /// `ReplaceBody(expected_revision, body)` for the revision recorded by
+    /// `beginEditing`.
+    ///
+    /// Takes the block explicitly rather than reading `m_editing`, because the commit
+    /// *ends* the edit and a caller that forgot which block it was editing would then be
+    /// committing to nothing — silently, which is the failure mode this whole feature is
+    /// about avoiding.
+    void commitEdit(const BlockId &block, const QString &body);
+
+    /// Abandons an edit. Nothing was sent, so nothing is withdrawn.
+    void cancelEdit(const BlockId &block);
+
+    /// The text shown for `block`, or nothing if it is not on screen.
+    QString displayedBody(const BlockId &block) const;
+
 private:
     ConversationWriter *m_writer = nullptr;
+
+    /// The revision of the block being edited, as last read.
+    ///
+    /// Held here and nowhere else, and this is the whole of §4.6's conflict detection:
+    /// `expected_revision` is what the user was shown, so it has to come from the view
+    /// that was rendered — not from a counter, and not from a revision the widget
+    /// invented. A default of `NoRevision` here would be a client asserting the block
+    /// does not exist, and the host would correctly reject it.
+    std::optional<Revision> m_editingRevision;
+
+    /// The block being edited, or nothing. Present so a test can assert that an editor
+    /// is open, and so a re-render knows there is one to close.
+    std::optional<BlockId> m_editing;
 
     void buildUi();
     void showNothing();
@@ -123,6 +161,16 @@ private:
     /// Re-renders committed blocks plus every pending one. Called after either changes,
     /// so the two can never disagree about what is on screen.
     void renderBody();
+
+    /// Slots for the body's signals. Thin, and named separately from the public entry
+    /// points so the wiring is visible where it happens.
+    void onBlockActivated(const BlockId &block);
+    void onEditCommitted(const BlockId &block, const QString &body);
+    void onEditCancelled(const BlockId &block);
+
+    /// The revision the open view holds for `block`, or nothing when the block is not on
+    /// screen. §4.6's `expected_revision` comes from here and nowhere else.
+    std::optional<Revision> revisionFor(const BlockId &block) const;
 
     /// A submission for `conversation` has been answered. Withdraws the optimistic
     /// block and reports `reason`, or clears the error when it is empty.

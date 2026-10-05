@@ -9,6 +9,7 @@
 #include <QWidget>
 
 class QLabel;
+class QPlainTextEdit;
 class QVBoxLayout;
 class QWidget;
 
@@ -98,6 +99,47 @@ public:
     /// number attached.
     int maxDepth() const;
 
+    /// Puts `block` into edit mode, in place, with its current body.
+    ///
+    /// In place rather than in a separate box because that is the whole of what made
+    /// Wave feel like a shared document rather than a chat log: you clicked the sentence
+    /// and typed in it. A dialog with the block in it would be a message editor.
+    ///
+    /// Returns false for a block that is not on screen or is a tombstone. §4.6 rejects
+    /// `replace_body` on a deleted block, so offering the affordance would be offering
+    /// something the host must refuse.
+    bool startEditing(const BlockId &block);
+
+    /// Leaves edit mode without emitting anything. Used when the conversation closes or
+    /// is re-read, where an in-flight edit has already been answered or abandoned.
+    void cancelEditing();
+
+    /// The block being edited, or nothing.
+    std::optional<BlockId> editingBlock() const { return m_editing; }
+
+    /// The text currently in the editor, for a caller that needs it before the edit
+    /// resolves. Empty when nothing is being edited.
+    QString editingText() const;
+
+    /// The body text shown for `block`, or nothing if it is not on screen. So a test can
+    /// assert what the pane *displays* rather than what it was handed.
+    QString displayedBody(const BlockId &block) const;
+
+Q_SIGNALS:
+    /// The user clicked a live block. Wave opened the blip on a single click, and the
+    /// pane decides whether that means "edit" — which it does at stage 1, because there
+    /// is nothing else a click could mean yet.
+    void blockActivated(const Wave::BlockId &block);
+
+    /// The user committed an edit. Carries the block and its new body; the pane supplies
+    /// the revision, because the revision is the *host's* answer about what the user was
+    /// shown and only the pane knows which read produced it.
+    void editCommitted(const Wave::BlockId &block, const QString &body);
+
+    /// The user abandoned an edit with Escape. Not an error and not a submission: the
+    /// body was never sent, so nothing is withdrawn.
+    void editCancelled(const Wave::BlockId &block);
+
 protected:
     /// The width changed, so every wrapped body has to be re-measured.
     ///
@@ -110,11 +152,31 @@ private:
     /// Appends one block's row to the flat layout, indented by `depth`.
     void appendBlock(const BlockSummary &block, int depth);
 
+    /// The row widget showing `block`, or nothing.
+    QWidget *rowFor(const BlockId &block) const;
+
+    /// Handles Enter to commit and Escape to cancel inside the editor.
+    ///
+    /// An event filter rather than a signal: neither `QPlainTextEdit` nor `QTextEdit`
+    /// emits `returnPressed` — that is a `QLineEdit` signal — and this is the same
+    /// arrangement the composer uses.
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
     /// Re-measures every wrapped body at the width actually available.
     void relayoutRows();
 
     QVBoxLayout *m_layout = nullptr;
     QList<RenderedBlock> m_rendered;
+    /// Rows by block id, so an edit can find the row it belongs to. Keyed by identity for
+    /// the same reason the pending blocks are keyed by conversation: a row index is
+    /// invalidated by any re-render, and the block it pointed at is not.
+    QHash<QString, QWidget *> m_rows;
+    /// The live editor, or nothing. Held so `cancelEditing` and the commit path do not
+    /// have to search for it, and so exactly one block can be in edit mode.
+    QPlainTextEdit *m_editor = nullptr;
+    QWidget *m_editorRow = nullptr;
+    QLabel *m_editorReplaced = nullptr;
+    std::optional<BlockId> m_editing;
 };
 
 } // namespace Wave
