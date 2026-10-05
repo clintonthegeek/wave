@@ -116,6 +116,24 @@ public:
     /// interpreted here, not in the GUI, because the code is the writer's to read.
     bool lastWasAStaleRevision() const { return m_lastWasStaleRevision; }
 
+    /// §4.2: `conversation.rename { title }`.
+    ///
+    /// The cheapest operation in the protocol and the cheapest proof that a conversation
+    /// is an object rather than a stream: a rename is not a block, not a reply and not
+    /// content, yet it has to move the title in the header *and* in the wave list, and
+    /// §4.2 makes it owner-only while `AppendBlock` is not. A wave you can name is a
+    /// different object from a mailbox you receive into.
+    ///
+    /// §4.2 says last write wins by `seq` with no merge, so there is no
+    /// `expected_revision` here — unlike `replaceBody`, and deliberately: renaming is not
+    /// concurrently editable, and pretending otherwise would invent a conflict this
+    /// operation does not have.
+    ///
+    /// An empty title is *not* special-cased into a fallback. §4.2's precondition is the
+    /// owner's and nothing else, and a conversation that has never been renamed has an
+    /// empty title (T-102's note); renaming it back to empty means exactly that.
+    bool rename(const ConversationId &conversation, const QString &title);
+
     /// §4.8: `block.set_deleted { block_id, deleted }`.
     ///
     /// One method taking the flag rather than a `delete` and a `restore`, because §4.8 is

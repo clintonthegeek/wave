@@ -10,6 +10,8 @@
 
 #include <QFont>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMouseEvent>
 #include <QScrollArea>
 #include <QStackedWidget>
 #include <QVBoxLayout>
@@ -36,6 +38,25 @@ ConversationPane::ConversationPane(QWidget *parent)
 }
 
 ConversationPane::~ConversationPane() = default;
+
+bool ConversationPane::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_title && event->type() == QEvent::MouseButtonRelease) {
+        auto *mouse = static_cast<QMouseEvent *>(event);
+        if (mouse->button() == Qt::LeftButton) {
+            // Only a press that started on the title counts. A drag that began in the body
+            // and finished here has selected something, and turning that into a rename would
+            // throw the selection away and put an editor on screen.
+            if (m_title->rect().contains(mouse->position().toPoint())
+                && mouse->position().toPoint()
+                       == QPoint(m_title->mapFromGlobal(mouse->globalPosition().toPoint()))) {
+                beginRename();
+                return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
 
 void ConversationPane::buildUi()
 {
@@ -74,7 +95,20 @@ void ConversationPane::buildUi()
     // conversation pane is the flexible one, and a title is not a layout
     // decision.
     m_title->setWordWrap(true);
+    // Click to rename. The title is also the conversation's identity, so this is where a
+    // user reaches for it, and the pointing-hand cursor is what makes that legible before
+    // the click happens.
+    //
+    // An event filter rather than a subclass, for the same reason `ConversationBody` uses
+    // one: `QLabel::mousePressEvent` is protected, so connecting to it means subclassing a
+    // widget this file builds and throws away — more machinery than one click is worth.
+    //
+    // The click is consumed so a click does not begin a text selection instead of a rename.
+    // Dragging still selects, which is how a title gets copied.
     m_title->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_title->setCursor(Qt::PointingHandCursor);
+    m_title->setToolTip(i18n("Click to rename this wave."));
+    m_title->installEventFilter(this);
 
     m_participants = new QLabel(m_openPage);
     m_participants->setObjectName(QStringLiteral("conversationParticipants"));
@@ -147,6 +181,21 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
         showNothing();
         return;
     }
+
+    // A re-read closes an open rename editor, and it closes it **first**.
+    //
+    // The order is load-bearing. `cancelRename` puts back `m_titleBeforeRename`, so calling
+    // it after setting the title would overwrite the log's answer with the name the user was
+    // looking at before they started typing — and a re-read caused by somebody else's rename
+    // would then be silently discarded. The editor has to go before the new title lands,
+    // not after it.
+    //
+    // It closes because the view *is* the log's answer and this is now that answer. An
+    // editor left open over it would let the next thing the user typed rename the wave back,
+    // which is not a conflict they chose.
+    if (m_renameField)
+        cancelRename();
+    m_renameError.clear();
 
     // §4.2: a conversation that has never been renamed has an empty title. Saying
     // "Untitled" here would be a display convention the log does not share, and
@@ -398,6 +447,137 @@ void ConversationPane::commitReply(const BlockId &anchor, const QString &body)
     }
 
     m_composer->reportError(QString());
+}
+
+void ConversationPane::beginRename()
+{
+    if (!m_view.has_value())
+        return;
+    // One editor at a time, and never over an open one: `beginRename` on a pane that is
+    // already renaming would otherwise leave two fields with the old one orphaned in the
+    // layout, taking up the height of a line and answering to nothing.
+    if (m_renameField)
+        return;
+
+    m_titleBeforeRename = m_title->text();
+
+    m_renameField = new QLineEdit(m_title->parentWidget());
+    m_renameField->setObjectName(QStringLiteral("conversationTitleField"));
+    m_renameField->setText(m_titleBeforeRename);
+    m_renameField->selectAll();
+    m_renameField->setToolTip(i18n("Rename this wave. Enter confirms, Escape abandons."));
+    // Shown, like every other widget built here with a visible parent — `addWidget` does
+    // not show it, and a hidden line edit is a rename affordance that cannot be typed into.
+    m_renameField->show();
+
+    // Swapped in the title's *own slot*, with `replaceWidget`, so the header does not grow a
+    // line while it is being edited and the editor does not appear at the bottom of it.
+    //
+    // The first version inserted the editor after the title and then removed the title from
+    // the layout — and nothing put it back when the edit ended. The label was left a floating
+    // child of the header at its last geometry, drawn *on top of* the participants line. An
+    // offscreen grab showed two titles overlapping; nothing asserted on it, because every test
+    // asked the pane what the title was rather than what the screen looked like.
+    //
+    // `replaceWidget` puts the editor exactly where the title was and hands the title back, so
+    // undoing it is the same call in reverse rather than a second piece of index arithmetic
+    // that has to agree with the first.
+    auto *layout = qobject_cast<QVBoxLayout *>(m_title->parentWidget()->layout());
+    Q_ASSERT_X(layout != nullptr,
+               "beginRename",
+               "the title's parent has no box layout, so the title cannot be swapped in its "
+               "own slot and the editor would be appended at the bottom of the header");
+    if (!layout)
+        return;
+    layout->replaceWidget(m_title, m_renameField);
+    m_title->hide();
+
+    m_renameField->setFocus();
+
+    // Commit and abandon, on the same keys as every editor in this pane: Enter sends,
+    // Escape does not. A separate "Done" button would be one more affordance to explain and
+    // one more thing to get wrong when the user reaches for the keyboard.
+    connect(m_renameField, &QLineEdit::returnPressed, this, [this] {
+        const QString typed = m_renameField->text();
+        commitRename(typed);
+    });
+    connect(m_renameField, &QLineEdit::editingFinished, this, [this] {
+        // Focus leaving the field is not a commit. It is the user clicking elsewhere, and
+        // a rename they did not press Enter on should not be sent — but if they *pressed*
+        // Enter, `commitRename` has already taken the field away and this connection died
+        // with it, so the two cases cannot both fire.
+        if (m_renameField)
+            cancelRename();
+    });
+}
+
+void ConversationPane::cancelRename()
+{
+    if (!m_renameField)
+        return;
+
+    QLineEdit *field = m_renameField;
+    // Nulled first, so anything re-entering through `beginRename` or `editingFinished`
+    // while the field is on its way out sees no field and does nothing. That is not
+    // defensive: `deleteLater` means the field is alive and still has focus for the rest of
+    // this event-loop turn.
+    m_renameField = nullptr;
+
+    // The title goes back into the editor's slot. Not merely shown: `beginRename` took the
+    // title *out* of the layout, and a widget that is not in a layout is positioned by
+    // nothing and painted over whatever happens to be there.
+    if (auto *layout = qobject_cast<QVBoxLayout *>(m_title->parentWidget()->layout()))
+        layout->replaceWidget(field, m_title);
+    field->deleteLater();
+    m_title->show();
+
+    // Nothing was sent, so nothing is withdrawn. The title goes back to what was on screen
+    // when the edit began — not to `m_view->title`, which is the same string today and a
+    // different one the moment a re-read lands mid-edit.
+    m_title->setText(m_titleBeforeRename);
+}
+
+void ConversationPane::commitRename(const QString &title)
+{
+    if (!m_view.has_value())
+        return;
+    if (!m_renameField) {
+        m_renameError = i18n("No title is being edited, so nothing was renamed.");
+        return;
+    }
+
+    const ConversationId conversation = m_view->id;
+    const QString before = m_titleBeforeRename;
+
+    // Close the editor first, so the title label is what the user sees afterwards whatever
+    // the host says. The optimistic text goes on the label itself rather than being held in
+    // a field: the label is what `renderedTitle()` reports, so the optimistic title is a
+    // fact about the widget and not a parallel truth to be reconciled.
+    QLineEdit *field = m_renameField;
+    m_renameField = nullptr;
+    if (auto *layout = qobject_cast<QVBoxLayout *>(m_title->parentWidget()->layout()))
+        layout->replaceWidget(field, m_title);
+    field->deleteLater();
+    m_title->show();
+    m_title->setText(title);
+
+    if (!m_writer) {
+        m_title->setText(before);
+        m_renameError = i18n("This client is read-only, so this wave cannot be renamed.");
+        return;
+    }
+
+    const bool accepted = m_writer->rename(conversation, title);
+    if (m_writer->submission() == ConversationWriter::Submission::InFlight)
+        return;
+
+    if (!accepted) {
+        m_title->setText(before);
+        m_renameError = m_writer->lastError();
+        return;
+    }
+
+    m_renameError.clear();
 }
 
 void ConversationPane::softDelete(const BlockId &block)

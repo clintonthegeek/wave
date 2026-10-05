@@ -820,3 +820,53 @@ source asserted the shape T-107 wanted to produce, so it agreed with every asser
 against it. The defect lived in the code between the log and the fixture, which is exactly
 the code a fixture replaces. Assertions cover what is true of the thing you built; only
 running the thing covers whether the thing is right.
+
+## 2026-10-05 — T-111: a title is edited where it is displayed, and replaced rather than added
+
+Clicking the title turns the label into a `QLineEdit` in **its own slot**, via
+`QLayout::replaceWidget`. The first version inserted the editor after the label and then
+removed the label from the layout — and nothing put the label back when the edit ended. It
+was left a floating child of the header at its last geometry, painted *on top of* the
+participants line. An offscreen grab showed two titles overlapping. Every test passed,
+because every test asked the pane what the title **was** rather than what the screen looked
+like, and `renderedTitle()` was correct the whole time.
+
+`replaceWidget` fixes it structurally rather than by adding the put-back that was forgotten:
+swapping is one call in each direction, so the undo cannot disagree with the do. The general
+lesson is the one from T-106's invisible Reply button and T-107's reader bug, now for the
+third time — **the thing you are maintaining is not the thing the user looks at.** A widget's
+*value* can be correct while its *geometry* is nonsense, and only one of those two is
+reachable by an assertion on the value.
+
+The event filter on the title is also deliberately narrow: it acts on a release whose press
+began on the same label, because a drag that started in the body and ended on the title has
+selected something, and turning that into a rename would throw the selection away.
+
+**A re-read closes an open rename, and it closes it first.** `setConversation` used to set
+the title from the view and *then* call `cancelRename`, which restores the pre-edit title —
+so a rename by somebody else arrived, was overwritten with the name the user was looking at,
+and vanished. Found by a test named `aReReadDuringARenameClosesTheEditor`, which is what it
+says; the ordering inside it was wrong and the name is the honest description of what it
+should assert.
+
+Renaming is **optimistic**, unlike T-107's delete. A title that waits for a round trip to
+change is a title the application appears not to have heard, and the whole claim of this
+task is that a rename feels like an act on an object. A refused rename puts back
+`m_titleBeforeRename` — the string that was on screen when the user started typing, not
+`m_view->title`, which happens to be the same today and is a second guess the moment a
+re-read lands mid-edit.
+
+No `expected_revision`, unlike `replaceBody`. §4.2 is last-write-wins with no merge and says
+so; a conflict check there would invent a conflict the operation does not have, and the
+refusals would be a client's opinion rather than the host's. §4.2 is also owner-only, which
+makes refusal the *ordinary* outcome for most participants — hence a refusal test asserting
+the old title comes back and a title is never left on screen that no other reader will see.
+
+Validation: dev configure and build with -j 10, all 9 ctest targets passed; tst_shell 98
+(up from 87), tst_store_source 31, tst_mainwindow 6, tst_seams 13, tst_eventlog 40,
+Foundation 31, zero failures or skips. Release configured and built with -j 10. The title
+was clicked with a synthesised mouse press and renamed with a synthesised Enter on a real
+window over a real `wave.db`; the event read back is
+`conversation.rename {"title": "Kickoff — revised"}` — no block id, no offset, no revision.
+The wave list carried the new name on the next read, which is the "non-message activity
+counts" half of the task.

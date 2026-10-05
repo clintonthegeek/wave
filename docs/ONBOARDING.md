@@ -37,7 +37,7 @@ The three things a newcomer most often gets wrong:
 ## Where we are
 
 **Stage 0 complete. Stage 1: the shell reads a real log, renders blocks, you can post and
-you can edit a block in place and reply to one. Next task: T-107, deletion.**
+you can edit a block in place and reply to one. delete a block and rename a wave. Next task: T-108, participants.**
 
 ```bash
 cmake --preset dev
@@ -45,7 +45,7 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-9/9 targets pass; shell 78 + store-source 29 + mainwindow 6 + seams 13 + event-log 40 +
+9/9 targets pass; shell 98 + store-source 31 + mainwindow 6 + seams 13 + event-log 40 +
 foundation 31 QtTest results, none skipped.
 
 ## Reading order

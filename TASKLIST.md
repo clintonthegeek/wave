@@ -184,8 +184,16 @@ later stage may and may not change.
   a new contribution does.
   *Done when:* editing an old block while a conversation is open bumps it unread
   for another user.
-- [ ] **T-111 — Rename a conversation.**
+- [x] **T-111 — Rename a conversation.** **Done 2026-10-05.**
+  Click the title to edit it in place; Enter sends §4.2's `conversation.rename`, Escape
+  sends nothing. Optimistic like every other local action, and it moves the name in the
+  header *and* in the wave list.
   Trivial, and it is the cheapest possible proof that non-message activity counts.
+  *Done when:* a title that is not content still changes everywhere it is shown, and
+  renaming touches no block.
+  *Evidence:* shell 98 QtTest results, none skipped; 9/9 ctest; dev/release builds; the
+  title clicked and renamed on a real window against a real `wave.db`, arriving as
+  `conversation.rename { "title": … }` — no block id, no offset, no revision.
 
 **Stage 1 gate:** alone and offline, it feels like Wave.
 

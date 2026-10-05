@@ -8,6 +8,7 @@
 #include <QWidget>
 
 class QLabel;
+class QLineEdit;
 class QStackedWidget;
 
 namespace Wave
@@ -178,6 +179,34 @@ public:
     /// A short, user-facing account of the last failed delete or restore, or empty.
     QString deletionError() const { return m_deletionError; }
 
+    /// Whether the title is currently editable. A real fact about the widget, and the
+    /// one the shell test asserts rather than looking for a line edit by object name.
+    bool isRenaming() const { return m_renameField != nullptr; }
+
+    /// Opens the title for editing, seeded with what is shown.
+    ///
+    /// Public because the affordance is a real thing a user can do — clicking the title —
+    /// and the pane, not the window, is what owns the title.
+    void beginRename();
+
+    /// Sends §4.2's `conversation.rename` with `title`.
+    ///
+    /// Optimistic, like every other local action: the header shows the new title before
+    /// the submission returns, and puts the old one back if the host refuses. A rename that
+    /// waits for an answer feels like the application did not hear you, and the whole
+    /// point of this task is that renaming feels instant.
+    void commitRename(const QString &title);
+
+    /// Abandons a rename. Nothing was sent.
+    void cancelRename();
+
+    /// A short, user-facing account of the last failed rename, or empty.
+    QString renameError() const { return m_renameError; }
+
+    /// The title currently shown, which during a rename is what the field holds rather
+    /// than what the log does. `renderedTitle()` answers what the user sees.
+    QString titleBeforeRename() const { return m_titleBeforeRename; }
+
     /// The text shown for `block`, or nothing if it is not on screen.
     QString displayedBody(const BlockId &block) const;
 
@@ -271,6 +300,29 @@ private:
 
     /// Why the last `block.set_deleted` failed, or empty.
     QString m_deletionError;
+
+    /// The title as the log last held it, while a rename is in flight.
+    ///
+    /// Held so a refusal can put back exactly what was there. Not re-read from the view at
+    /// refusal time: by then the view may have been replaced by a re-read that carries the
+    /// *old* title again, and "restore what the log holds" would then be a second guess
+    /// rather than the fact. The fact is what the user was looking at when they typed.
+    QString m_titleBeforeRename;
+
+    /// The editable title, or null when the title is a label. Swapped in and out rather
+    /// than always-present-and-hidden, because a hidden line edit in the layout still takes
+    /// its space and its focus policy — the same class of bug as the invisible Reply
+    /// button, one level up.
+    QLineEdit *m_renameField = nullptr;
+
+    /// Why the last rename failed, or empty.
+    QString m_renameError;
+
+protected:
+    /// Clicks on the title become `beginRename`. The filter also covers the line edit's
+    /// events while it is in place, which is why it is installed once at construction rather
+    /// than swapped with the widget.
+    bool eventFilter(QObject *watched, QEvent *event) override;
     /// Who to attribute an optimistic block to. The conversation's creator is a
     /// reasonable guess and *not* a reliable one — the person typing is not always the
     /// person who created the wave — so it is displayed as the local user where one is

@@ -34,6 +34,8 @@
 
 #include <QApplication>
 #include <QItemSelectionModel>
+#include <QLabel>
+#include <QLineEdit>
 #include <QListView>
 #include <QPushButton>
 #include <QSplitter>
@@ -357,6 +359,19 @@ private Q_SLOTS:
     void aReplyToATombstoneIsAllowed();
     void aReplyRendersImmediatelyAfterTheThreadItAnswers();
     void oneEditorAtATimeAcrossEditingAndReplying();
+
+// --- renaming a conversation, T-111 ---
+    void renamingSendsRenameAndNothingElse();
+    void theTitleIsEditableInPlaceWithWhatIsShown();
+    void theTitleIsHiddenWhileItsEditorIsUp();
+    void aRenameShowsTheNewTitleBeforeTheHostAnswers();
+    void aRefusedRenamePutsTheOldTitleBack();
+    void escapingARenameSendsNothing();
+    void anUntitledWaveCanBeNamedRatherThanCalledUntitled();
+    void aRenameDoesNotTouchAnyBlock();
+    void aReReadDuringARenameClosesTheEditor();
+    void oneTitleIsEditedAtATime();
+    void aReadOnlyPaneRefusesToRename();
 
 // --- deleting a block, T-107 ---
     void deletingABlockSendsSetDeletedAndNothingElse();
@@ -2721,6 +2736,330 @@ void TestShell::deletingBeforeTheHostAnswersStillSubmitsOneOperation()
     QCOMPARE(transport.submittedBatches.size(), 1);
     QVERIFY2(window.conversationPane()->deletionError().isEmpty(),
              "an unanswered delete was reported as an error, so a pending submission looks like a failure");
+}
+
+// ---------------------------------------------------------------------------
+// Renaming a conversation, T-111
+// ---------------------------------------------------------------------------
+
+void TestShell::renamingSendsRenameAndNothingElse()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    window->openConversationIn(ConversationId{id});
+
+    window->conversationPane()->beginRename();
+    window->conversationPane()->commitRename(QStringLiteral("Kickoff — revised"));
+
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+    const OperationBatch &batch = shell.transport.submittedBatches.first();
+    QCOMPARE(batch.conversation.value, id);
+    QCOMPARE(batch.operations.size(), 1);
+
+    // §4.2 carries a title and nothing else. A rename that also carried a block, a
+    // revision or a participant would be three operations wearing one operation's name.
+    const auto *rename = std::get_if<RenameConversation>(&batch.operations.first());
+    QVERIFY2(rename != nullptr,
+             "renaming sent something other than conversation.rename (§4.2)");
+    QCOMPARE(rename->title, QStringLiteral("Kickoff — revised"));
+    QVERIFY2(window->conversationPane()->renameError().isEmpty(),
+             qPrintable(QStringLiteral("a successful rename reported an error: %1")
+                            .arg(window->conversationPane()->renameError())));
+}
+
+void TestShell::theTitleIsEditableInPlaceWithWhatIsShown()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    window->openConversationIn(ConversationId{id});
+
+    QVERIFY2(!window->conversationPane()->isRenaming(),
+             "a title editor was open before anything was clicked");
+
+    window->conversationPane()->beginRename();
+
+    QVERIFY2(window->conversationPane()->isRenaming(),
+             "beginRename left no editor open, so the title cannot be typed into");
+
+    // Seeded with the current title and selected, so typing replaces rather than appends.
+    // An editor that opened empty would be the user retyping a name they can see.
+    auto *field = window->conversationPane()->findChild<QLineEdit *>(
+        QStringLiteral("conversationTitleField"));
+    QVERIFY2(field != nullptr, "no line edit named conversationTitleField was created");
+    // "Design notes" because that is what `ScriptedSource::setContent` puts in the view —
+    // a test that asserted the summary's "Roadmap" would be asserting about a fixture rather
+    // than about the title the pane actually renders.
+    QCOMPARE(field->text(), QStringLiteral("Design notes"));
+    QCOMPARE(field->selectedText(), QStringLiteral("Design notes"));
+}
+
+void TestShell::theTitleIsHiddenWhileItsEditorIsUp()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    window->openConversationIn(ConversationId{id});
+    window->show();
+
+    window->conversationPane()->beginRename();
+
+    auto *field = window->conversationPane()->findChild<QLineEdit *>(
+        QStringLiteral("conversationTitleField"));
+    auto *label = window->conversationPane()->findChild<QLabel *>(QStringLiteral("conversationTitle"));
+    QVERIFY(field != nullptr && label != nullptr);
+
+    // Both would be up if the label were still in the layout — a title and a suggestion of
+    // a title at once. This is the visibility check that the invisible Reply button of T-106
+    // made necessary: a widget can be laid out correctly and still be absent from the
+    // screen, and nothing else in this file would notice.
+    QVERIFY2(field->isVisible(),
+             "the title editor exists but is hidden, so renaming is impossible from the UI");
+    QVERIFY2(!label->isVisible(),
+             "the title label is still visible beside its editor, so the header shows the "
+             "old name and a field at once");
+}
+
+void TestShell::aRenameShowsTheNewTitleBeforeTheHostAnswers()
+{
+    ScriptedSource source;
+    RecordingTransport transport;
+    transport.answerAtAll = false;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    MainWindow window(&source, &writer);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("a block")});
+    window.openConversationIn(ConversationId{id});
+
+    window.conversationPane()->beginRename();
+    window.conversationPane()->commitRename(QStringLiteral("Kickoff — revised"));
+
+    // §4.2's rename is not a message, and `AGENTS.md`'s optimistic rule says a local action
+    // renders immediately. A title that waits for a round trip to change is a title the
+    // application appears not to have heard.
+    QCOMPARE(window.conversationPane()->renderedTitle(), QStringLiteral("Kickoff — revised"));
+    QCOMPARE(transport.submittedBatches.size(), 1);
+    QVERIFY2(window.conversationPane()->renameError().isEmpty(),
+             "an unanswered rename was reported as an error, so a pending submission reads "
+             "as a failure");
+}
+
+void TestShell::aRefusedRenamePutsTheOldTitleBack()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    window->openConversationIn(ConversationId{id});
+
+    shell.transport.acceptEverything = false;
+    shell.transport.rejectWith.clear();
+    // A refusal, not a rejection: §4.2 is owner-only, and a non-owner is not told whether
+    // the conversation exists. The single value is `Refusal::instance()`, because that is
+    // the whole point of the type — there is no reason code to pass.
+    shell.transport.rejectWith.append(Refusal::instance());
+
+    window->conversationPane()->beginRename();
+    window->conversationPane()->commitRename(QStringLiteral("Kickoff — revised"));
+
+    // §4.2 is owner-only, so a refusal is the ordinary outcome for most participants — the
+    // pane must not leave a name on screen that the log refused to hold. That would be a
+    // title the reader can see and no other participant ever will.
+    QCOMPARE(window->conversationPane()->renderedTitle(), QStringLiteral("Design notes"));
+    QVERIFY2(!window->conversationPane()->renameError().isEmpty(),
+             "the host refused a rename and the pane said nothing, leaving a title on screen "
+             "that no other reader will see");
+    QVERIFY2(!window->conversationPane()->isRenaming(),
+             "the title editor stayed open after a refused rename");
+}
+
+void TestShell::escapingARenameSendsNothing()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    window->openConversationIn(ConversationId{id});
+
+    window->conversationPane()->beginRename();
+    window->conversationPane()->cancelRename();
+
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "abandoning a rename submitted something; nothing was written so nothing should "
+             "have been sent");
+    QVERIFY2(!window->conversationPane()->isRenaming(),
+             "abandoning a rename left the editor open");
+    QCOMPARE(window->conversationPane()->renderedTitle(), QStringLiteral("Design notes"));
+}
+
+void TestShell::anUntitledWaveCanBeNamedRatherThanCalledUntitled()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    // T-102's rule: a conversation that has never been renamed has an empty title, and the
+    // pane shows that rather than inventing "Untitled".
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QString(), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("a block")});
+    view.title.clear();
+    window->openConversationIn(ConversationId{id});
+
+    QVERIFY2(window->conversationPane()->renderedTitle().isEmpty(),
+             "an unnamed wave was given a name by the client; the log holds an empty title "
+             "and the display must not invent one");
+
+    window->conversationPane()->beginRename();
+    window->conversationPane()->commitRename(QStringLiteral("Naming it"));
+
+    QCOMPARE(window->conversationPane()->renderedTitle(), QStringLiteral("Naming it"));
+    const auto *rename = std::get_if<RenameConversation>(
+        &shell.transport.submittedBatches.last().operations.first());
+    QVERIFY(rename != nullptr);
+    QCOMPARE(rename->title, QStringLiteral("Naming it"));
+}
+
+void TestShell::aRenameDoesNotTouchAnyBlock()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("one"), QStringLiteral("two")});
+    window->openConversationIn(ConversationId{id});
+
+    const QList<RenderedBlock> before = window->conversationPane()->body()->rendered();
+    window->conversationPane()->beginRename();
+    window->conversationPane()->commitRename(QStringLiteral("Renamed"));
+
+    // The proof T-111 exists for: a rename is not content. The block list must be
+    // untouched — same blocks, same order, same text, same revisions — because the log grew
+    // a title and nothing else. A rename that re-rendered the body differently would mean
+    // the header and the body are not independent facts, which is the whole claim.
+    const QList<RenderedBlock> after = window->conversationPane()->body()->rendered();
+    QCOMPARE(after.size(), before.size());
+    for (int i = 0; i < after.size(); ++i) {
+        QVERIFY2(after.at(i).id == before.at(i).id && after.at(i).body == before.at(i).body
+                     && after.at(i).depth == before.at(i).depth,
+                 qPrintable(QStringLiteral("renaming altered block %1: was '%2' at depth %3, "
+                                           "now '%4' at depth %5")
+                                .arg(i)
+                                .arg(before.at(i).body)
+                                .arg(before.at(i).depth)
+                                .arg(after.at(i).body)
+                                .arg(after.at(i).depth)));
+    }
+    QVERIFY2(shell.transport.submittedBatches.last().operations.size() == 1,
+             "renaming submitted more than the one operation of §4.2");
+}
+
+void TestShell::aReReadDuringARenameClosesTheEditor()
+{
+    ScriptedSource source;
+    RecordingTransport transport;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    MainWindow window(&source, &writer);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("a block")});
+    window.openConversationIn(ConversationId{id});
+
+    window.conversationPane()->beginRename();
+    QVERIFY(window.conversationPane()->isRenaming());
+
+    // Somebody else renamed it. The re-read is the log's answer, and an editor still open
+    // over it would let the next thing this user typed rename it *back* — which is not a
+    // conflict the user chose.
+    ConversationView &view = source.setContent(id, {QStringLiteral("a block")});
+    view.title = QStringLiteral("Renamed by somebody else");
+    source.announceContentChange(id);
+
+    QVERIFY2(!window.conversationPane()->isRenaming(),
+             "a content change arrived while the title was being edited and left the editor "
+             "open, so the next keystroke would rename the wave back");
+    QCOMPARE(window.conversationPane()->renderedTitle(),
+             QStringLiteral("Renamed by somebody else"));
+}
+
+void TestShell::oneTitleIsEditedAtATime()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("a block")});
+    window->openConversationIn(ConversationId{id});
+
+    window->conversationPane()->beginRename();
+    auto *first = window->conversationPane()->findChild<QLineEdit *>(
+        QStringLiteral("conversationTitleField"));
+    QVERIFY(first != nullptr);
+
+    window->conversationPane()->beginRename();
+
+    const auto editors = window->conversationPane()->findChildren<QLineEdit *>(
+        QStringLiteral("conversationTitleField"));
+    QCOMPARE(editors.size(), 1);
+    QVERIFY2(editors.first() == first,
+             "beginRename replaced the open editor instead of ignoring the second request, "
+             "so the first one is orphaned in the layout holding a line of height");
+}
+
+void TestShell::aReadOnlyPaneRefusesToRename()
+{
+    // No writer at all: the read-only configuration ADR 0007 allows, and the one a reader
+    // joining somebody else's wave is in. A pane with no way to write must say so rather
+    // than swallow the keystrokes.
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("a block")});
+    window.openConversationIn(ConversationId{id});
+
+    window.conversationPane()->beginRename();
+    window.conversationPane()->commitRename(QStringLiteral("Nope"));
+
+    QVERIFY2(window.conversationPane()->writer() == nullptr,
+             "this test means nothing unless the pane really has no writer");
+    QCOMPARE(window.conversationPane()->renderedTitle(), QStringLiteral("Design notes"));
+    QVERIFY2(!window.conversationPane()->renameError().isEmpty(),
+             "a read-only pane accepted a rename silently");
 }
 
 QTEST_MAIN(TestShell)

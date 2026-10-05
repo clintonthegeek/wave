@@ -5,6 +5,12 @@ New here: [ONBOARDING.md](ONBOARDING.md).
 
 ## Current focus
 
+**2026-10-05 — T-111 renames a wave.** Click the title to edit it in place; Enter sends
+§4.2's `conversation.rename` — a title and nothing else — and the name moves in the header
+and the wave list. **9/9 ctest targets pass; shell 98, store-source 31, mainwindow 6,
+seams 13, event-log 40 and foundation 31 QtTest results pass with none skipped; dev/release
+builds pass.** **Next is T-108**, adding and removing participants.
+
 **2026-10-05 — T-107 deletes blocks softly.** A Delete affordance on every live block,
 Restore in place of Delete on a tombstone, and §4.8's boolean setter with no third
 parameter to put content in. **9/9 ctest targets pass; shell 87, store-source 31,

@@ -239,6 +239,17 @@ bool ConversationWriter::replaceBody(const ConversationId &conversation,
     return submitOne(conversation, replace) != Submission::Refused;
 }
 
+bool ConversationWriter::rename(const ConversationId &conversation, const QString &title)
+{
+    RenameConversation payload;
+    payload.title = title;
+
+    // No expected revision. §4.2 is last-write-wins with no merge and says so; a conflict
+    // check here would invent a conflict the operation does not have, and the refusals
+    // would be a client's opinion rather than the host's.
+    return submitOne(conversation, payload) != Submission::Refused;
+}
+
 bool ConversationWriter::setDeleted(const ConversationId &conversation, const BlockId &block, bool deleted)
 {
     SetDeleted setDeleted;
