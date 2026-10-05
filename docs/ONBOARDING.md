@@ -78,6 +78,12 @@ Read in this order. Do not skip to the code — the ordering *is* the argument.
 | [0004](adr/0004-crdt-engine-gated-not-chosen.md) | The engine integration rules *(superseded, rules retained)* |
 | [0005](adr/0005-crdt-alternatives-rejected.md) | **No engine chosen.** Automerge, yrs and Loro rejected; collabtext gated |
 
+### Correspondence
+
+[`handoff/`](handoff/) holds two outbound asks to the collabtext maintainers about
+the stage-4 engine. They are correspondence, not work items — the decision lives in
+ADR 0005 and the task it creates is T-301. There are no session handoffs yet.
+
 ### Reference material
 
 `reference/` is a gitignored mirror of third-party specs — the ASF Wave
