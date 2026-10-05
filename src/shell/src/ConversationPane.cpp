@@ -716,16 +716,32 @@ void ConversationPane::addParticipant(const Actor &participant, Role role)
     case ConversationWriter::Submission::Applied: {
         // Cleared on success. §4.3's replay rule is idempotent by participant, so a retry of a
         // grant that landed is harmless — but clearing is still right, because the address in
-        // the field is an invitation the user has taken up.
+        // the editor is an invitation the user has taken up.
+        //
+        // **This is a no-op at stage 1 and becomes load-bearing at stage 2, and then it is
+        // wrong.** `ParticipantBar::submitPending` already empties and closes the editor
+        // before it emits, so this call has nothing left to clear. What stage 2 changes is
+        // that `InFlight` becomes the ordinary case: a user can reopen the editor and start
+        // typing a second address while the first submission is in flight, and `submitted`
+        // arriving for the first one would then wipe the second out of the field. That is
+        // T-202's problem to solve — it needs the submission id the field was submitted with,
+        // which the editor does not record — but it is recorded here so the next agent finds
+        // the hazard instead of the harmless-looking call.
         m_participants->clearPending();
         m_membershipError.clear();
         return;
     }
     }
 
-    // Refused or rejected, and the field is left holding the address so the mistake can be seen
-    // and corrected. `lastError()` is the only diagnosis available and it is a fixed string for
-    // a refusal (§7.3) — the pane reports it as "that was refused" and does not invent a reason.
+    // Refused or rejected, and the address goes back in the editor. `lastError()` is the only
+    // diagnosis available and it is a fixed string for a refusal (§7.3) — the pane reports it
+    // as "that was refused" and does not invent a reason.
+    //
+    // Put back rather than merely reported: a refusal on a malformed address (§1.1) is a
+    // typo, and a user who cannot see the text they typed has to retype it from memory to
+    // find the mistake. The add editor is a popover rather than a menu precisely so its field
+    // outlives the submission and this can happen.
+    m_participants->openAddEditor(participant);
     m_membershipError = m_writer->lastError();
 }
 
@@ -1018,18 +1034,19 @@ QString ConversationPane::renderedTitle() const
 
 QString ConversationPane::renderedParticipants() const
 {
-    // Still the string a user reads: the count and the addresses, comma separated. The bar
-    // renders one row per person, and there is no single label to read — so this composes the
-    // summary from the bar's own list, which is the bar's account of itself rather than a
-    // parallel copy kept here.
+    // Still the string a user reads: the count and the names, comma separated. The bar
+    // renders one chip per person with the local part on it, so this composes the summary
+    // from the chips' *own* account of their labels rather than from the address list behind
+    // them — otherwise this could answer with full addresses the strip does not show and
+    // agree with nothing on screen.
     //
     // "No participants" is stated rather than rendered as nothing, because an empty membership
     // is a real state (a conversation whose creator row has not been folded yet, or a fixture)
     // and saying so is different from showing nothing.
-    const QStringList shown = m_participants->participants();
-    if (shown.isEmpty())
+    const QStringList labels = m_participants->renderedLabels();
+    if (labels.isEmpty())
         return i18n("No participants");
-    return i18n("%1 participant(s): %2", shown.size(), shown.join(QStringLiteral(", ")));
+    return i18n("%1 participant(s): %2", labels.size(), labels.join(QStringLiteral(", ")));
 }
 
 QString ConversationPane::renderedCreator() const

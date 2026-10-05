@@ -37,8 +37,9 @@ The three things a newcomer most often gets wrong:
 ## Where we are
 
 **Stage 0 complete. Stage 1 in progress.** The open wave is a document (ADR 0008):
-paragraphs, hover chrome, insert-below, replies that collapse, and a quiet line at
-the end of the thread. **Next: T-114**, the face strip.
+paragraphs, hover chrome, insert-below, replies that collapse, a quiet line at the
+end of the thread, and a participant header that is a face strip. **Next: T-115**, the
+digest list.
 
 ```bash
 cmake --preset dev
@@ -46,7 +47,7 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-9/9 targets pass; shell 126 + store-source 34 + event-log 40 + foundation 31 + seams 13 +
+9/9 targets pass; shell 139 + store-source 35 + event-log 40 + foundation 31 + seams 13 +
 mainwindow 6 QtTest results, none skipped. Dev and release both build.
 
 ## Reading order
@@ -82,6 +83,7 @@ Read in this order. Do not skip to the code — the ordering *is* the argument.
 | [0005](adr/0005-crdt-alternatives-rejected.md) | Historical engine evaluation; collabtext remains gated |
 | [0006](adr/0006-foundation-contracts.md) | Manifest owns order; reliable retries/recovery; explicit CRDT compatibility gates |
 | [0007](adr/0007-gui-reads-through-a-conversation-source.md) | The GUI reads through `ConversationSource`, never through storage |
+| [0008](adr/0008-the-open-wave-is-a-document.md) | The open wave is a document, not a transcript. Inbox is archive; playback is a source read |
 
 ### Correspondence
 
@@ -89,9 +91,9 @@ Read in this order. Do not skip to the code — the ordering *is* the argument.
 the stage-4 engine. They are correspondence, not work items — the decision lives in
 ADR 0005 and the task it creates is T-301.
 
-[`2026-10-05-stage1-handoff.md`](handoff/2026-10-05-stage1-handoff.md) is the most recent
-session handoff: where stage 1 stands, what the last three tasks found, and what the next
-agent should do first.
+The newest session handoff is
+[`2026-10-05-t114-face-strip.md`](handoff/2026-10-05-t114-face-strip.md): where stage 1
+stands, and what T-114's mutation pass and two-run diff actually found.
 
 ### Reference material
 
@@ -201,8 +203,21 @@ a plain `-l` order drops `applyConversationFilter` and fails at link time.
 8. **A test harness bug looks exactly like a product bug.** The worst instance: a scratch
    database connection used a fixed name, so each test read the *previous* test's file.
    Check your fixture before you change the code.
-9. **`i18n` does its own placeholder substitution.** Pass arguments into `i18n("%1 of %2",
-   a, b)`; chaining `QString::arg` renders `[[IT8N_ARGUMENT_MISSING]]` on screen.
+9. **`i18n` does its own placeholder substitution.** Pass arguments into
+   `i18n("%1 of %2", a, b)`; chaining `QString::arg` renders `[[IT8N_ARGUMENT_MISSING]]` on screen.
+10. **An unshown window puts every child at (0, 0).** A test that compares widget positions in a
+   window nobody has shown is comparing zeroes, and will conclude anything. Show it and give the
+   event loop a turn first. This caught the face strip drawing its chips right to left while
+   `participants()` reported them in source order — the value was right and the geometry was
+   inverted, which is the whole of trap 1 in miniature.
+11. **A test that counts widgets by object name cannot fail once the widget is renamed.** T-108
+   proved `noRemoveButtonAppearsForSomebodyThisClientCannotRemove` by counting
+   `participantRemoveButton` children; T-114 found zero, which is also what it finds when the
+   affordance is gone. Assert through the widget's own answer — `offersRemove()`, not a name.
+12. **Run it twice and diff.** Qt randomises `qHash`'s seed per process, so anything that
+   iterates a `QHash` to *display* comes back in a different order in every launch. That made
+   the face strip reshuffle. No suite checks this on itself; running the harness against one
+   `wave.db` twice and comparing the output does.
 
 These are also summarised in [`PROJECT-STATE.md`](PROJECT-STATE.md) § Carry forward.
 

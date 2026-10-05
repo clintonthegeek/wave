@@ -310,13 +310,34 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
     view.creator = state.creator;
     view.lastActivity = state.seqHighWater;
 
+    // Membership, in **join order**. Sorted rather than taken as the hash map iterates, and
+    // the sort is load-bearing rather than cosmetic.
+    //
+    // `state.participants` is a `QHash`, so iterating it yields an order that depends on the
+    // hash seed — and Qt randomises `qHash`'s seed per process unless `QT_HASH_SEED` says
+    // otherwise. So an unsorted list means the face strip in the header **reshuffles on every
+    // launch**: two runs against one `wave.db` produced `clinton, sam` and `sam, clinton`.
+    // Found by running the harness twice and diffing, not by any assertion: a face strip is a
+    // row of chips where position is the index a reader uses ("the blue one"), and a strip
+    // that reshuffles cannot be learned. Before the strip this was a column of full addresses
+    // where order carried no meaning, which is why nothing caught it for as long as it did.
+    //
+    // `joinedSeq` rather than the address: the join order is a fact of the log and therefore
+    // canonical, whereas sorting by address would be a second, invented order that also
+    // reshuffles the strip every time somebody's address changes. T-115's digest colours need
+    // the same treatment for the same reason.
+    QStringList members;
     for (auto it = state.participants.cbegin(); it != state.participants.cend(); ++it) {
         // Members only. A row kept after removal exists so "when did Bob leave" is
         // answerable from replay (§1.4), and a left participant is not in the
         // conversation.
         if (it.value().isMember())
-            view.participants.append(it.key());
+            members.append(it.key());
     }
+    std::sort(members.begin(), members.end(), [&state](const QString &a, const QString &b) {
+        return state.participants.value(a).joinedSeq.value < state.participants.value(b).joinedSeq.value;
+    });
+    view.participants = members;
 
     QSqlDatabase db = m_transport->connection();
 

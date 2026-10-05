@@ -19,6 +19,10 @@ Do not read the whole directory at session start. Read the newest one.
 [`../PROJECT-STATE.md`](../PROJECT-STATE.md) instead, which is where a fresh session
 should start.
 
+**One exists now:** [`2026-10-05-stage1-handoff.md`](2026-10-05-stage1-handoff.md),
+written after T-111. It is a snapshot and its forward-looking claims went stale as
+T-112, T-113 and T-114 landed — read `../PROJECT-STATE.md` for what is actually open.
+
 ## 2. Asks to other projects (outbound)
 
 Documents we have written for *another* repository's maintainers. They are not

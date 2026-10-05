@@ -245,13 +245,25 @@ later stage may and may not change.
   `anOpenEditSurvivesAChangeToAnotherBlock`, `aReplyThreadCollapsesToACountAndExpandsAgain`.
   Shell 126. A throwaway harness against a real `wave.db` inserted the middle
   paragraph, replied under it, and edited the first through `MainWindow`.
-- [ ] **T-114 — Face strip.**
-  One row of colored chips. Add is a popover. Remove is a chip menu, still offered
-  for every address the window may act on, including one §3.1 will refuse. No roles
-  in the widget.
+- [x] **T-114 — Face strip.** **Done 2026-10-05.** `ParticipantBar` is one horizontal row
+  of chips: local part on the chip, full address on hover, the same `participantColor` the
+  paragraph gutter uses as a painted swatch. Add is a chip opening a popover, not a
+  permanent field. Remove lives in the chip's menu, offered for every address in the
+  capability list — the last owner included — and the pane reports the refusal. The widget
+  still takes `QStringList`s. No roles.
   *Done when:* an add from the real window is `conversation.add_participant` in the
   log, and removing the last owner is a reported refusal with the participant still
   present.
+  *Evidence:* `typingAnAddressIntoTheAddEditorAndSubmittingSendsIt` and
+  `theRemoveInAChipMenuSendsRemoveParticipant` drive the real gesture; the last-owner case
+  is `theRemoveIsOfferedOnTheLastOwnerBecauseTheWidgetCannotKnowBetter`. Shell 139 +
+  store-source 35 QtTest results, none skipped; 9/9 ctest; dev/release builds. A throwaway
+  harness against a real `wave.db` clicked the real add chip, typed into the real popover
+  and clicked the real Add button, reading back event 6 as
+  `conversation.add_participant {"participant": "ada@waves.local", "role": "participant"}`,
+  and read the refused removal of the last owner back as *no event at all* with
+  `clinton@waves.local` still `owner`. Two offscreen grabs inspected.
+  *Found by running it twice:* the strip **reshuffled on every launch**. See decisions-archive.
 - [ ] **T-115 — Digest list.**
   `ConversationSummary` carries the latest visible change. The middle pane draws
   participant color, title, one colored digest line, and unread weight.

@@ -1133,3 +1133,141 @@ tail paragraphs, the middle one inserted between them, a reply under that
 middle paragraph, and an in-place edit of the first. The log and the window
 agreed. Offscreen `tst_shell` is 126, and the suite is 9/9. T-114 is next.
 The stage-1 gate is still the seven-step script, and it is not passed.
+
+## 2026-10-05 — T-114: a face strip, and why Add is a panel and not a menu
+
+`ParticipantBar` stops being a column of full-address rows each with a Remove
+on it, and becomes one horizontal row of chips. Label is §1.1's local part, the
+full address is the tooltip, and the icon is a painted swatch of
+`participantColor` — the same function the paragraph gutter uses, so a reader
+learns one color per person across the whole window instead of one per view.
+Remove is an action in the chip's own `QMenu`. Add is a chip.
+
+Two of those decisions are worth the reasoning, and one of them is a trap I
+walked into.
+
+**The swatch is painted, not `QIcon::fromTheme()`.** This file makes the one
+exception to the icon convention and says so. A themed icon answers "what kind
+of thing is this"; the chip's icon answers "which person is this", and no icon
+theme has an answer for an arbitrary address. The *add* chip does use
+`list-add-symbolic`, because that one is "what kind of thing is this" and the
+theme has an opinion — but it keeps the word "Add" beside the icon, because a
+bare "+" that renders as nothing under a theme that lacks the name is an
+affordance nobody can find. That is not hypothetical: the grab shows the icon
+resolving here, and it would show nothing at all on a machine without it.
+
+**Add is a `Qt::Popup` panel, and the reason is a refusal.** The obvious
+implementation is a `QMenu` with a `QWidgetAction` holding a line edit. Two
+things are wrong with it. A dismissed menu *destroys its actions*, and the
+pane has to put a refused address back in front of the user so a typo can be
+found and corrected — so the thing holding the text has to outlive the
+submission. And `QMenu::popup()` blocks, which makes the one control in this
+bar undriveable headlessly. The panel is built once in the constructor and only
+shown and hidden, so its field survives every submission, it is a child of the
+bar (which is what lets `findChild` reach it before it has ever been opened),
+and Qt dismisses it on an outside click for free. `Qt::Popup` also turned out
+to dismiss it on Escape, which is the third thing below.
+
+**Escape was handled, and the handler was dead code.** I wrote an event filter
+that called `closeAddEditor` on `Qt::Key_Escape`, commented that a popover which
+cannot be dismissed with the key every other dismissible thing answers to is a
+trap, and moved on. The mutation pass deleted the handler outright and every
+test stayed green — Qt closes its own popups on Escape. So the handler was dead
+code carrying a comment that claimed it was load-bearing, which is worse than
+having none. It is gone, and `escapeDismissesTheAddEditorWithoutSendingAnything`
+now pins the behaviour *against the platform* rather than against our code,
+which is the stronger claim: it cannot be satisfied by a handler we wrote for
+the purpose, and if Qt ever changes its mind the test fails and the handler
+belongs back.
+
+**The chip order was reversed, and only the geometry noticed.** The strip
+inserts each chip before the add chip at a fixed index. Every chip therefore
+landed in the same slot and pushed its predecessor right, so a two-member
+conversation drew as `sam, clinton`. `participants()` was correct throughout,
+because it reads the list rather than the layout — so every assertion about
+membership passed, the harness printed the chips in source order because it
+prints `participants()`, and only the *x coordinates* disagreed. This is
+`ONBOARDING.md` § Traps, first item, in its purest form: a widget's value can be
+right while its geometry is nonsense and only the second is on screen. The test
+that caught it asserts on `mapTo` after showing the window and giving the event
+loop a turn — in an unshown window every child sits at (0, 0) and the test would
+have compared two zeroes and concluded anything.
+
+**The strip reshuffled on every launch, and no assertion could ever have
+caught it.** Run the harness twice against one `wave.db` and diff: the same two
+participants came back as `clinton, sam` and then `sam, clinton`. The projection
+holds `participants` in a `QHash` and `StoreConversationSource` iterated it with
+`cbegin()`. Qt randomises `qHash`'s seed per process unless `QT_HASH_SEED` says
+otherwise, so that iteration order is different in every process. Fixed by
+sorting on `joined_seq`, which is a fact of the log and therefore canonical,
+rather than on the address, which would have invented a second order that
+reshuffles whenever somebody's address changes.
+
+The reason this is T-114's defect and not T-102's is worth recording. Before
+this task the header was a *column of full addresses*, which is a set; the test
+for a set is `.contains()`, and `reportsTheCreatorAndCurrentParticipants` has
+been green and correct the whole time. Turning it into a *row of chips* makes
+position the index a reader actually uses — "the blue one" — and an unordered
+collection stops being a harmless detail. Found by running the thing twice and
+comparing, which is a check no test suite performs on itself. Five runs of the
+new `participantsComeBackInJoinOrder` with the sort removed produced three
+different orderings.
+
+T-115's digest colours need the same treatment, and the comment in
+`StoreConversationSource` says so.
+
+## 2026-10-05 — T-114: the tests that had to move, and one that was vacuous
+
+ADR 0008 predicted this cost: "the shell tests that press always-visible Reply
+and Delete buttons get rewritten with the surface they described. That is the
+cost of having tested the chat form thoroughly." Three T-108 tests asserted on
+the old surface and were rewritten rather than deleted.
+
+`theHeaderShowsEveryParticipantAndHidesWhenThereAreNone` asserted that each
+member's **full address** appears in `renderedParticipants()`. That was a real
+assertion about a real screen when the strip was a column of addresses, and it
+became false the moment the chip shows a local part — which is the entire point
+of a chip. So "is in the header" is now `shownAsAFaceChip()`: a member is in
+`participants()` *and* has a chip. The summary string holds neither full
+address, and a test that reaches for it to ask a membership question is asking
+the wrong widget.
+
+`aReReadRebuildsTheParticipantRowsWholesale` counted `participantRow` children
+and `aReReadDoesNotStackTheAddRow` counted `participantAddRow` children. Both
+count by object name, which is how the second one became **vacuous** for this
+task: `noRemoveButtonAppearsForSomebodyThisClientCannotRemove` counted
+`participantRemoveButton` children and found zero — which is also what it would
+find if the remove affordance had been renamed and the name no longer existed
+anywhere. A test that cannot fail when the feature is renamed is not testing the
+feature. It now asks the bar, through `offersRemove()` and `menuFor()`, which is
+also a better thing to assert: it says what the client offers rather than
+enumerating what a class happens to call its children.
+
+Worth noting that the stacked-add-row defect from T-108 is now *structurally*
+impossible rather than tested against: the add chip and its editor are built
+once in the constructor and never rebuilt, so there is no per-render window in
+which a second one could be created. The test survives, and now asserts the
+thing the old bug actually looked like from a user's side — that after three
+re-reads the field on screen still drives the Add button — rather than a count.
+
+## 2026-10-05 — T-114: a latent bug in the pane, recorded rather than fixed
+
+`ConversationPane::addParticipant`'s `Applied` branch calls `clearPending()`, and
+`ParticipantBar::submitPending` has already emptied and closed the editor before
+it emitted. So the call is a no-op today. At stage 2 it stops being one:
+`InFlight` becomes the ordinary case, a user can reopen the editor and begin
+typing a second address while the first submission is in flight, and `submitted`
+arriving for the first will wipe the second out of the field.
+
+This is T-202's problem to solve and not T-114's — the fix needs the submission
+id the editor was submitted with, which the editor does not record, and
+guessing at it here would be exactly the kind of speculative state AGENTS.md
+warns against. It is commented at the call site so the next agent finds the
+hazard next to a harmless-looking line rather than having to rediscover it.
+
+The mutation pass found this by accident: removing the pane's `clearPending()`
+call changed nothing, because `submitPending` closes the editor too. Two owners
+for two different events (a submission, and `showNothing` where none happened),
+and a test that is satisfied by either. Removing both at once fails
+`typingAnAddressIntoTheAddEditorAndSubmittingSendsIt`, which is the end-to-end
+property that actually matters.

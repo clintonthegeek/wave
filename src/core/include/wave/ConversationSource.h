@@ -64,8 +64,9 @@ struct ConversationSummary
     /// inventing "Untitled" that later disagrees with the log.
     QString title;
 
-    /// §3.1's current member set, in a stable order. Membership, not roles: the
-    /// GUI has no authorisation decisions to make.
+    /// §3.1's current member set, in a stable order — see the note on ordering
+    /// below. Membership, not roles: the GUI has no authorisation decisions to
+    /// make.
     QStringList participants;
 
     /// The conversation's high-water mark: the highest `seq` folded in (§5). The
@@ -116,7 +117,20 @@ struct ConversationView
     ConversationId id;
     QString title;
     Actor creator;
+
+    /// §3.1's current member set. Membership, not roles — and **ordered**: join
+    /// order, oldest member first.
+    ///
+    /// The order is part of the contract rather than an incidental detail, because a
+    /// consumer is entitled to render it as a row of chips and let a reader learn where
+    /// each person sits. This header said "a stable order" from the start while
+    /// `StoreConversationSource` iterated a `QHash`, and Qt randomises `qHash`'s seed
+    /// per process — so the participant strip came back in a different order in every
+    /// launch. Found by running the same window against one database twice and
+    /// comparing, which no test suite does about itself. `ConversationSummary` says the
+    /// same thing in fewer words; T-115's digest colours depend on it.
     QStringList participants;
+
     Seq lastActivity;
 
     /// Root thread first, then reply threads (§4.5.1's derived ids). Ordered

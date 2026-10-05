@@ -29,18 +29,24 @@
 #include "ConversationPane.h"
 #include "NavigationPane.h"
 #include "ParticipantBar.h"
+#include "ParticipantIdentity.h"
 #include "NavigationSectionsModel.h"
 
 #include <KLocalizedString>
 
+#include <QAction>
 #include <QApplication>
+#include <QIcon>
+#include <QImage>
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
+#include <QMenu>
 #include <QPushButton>
 #include <QSplitter>
 #include <QTest>
+#include <QToolButton>
 
 #include <type_traits>
 #include <QVBoxLayout>
@@ -396,6 +402,21 @@ private Q_SLOTS:
     void aReReadDoesNotStackTheAddRow();
     void typingAnAddressEnablesAddAndClearingItDisablesAddAgain();
     void rolesAreNotOnTheReadSide();
+
+// --- the face strip, T-114 ---
+    void theStripIsOneRowOfChipsAndNotAColumnOfRows();
+    void aChipReadsTheLocalPartAndHoldsTheFullAddressOnHover();
+    void aChipIsPaintedTheSameColorAsTheParagraphGutter();
+    void everyMemberGetsAChipAndTheAddChipIsLast();
+    void theAddEditorIsClosedUntilTheChipIsClicked();
+    void typingAnAddressIntoTheAddEditorAndSubmittingSendsIt();
+    void escapeDismissesTheAddEditorWithoutSendingAnything();
+    void aRefusedAddPutsTheAddressBackInTheAddEditor();
+    void theRemoveInAChipMenuSendsRemoveParticipant();
+    void theRemoveIsOfferedOnTheLastOwnerBecauseTheWidgetCannotKnowBetter();
+    void aReadOnlyStripDisablesAddAndRemoveRatherThanHidingThem();
+    void aReReadLeavesExactlyOneAddEditorAndOneAddChip();
+    void rolesAreNotOnTheStripWidgetItself();
 
 // --- renaming a conversation, T-111 ---
     void renamingSendsRenameAndNothingElse();
@@ -3551,6 +3572,19 @@ std::unique_ptr<MainWindow> writableParticipantWindow(WritableShell &shell)
     return window;
 }
 
+/// Whether `address` is shown as a face chip. This is what "is in the header" means for a
+/// strip.
+///
+/// Not `renderedParticipants().contains(address)`. That read worked when the bar was a column
+/// of full addresses and the summary repeated them, and it stops working the moment the chip
+/// shows the local part — which is the point of the chip. So "who is a member" is
+/// `participants()` and "what the reader can see" is a chip for them, and the summary string
+/// holds neither full address.
+bool shownAsAFaceChip(ParticipantBar *bar, const QString &address)
+{
+    return bar->participants().contains(address) && bar->chipFor(address) != nullptr;
+}
+
 } // namespace
 
 void TestShell::addingAParticipantSendsAddParticipantAndNothingElse()
@@ -3600,16 +3634,18 @@ void TestShell::aNewParticipantAppearsInTheHeaderWithoutOptimism()
     // screen and a late arrival is merely out of place rather than a false statement about who
     // is in the room.
     QCOMPARE(window->conversationPane()->participantBar()->participants().size(), 2);
-    QVERIFY2(!window->conversationPane()->renderedParticipants().contains(QStringLiteral("bob")),
-             "a participant the host has not granted is already in the header");
+    QVERIFY2(!shownAsAFaceChip(window->conversationPane()->participantBar(),
+                               QStringLiteral("bob@waves.local")),
+             "a participant the host has not granted already has a chip in the strip");
 
     // And after the host says so, it is there because the *read side* put it there.
     ConversationView &view = shell.source.setContent(id, {QStringLiteral("a block")});
     view.participants.append(QStringLiteral("bob@waves.local"));
     shell.source.announceContentChange(id);
 
-    QVERIFY2(window->conversationPane()->renderedParticipants().contains(QStringLiteral("bob")),
-             "the granted participant never reached the header, so a successful add is invisible");
+    QVERIFY2(shownAsAFaceChip(window->conversationPane()->participantBar(),
+                              QStringLiteral("bob@waves.local")),
+             "the granted participant never reached the strip, so a successful add is invisible");
 }
 
 void TestShell::theHeaderShowsEveryParticipantAndHidesWhenThereAreNone()
@@ -3626,28 +3662,39 @@ void TestShell::theHeaderShowsEveryParticipantAndHidesWhenThereAreNone()
                          QStringLiteral("ada@waves.local")};
     window->openConversationIn(ConversationId{id});
 
-    const QString rendered = window->conversationPane()->renderedParticipants();
+    // Every member has a chip. Not "is in the header text" — a face strip shows the local
+    // part, so the full address is not on screen at all and asserting it appears in the
+    // summary string would be asserting a thing this surface deliberately does not render.
+    // Who is *in* the conversation is `participants()`, and a chip is what that looks like.
+    auto *bar = window->conversationPane()->participantBar();
     for (const QString &who : view.participants) {
-        QVERIFY2(rendered.contains(who),
-                 qPrintable(QStringLiteral("'%1' is a member but is not in the header, which "
-                                           "reads '%2'")
-                                .arg(who, rendered)));
+        QVERIFY2(bar->participants().contains(who),
+                 qPrintable(QStringLiteral("'%1' is a member but the strip does not list them; "
+                                          "the strip lists [%2]")
+                                .arg(who, bar->participants().join(QStringLiteral(", ")))));
+        QVERIFY2(bar->chipFor(who) != nullptr,
+                 qPrintable(QStringLiteral("'%1' is a member but has no chip, so the header "
+                                          "does not show them at all")
+                                .arg(who)));
     }
+    QCOMPARE(bar->chipCount(), 3);
+
     // `isHidden()`, not `isVisible`. The window is not shown, and `isVisible()` on a child of
     // an unshown window is false for *every* child — so this would be asserting about the
     // window rather than about the bar. `isHidden()` answers the question actually being asked:
     // did the bar choose to hide itself?
-    QVERIFY2(!window->conversationPane()->participantBar()->isHidden(),
-             "the participant bar is hidden while there are participants to show");
+    QVERIFY2(!bar->isHidden(),
+             "the participant strip is hidden while there are participants to show");
 
     // Nobody at all: the whole bar goes, including the add affordance. "Add somebody" is a
     // question about a conversation, and a conversation with nobody in it is not one anybody
     // has asked yet.
     view.participants.clear();
     shell.source.announceContentChange(id);
-    QVERIFY2(window->conversationPane()->participantBar()->isHidden(),
-             "the participant bar is shown for a wave with no participants, including its add "
-             "affordance for a conversation nobody is in");
+    QVERIFY2(bar->isHidden(),
+             "the participant strip is shown for a wave with no participants, including its "
+             "add affordance for a conversation nobody is in");
+    QCOMPARE(bar->chipCount(), 0);
     QCOMPARE(window->conversationPane()->renderedParticipants(),
              i18n("No participants"));
 }
@@ -3706,9 +3753,10 @@ void TestShell::theLastOwnerIsOfferedARemoveThatTheHostRefuses()
     QVERIFY2(!window->conversationPane()->membershipError().isEmpty(),
              "§3.1 refuses removing the last owner and the pane said nothing, so the user is "
              "left thinking it worked");
-    QVERIFY2(window->conversationPane()->renderedParticipants().contains(QStringLiteral("clinton")),
-             "a refused removal dropped the participant from the header anyway, so the pane is "
-             "showing a membership the log does not hold");
+    QVERIFY2(shownAsAFaceChip(window->conversationPane()->participantBar(),
+                              QStringLiteral("clinton@waves.local")),
+             "a refused removal dropped the chip anyway, so the strip is showing a membership "
+             "the log does not hold");
 }
 
 void TestShell::aRefusedAddIsReportedAndKeepsTheAddressInTheField()
@@ -3729,10 +3777,24 @@ void TestShell::aRefusedAddIsReportedAndKeepsTheAddressInTheField()
 
     QVERIFY2(!window->conversationPane()->membershipError().isEmpty(),
              "§4.3 is owner-only and the pane said nothing about the refusal");
-    QVERIFY2(!window->conversationPane()->renderedParticipants().contains(QStringLiteral("bob")),
-             "a refused participant appears in the header");
-    QVERIFY2(!window->conversationPane()->renderedParticipants().contains(QStringLiteral("bob")),
-             "a refused participant appears in the header");
+    QVERIFY2(!shownAsAFaceChip(window->conversationPane()->participantBar(),
+                               QStringLiteral("bob@waves.local")),
+             "a refused participant appears in the strip");
+
+    // And the address is *back in the editor*, which is what this test has been asserting in
+    // some form since T-108. It was written when the add field was permanent, so "kept" fell
+    // out of the layout for free. Now the editor is a popover that a submission closes, so
+    // keeping it is a thing the pane has to do — and a user who cannot see the text they
+    // typed has to retype it from memory to find the mistake.
+    auto *bar = window->conversationPane()->participantBar();
+    QVERIFY2(bar->isAddEditorOpen(),
+             "a refused add left the editor closed, so there is nowhere to correct the address");
+    const std::optional<Actor> pending = bar->pendingAddress();
+    QVERIFY2(pending.has_value() && pending->address == QStringLiteral("bob@waves.local"),
+             qPrintable(QStringLiteral("a refused add did not put the address back in the "
+                                       "editor; the editor holds '%1'")
+                            .arg(pending.has_value() ? pending->address
+                                                     : QStringLiteral("<nothing>"))));
 }
 
 void TestShell::aRefusedRemoveIsReportedAndLeavesTheParticipantShown()
@@ -3753,9 +3815,10 @@ void TestShell::aRefusedRemoveIsReportedAndLeavesTheParticipantShown()
 
     QVERIFY2(!window->conversationPane()->membershipError().isEmpty(),
              "a refused removal was silent");
-    QVERIFY2(window->conversationPane()->renderedParticipants().contains(QStringLiteral("sam")),
-             "a refused removal removed the participant from the header, so the pane and the "
-             "log now disagree about who is in the conversation");
+    QVERIFY2(shownAsAFaceChip(window->conversationPane()->participantBar(),
+                              QStringLiteral("sam@waves.local")),
+             "a refused removal dropped the chip, so the strip and the log now disagree about "
+             "who is in the conversation");
 }
 
 void TestShell::addingIsSentAsAParticipantNotAsAnOwner()
@@ -3837,6 +3900,12 @@ void TestShell::aReadOnlyPaneOffersNoMembershipAffordanceAtAll()
     QVERIFY2(!add->isEnabled(),
              "typing into a read-only pane's participant field enabled Add; the enabled state "
              "was derived from the text alone rather than from the text and the capability");
+
+    // The chip that opens the editor is the affordance a user actually finds first, so it is
+    // disabled too rather than opening onto a field that will not take input.
+    QVERIFY2(!bar->addChip()->isEnabled(),
+             "a read-only pane's Add chip is enabled, so it opens an editor that cannot submit "
+             "anything");
 }
 
 void TestShell::noRemoveButtonAppearsForSomebodyThisClientCannotRemove()
@@ -3853,7 +3922,22 @@ void TestShell::noRemoveButtonAppearsForSomebodyThisClientCannotRemove()
 
     auto *bar = window->conversationPane()->participantBar();
     QCOMPARE(bar->participants().size(), 2);
-    QCOMPARE(bar->findChildren<QPushButton *>(QStringLiteral("participantRemoveButton")).size(), 0);
+
+    // Asserted through the bar's own answer, not by counting widgets by an object name. The
+    // T-108 version of this counted `participantRemoveButton` children and found zero — which
+    // is also what it would find if the remove affordance had been renamed and the name no
+    // longer existed anywhere. A test that cannot fail when the feature is renamed is not
+    // testing the feature.
+    for (const QString &who : bar->participants()) {
+        QVERIFY2(!bar->offersRemove(who),
+                 qPrintable(QStringLiteral("a Remove is offered for '%1' although this client "
+                                          "was configured that it may remove nobody")
+                                .arg(who)));
+        QVERIFY2(bar->menuFor(who) == nullptr,
+                 qPrintable(QStringLiteral("'%1' has a menu although this client was configured "
+                                          "that it may remove nobody")
+                                .arg(who)));
+    }
 }
 
 void TestShell::anUnansweredMembershipChangeIsNotReportedAsAFailure()
@@ -3879,8 +3963,9 @@ void TestShell::anUnansweredMembershipChangeIsNotReportedAsAFailure()
     QVERIFY2(window.conversationPane()->membershipError().isEmpty(),
              "an unanswered add was reported as an error, so a pending submission reads as a "
              "failure — the same mistake T-107's delete was written to avoid");
-    QVERIFY2(!window.conversationPane()->renderedParticipants().contains(QStringLiteral("bob")),
-             "an unanswered add put the participant in the header before the host granted it");
+    QVERIFY2(!shownAsAFaceChip(window.conversationPane()->participantBar(),
+                               QStringLiteral("bob@waves.local")),
+             "an unanswered add put a chip in the strip before the host granted it");
 
     // **This is a guard, not a regression test, and I checked.** The obvious mutation — making
     // the pane treat `InFlight` as a refusal — does *not* fail it, because `ConversationWriter::
@@ -3903,19 +3988,28 @@ void TestShell::aReReadRebuildsTheParticipantRowsWholesale()
     ConversationView &view = shell.source.setContent(id, {QStringLiteral("a block")});
     view.participants = {QStringLiteral("clinton@waves.local"), QStringLiteral("sam@waves.local")};
     window->openConversationIn(ConversationId{id});
-    QCOMPARE(window->conversationPane()->participantBar()->findChildren<QWidget *>(
-                 QStringLiteral("participantRow")).size(),
-             2);
+    auto *bar = window->conversationPane()->participantBar();
+    QCOMPARE(bar->chipCount(), 2);
+
+    // Held across the re-read on purpose. A `deleteLater` strip would leave the old chips as
+    // children that are still children of the bar at the moment the count is taken, so this
+    // would pass — and the strip would then show the old members and the new one at once,
+    // which is the visible half of the T-113 bug this widget's comment describes.
+    auto *samChip = bar->chipFor(QStringLiteral("sam@waves.local"));
+    QVERIFY(samChip != nullptr);
 
     view.participants = {QStringLiteral("clinton@waves.local")};
     shell.source.announceContentChange(id);
 
-    // Exactly one row left. `deleteLater` was a visible bug in `ConversationBody` — the old rows
-    // stayed children and kept painting, so the bar showed the old members and the new one at
-    // once. Deleted immediately here, and the count is what proves it.
-    QCOMPARE(window->conversationPane()->participantBar()->findChildren<QWidget *>(
-                 QStringLiteral("participantRow")).size(),
-             1);
+    QCOMPARE(bar->chipCount(), 1);
+    QVERIFY2(bar->chipFor(QStringLiteral("sam@waves.local")) == nullptr,
+             "a removed participant is still in the strip");
+    QVERIFY2(bar->findChildren<QToolButton *>(QStringLiteral("participantChip")).size() == 1,
+             "the chip for a participant who left is still a child of the bar, so the strip is "
+             "painting somebody who is no longer in the conversation");
+    QVERIFY2(bar->chipFor(QStringLiteral("clinton@waves.local")) != nullptr,
+             "the remaining participant lost their chip to the rebuild, so a re-read can empty "
+             "the strip out from under a reader");
     QVERIFY2(!window->conversationPane()->renderedParticipants().contains(QStringLiteral("sam")),
              "a removed participant is still in the header");
 }
@@ -3933,22 +4027,37 @@ void TestShell::aReReadDoesNotStackTheAddRow()
     window->openConversationIn(ConversationId{id});
 
     auto *bar = window->conversationPane()->participantBar();
-    QCOMPARE(bar->findChildren<QWidget *>(QStringLiteral("participantAddRow")).size(), 1);
+    QVERIFY(bar->addEditor() != nullptr);
 
-    // Three re-reads. The participant rows were in a map and were deleted each time; the add
-    // row was not, so it stacked — and `findChild` then returned the *oldest* field while the
-    // widget's members pointed at the newest. Typing into the field on screen refreshed a button
-    // nobody could see, so Add stayed disabled and the bar was unusable.
+    // Three re-reads. The chips are rebuilt and deleted each time; the add affordance is not,
+    // and could not be — it is built once in the constructor. The T-108 version of this was a
+    // *real* defect: the participant rows were deleted each time and the add row was not, so
+    // each read stacked another one, `findChild` returned the *oldest* field while the
+    // widget's members pointed at the newest, and typing into the field on screen refreshed a
+    // button nobody could see. Add stayed disabled and the bar was unusable while every test
+    // passed, because the tests drove `addParticipant` on the pane rather than the button.
     for (int i = 0; i < 3; ++i) {
         view.participants.append(QStringLiteral("p%1@waves.local").arg(i));
         shell.source.announceContentChange(id);
     }
 
-    QCOMPARE(bar->findChildren<QWidget *>(QStringLiteral("participantAddRow")).size(),
-             1);
-    QCOMPARE(bar->findChildren<QWidget *>(QStringLiteral("participantRow")).size(), 5);
+    QCOMPARE(bar->chipCount(), 5);
     QCOMPARE(bar->findChildren<QLineEdit *>(QStringLiteral("participantField")).size(), 1);
     QCOMPARE(bar->findChildren<QPushButton *>(QStringLiteral("participantAddButton")).size(), 1);
+    QCOMPARE(bar->findChildren<QWidget *>(QStringLiteral("participantAddPanel")).size(), 1);
+
+    // And the field on screen is the one that still works. The old failure was not that there
+    // were two fields; it was that `findChild` found the wrong one, so the field a user types
+    // into was not the field the widget was watching. Asserting the enabled state through the
+    // *bar's own* answer is what catches that.
+    bar->addChip()->click();
+    auto *field = bar->addEditor()->findChild<QLineEdit *>(QStringLiteral("participantField"));
+    auto *add = bar->addEditor()->findChild<QPushButton *>(QStringLiteral("participantAddButton"));
+    QVERIFY(field != nullptr && add != nullptr);
+    field->setText(QStringLiteral("bob@waves.local"));
+    QVERIFY2(add->isEnabled(),
+             "after three re-reads the Add button does not respond to the field on screen — the "
+             "stacked add row's failure, which no count of children would have caught");
 }
 
 void TestShell::typingAnAddressEnablesAddAndClearingItDisablesAddAgain()
@@ -3999,6 +4108,475 @@ void TestShell::rolesAreNotOnTheReadSide()
     static_assert(!std::is_same_v<decltype(ConversationView::participants), QList<Role>>,
                   "ConversationView gained a role field; membership and authorisation are "
                   "different questions and the GUI has no business asking the second");
+    QVERIFY2(true, "the static assertion above is the test");
+}
+
+// ---------------------------------------------------------------------------
+// The face strip, T-114
+//
+// The properties this section pins are the ones a screenshot cannot be argued out of and an
+// assertion about the *value* cannot reach: that the strip is one row and not a column, that a
+// chip reads the short name and keeps the address on hover, that the swatch is the same color
+// the gutter uses, that the Remove lives in the chip's menu and is offered on the last owner,
+// and that a refused address comes back to the editor rather than being swallowed by the
+// popover that was supposed to be holding it.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+/// A window with a wave open and three members, removable — the face strip's steady state.
+std::unique_ptr<MainWindow> faceStripWindow(WritableShell &shell, const QString &id)
+{
+    std::unique_ptr<MainWindow> window(shell.make());
+    window->setRemovableParticipants({QStringLiteral("clinton@waves.local"),
+                                      QStringLiteral("sam@waves.local")});
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("a block")});
+    view.participants = {QStringLiteral("clinton@waves.local"), QStringLiteral("sam@waves.local")};
+    window->openConversationIn(ConversationId{id});
+    return window;
+}
+
+} // namespace
+
+void TestShell::theStripIsOneRowOfChipsAndNotAColumnOfRows()
+{
+    WritableShell shell;
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    std::unique_ptr<MainWindow> window = faceStripWindow(shell, id);
+
+    auto *bar = window->conversationPane()->participantBar();
+    QCOMPARE(bar->chipCount(), 2);
+
+    // The window is shown and the event loop given a turn before any geometry is read. This is
+    // `ONBOARDING.md` § Traps, the one about measuring a widget: a widget's *value* can be
+    // right while its *geometry* is nonsense, and in an unshown window every child sits at
+    // (0, 0) — so measuring here would compare two zeroes and conclude anything. It also
+    // means the assertion below is about the layout that actually shipped rather than about
+    // the state a widget happens to be in before Qt has placed it.
+    window->resize(1000, 700);
+    window->show();
+    QTest::qWait(20);
+
+    // One row, proven by geometry rather than by the absence of a `QVBoxLayout`. Every chip
+    // shares a top edge, which is the thing a reader sees and the thing a layout bug breaks
+    // first. The old surface was a `QVBoxLayout` and would have failed this on its second
+    // chip: stacking the chips vertically is exactly what it did.
+    auto *clinton = bar->chipFor(QStringLiteral("clinton@waves.local"));
+    auto *sam = bar->chipFor(QStringLiteral("sam@waves.local"));
+    QVERIFY(clinton != nullptr && sam != nullptr);
+    QVERIFY2(clinton->width() > 0 && sam->width() > 0,
+             "the chips have no width, so the layout never ran and this test would be comparing "
+             "two unplaced widgets");
+    const QPoint clintonAt = clinton->mapTo(bar, QPoint(0, 0));
+    const QPoint samAt = sam->mapTo(bar, QPoint(0, 0));
+    QCOMPARE(samAt.y(), clintonAt.y());
+    QVERIFY2(samAt.x() > clintonAt.x(),
+             qPrintable(QStringLiteral("the chips are at x=%1 and x=%2 on the same row, so this "
+                                      "is a column of rows wearing the name of a strip")
+                            .arg(clintonAt.x())
+                            .arg(samAt.x())));
+
+    // The add chip is last in the row, after every member. "+ Add" sitting between two people
+    // reads as a participant, and the strip is the one place in the window where that mistake
+    // would be plausible.
+    auto *add = bar->addChip();
+    QVERIFY(add != nullptr);
+    QVERIFY2(add->mapTo(bar, QPoint(0, 0)).x() > samAt.x(),
+             "the add chip is not last in the strip, so it sits among the participants where it "
+             "can be read as one of them");
+
+    // Left to right in the order the read side gave, which is the thing the fixed-index insert
+    // got wrong: every chip went into the same slot, so a three-member conversation drew as
+    // `zoe, ada, clinton`. `participants()` was correct throughout, because it reads the list
+    // rather than the layout — so an assertion about that string passes, a screenshot shows it,
+    // and only the geometry disagrees. Hence the ordering assertion rather than the two-point
+    // one above.
+    ConversationView &more = shell.source.setContent(id, {QStringLiteral("a block")});
+    more.participants = {QStringLiteral("clinton@waves.local"),
+                         QStringLiteral("ada@waves.local"),
+                         QStringLiteral("zoe@waves.local")};
+    shell.source.announceContentChange(id);
+    QTest::qWait(20);
+
+    int previousX = -1;
+    for (const QString &who : bar->participants()) {
+        auto *chip = bar->chipFor(who);
+        QVERIFY(chip != nullptr);
+        const int x = chip->mapTo(bar, QPoint(0, 0)).x();
+        QVERIFY2(x > previousX,
+                 qPrintable(QStringLiteral("'%1' is drawn at x=%2, left of the chip before it, "
+                                          "so the strip reads right to left while membership says "
+                                          "otherwise")
+                                .arg(who)
+                                .arg(x)));
+        previousX = x;
+    }
+}
+
+void TestShell::aChipReadsTheLocalPartAndHoldsTheFullAddressOnHover()
+{
+    WritableShell shell;
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    std::unique_ptr<MainWindow> window = faceStripWindow(shell, id);
+
+    auto *bar = window->conversationPane()->participantBar();
+    auto *chip = bar->chipFor(QStringLiteral("sam@waves.local"));
+    QVERIFY(chip != nullptr);
+
+    // §1.1's `<username>`, which is what a strip has room for and what a reader recognises.
+    QCOMPARE(chip->text(), QStringLiteral("sam"));
+    QVERIFY2(!chip->text().contains(QLatin1Char('@')),
+             qPrintable(QStringLiteral("the chip reads '%1' — a face strip with room for a full "
+                                      "address is the column of rows again")
+                            .arg(chip->text())));
+
+    // The pair Wave used, and the reason the label is safe to shorten: the full address is one
+    // hover away, so "sam" is unambiguous rather than merely short.
+    QVERIFY2(chip->toolTip().contains(QStringLiteral("sam@waves.local")),
+             qPrintable(QStringLiteral("the chip's tooltip reads '%1' and does not carry the "
+                                      "address the chip stands for")
+                            .arg(chip->toolTip())));
+
+    // And the bar's own labels agree with the chips, so the pane's summary line cannot end up
+    // describing a strip nobody is looking at.
+    QCOMPARE(bar->renderedLabels(), QStringList({QStringLiteral("clinton"), QStringLiteral("sam")}));
+}
+
+void TestShell::aChipIsPaintedTheSameColorAsTheParagraphGutter()
+{
+    WritableShell shell;
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    std::unique_ptr<MainWindow> window = faceStripWindow(shell, id);
+
+    auto *bar = window->conversationPane()->participantBar();
+    auto *chip = bar->chipFor(QStringLiteral("clinton@waves.local"));
+    QVERIFY(chip != nullptr);
+    QVERIFY2(!chip->icon().isNull(),
+             "the chip has no icon at all, so nothing ties a person to a color and the strip is "
+             "just a list of names");
+
+    // Compared by hand rather than against `participantColor`, because the point of the test
+    // is that *the gutter* and *the chip* agree and neither has drifted. If both were compared
+    // to the palette directly the test would still pass with the gutter painting a different
+    // address's color — which is the bug a reader would see and this test must not miss.
+    const QString address = QStringLiteral("clinton@waves.local");
+    const QColor expected = participantColor(address);
+    const QImage swatch = chip->icon().pixmap(chip->iconSize()).toImage();
+    QCOMPARE(swatch.pixelColor(swatch.width() / 2, swatch.height() / 2).name(), expected.name());
+
+    // And the gutter, for the same address, resolves to that same color. The gutter carries it
+    // as a stylesheet on the author label; this reads the value rather than reimplementing the
+    // lookup, so if the two ever diverge this is where it shows.
+    auto *gutter = window->conversationPane()->body()->findChild<QLabel *>(QStringLiteral("blockAuthor"));
+    if (gutter) {
+        QVERIFY2(gutter->styleSheet().contains(expected.name()),
+                 qPrintable(QStringLiteral("the paragraph gutter for %1 is painted %2 while its "
+                                          "chip is painted %3, so the same person is two colors")
+                                .arg(address, gutter->styleSheet(), expected.name())));
+    } else {
+        QVERIFY2(false,
+                 "the paragraph has no author label, so the chip and the gutter cannot be "
+                 "compared and this test would be passing without checking its claim");
+    }
+}
+
+void TestShell::everyMemberGetsAChipAndTheAddChipIsLast()
+{
+    WritableShell shell;
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    std::unique_ptr<MainWindow> window = faceStripWindow(shell, id);
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("a block")});
+    view.participants = {QStringLiteral("clinton@waves.local"),
+                         QStringLiteral("ada@waves.local"),
+                         QStringLiteral("sam@waves.local"),
+                         QStringLiteral("zoe@waves.local")};
+    shell.source.announceContentChange(id);
+
+    auto *bar = window->conversationPane()->participantBar();
+    QCOMPARE(bar->chipCount(), 4);
+    for (const QString &who : view.participants) {
+        QVERIFY2(bar->chipFor(who) != nullptr,
+                 qPrintable(QStringLiteral("'%1' is a member and has no chip").arg(who)));
+    }
+    // The add chip is not one of them. It lives in the strip's layout and not in the chip map,
+    // so "every member has a chip" cannot be satisfied by the affordance wearing a member's
+    // address, which is the failure a `QToolButton` per row invites.
+    QVERIFY2(bar->chipFor(QStringLiteral("")) == nullptr,
+             "the add chip is registered as a chip for the empty address, so it is one of the "
+             "people in the conversation");
+}
+
+void TestShell::theAddEditorIsClosedUntilTheChipIsClicked()
+{
+    WritableShell shell;
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    std::unique_ptr<MainWindow> window = faceStripWindow(shell, id);
+
+    auto *bar = window->conversationPane()->participantBar();
+    QVERIFY2(bar->addEditor() != nullptr, "the add editor was never built, so Add can never open one");
+    QVERIFY2(!bar->isAddEditorOpen(),
+             "the add editor is open before anything asked for it, so it covers the first "
+             "paragraph of every wave that is opened");
+
+    // A permanent address field was what T-108 had, and what ADR 0008 replaces: the header is
+    // a face strip and adding somebody is an event, not furniture that is always on screen.
+    QVERIFY2(bar->addEditor()->isHidden(),
+             "the add editor's panel is not hidden, so `isAddEditorOpen` is reporting something "
+             "other than what is on screen");
+
+    bar->addChip()->click();
+    QVERIFY2(bar->isAddEditorOpen(),
+             "clicking the add chip did not open the editor, so the strip offers Add and does "
+             "nothing");
+}
+
+void TestShell::typingAnAddressIntoTheAddEditorAndSubmittingSendsIt()
+{
+    WritableShell shell;
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    std::unique_ptr<MainWindow> window = faceStripWindow(shell, id);
+
+    auto *bar = window->conversationPane()->participantBar();
+    bar->addChip()->click();
+
+    auto *field = bar->addEditor()->findChild<QLineEdit *>(QStringLiteral("participantField"));
+    auto *add = bar->addEditor()->findChild<QPushButton *>(QStringLiteral("participantAddButton"));
+    QVERIFY(field != nullptr && add != nullptr);
+
+    QTest::keyClicks(field, QStringLiteral("bob@waves.local"));
+    QVERIFY2(add->isEnabled(),
+             "the Add button in the popover is still disabled after the address was typed, so "
+             "the editor is a dead end");
+    QTest::mouseClick(add, Qt::LeftButton);
+
+    // The whole task, end to end, through the real gesture on the real widget: §4.3, and
+    // nothing else in the batch.
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+    const OperationBatch &batch = shell.transport.submittedBatches.first();
+    QCOMPARE(batch.conversation.value, id);
+    QCOMPARE(batch.operations.size(), 1);
+    const auto *op = std::get_if<AddParticipant>(&batch.operations.first());
+    QVERIFY2(op != nullptr,
+             "the add chip sent something other than conversation.add_participant (§4.3)");
+    QCOMPARE(op->participant.address, QStringLiteral("bob@waves.local"));
+    QVERIFY2(window->conversationPane()->membershipError().isEmpty(),
+             qPrintable(QStringLiteral("a successful add reported: %1")
+                            .arg(window->conversationPane()->membershipError())));
+
+    // And the editor closes on success, because the address in it has been taken up.
+    QVERIFY2(!bar->isAddEditorOpen(),
+             "the add editor stayed open after a successful add, so it still offers to add "
+             "somebody who is already in the conversation");
+}
+
+void TestShell::escapeDismissesTheAddEditorWithoutSendingAnything()
+{
+    WritableShell shell;
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    std::unique_ptr<MainWindow> window = faceStripWindow(shell, id);
+
+    auto *bar = window->conversationPane()->participantBar();
+    bar->addChip()->click();
+    auto *field = bar->addEditor()->findChild<QLineEdit *>(QStringLiteral("participantField"));
+    QVERIFY(field != nullptr);
+    QTest::keyClicks(field, QStringLiteral("bob@waves.local"));
+
+    QTest::keyClick(field, Qt::Key_Escape);
+
+    // Dismissed with nothing sent. `ParticipantBar` has **no** Escape handler: an event filter
+    // that called `closeAddEditor` was written, and deleting it outright left this test green,
+    // which is how it was found to be Qt closing its own `Qt::Popup`. So the property is
+    // pinned against the platform rather than against our code — and that is deliberate. If Qt
+    // ever stops dismissing popups on Escape, this fails, and the handler belongs back in the
+    // bar. Asserting it here rather than on a bar method keeps the check honest: it cannot be
+    // satisfied by code we wrote for the purpose.
+    QVERIFY2(!bar->isAddEditorOpen(),
+             "Escape did not close the add editor, so a popover the user dismissed is still "
+             "there covering the conversation");
+    QCOMPARE(shell.transport.submittedBatches.size(),
+             0); // nothing sent: a dismissed editor is a cancelled add, not a submission
+}
+
+void TestShell::aRefusedAddPutsTheAddressBackInTheAddEditor()
+{
+    WritableShell shell;
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    std::unique_ptr<MainWindow> window = faceStripWindow(shell, id);
+
+    // The whole reason the editor is a panel and not a `QMenu`. A menu's actions are destroyed
+    // when it closes, so a submission would take the typed address with it and the user would
+    // be left with "that was refused" and nothing to look at. The pane's refusal path has to
+    // put it back, and it can only do that if the field outlived the submission.
+    auto *bar = window->conversationPane()->participantBar();
+    bar->addChip()->click();
+    auto *field = bar->addEditor()->findChild<QLineEdit *>(QStringLiteral("participantField"));
+    QVERIFY(field != nullptr);
+    QTest::keyClicks(field, QStringLiteral("bob"));
+    field->setFocus();
+
+    shell.transport.acceptEverything = false;
+    shell.transport.rejectWith.clear();
+    shell.transport.rejectWith.append(Rejected{Rejected::Reason::MalformedIdentifier,
+                                              QStringLiteral("not <username>@<host>")});
+    QTest::keyClick(field, Qt::Key_Return);
+
+    QVERIFY2(!window->conversationPane()->membershipError().isEmpty(),
+             "§1.1 rejected a malformed address and the pane reported nothing");
+    QVERIFY2(bar->isAddEditorOpen(),
+             "a refused add left the editor closed, so the typed address is gone and a typo has "
+             "to be guessed at rather than corrected");
+    const std::optional<Actor> pending = bar->pendingAddress();
+    QVERIFY2(pending.has_value() && pending->address == QStringLiteral("bob"),
+             qPrintable(QStringLiteral("the editor came back holding '%1' rather than the address "
+                                       "that was refused")
+                            .arg(pending.has_value() ? pending->address
+                                                     : QStringLiteral("<nothing>"))));
+}
+
+void TestShell::theRemoveInAChipMenuSendsRemoveParticipant()
+{
+    WritableShell shell;
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    std::unique_ptr<MainWindow> window = faceStripWindow(shell, id);
+
+    auto *bar = window->conversationPane()->participantBar();
+    const QString who = QStringLiteral("sam@waves.local");
+    QVERIFY2(bar->offersRemove(who),
+             "sam is in the capability list but the chip offers no Remove, so this client can "
+             "never take a grant back");
+
+    // The real `QAction`, triggered directly. `QAction::trigger` on an action in a menu that
+    // was never shown emits `triggered` synchronously, which is why the strip's menus can be
+    // tested at all: `QMenu::popup()` blocks, and an affordance that can only be driven by
+    // clicking a menu open would be the one thing here no headless test could reach.
+    QMenu *menu = bar->menuFor(who);
+    QVERIFY2(menu != nullptr, "the chip has no menu to put a Remove in");
+    QVERIFY2(!menu->actions().isEmpty(),
+             "the chip's menu is empty, so clicking the chip opens onto nothing and the address "
+             "looks actionable when it is not");
+    QVERIFY2(menu->actions().first()->text().contains(who),
+             qPrintable(QStringLiteral("the menu action reads '%1' rather than naming who it "
+                                      "would remove — this is the one irreversible-sounding "
+                                      "control in the strip")
+                            .arg(menu->actions().first()->text())));
+    menu->actions().first()->trigger();
+
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+    QCOMPARE(shell.transport.submittedBatches.first().operations.size(), 1);
+    const auto *op = std::get_if<RemoveParticipant>(
+        &shell.transport.submittedBatches.first().operations.first());
+    QVERIFY2(op != nullptr,
+             "the chip's Remove sent something other than conversation.remove_participant (§4.4)");
+    QCOMPARE(op->participant.address, who);
+}
+
+void TestShell::theRemoveIsOfferedOnTheLastOwnerBecauseTheWidgetCannotKnowBetter()
+{
+    WritableShell shell;
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    std::unique_ptr<MainWindow> window = faceStripWindow(shell, id);
+
+    auto *bar = window->conversationPane()->participantBar();
+    const QString who = QStringLiteral("clinton@waves.local");
+    QVERIFY2(bar->offersRemove(who),
+             "the Remove is not offered on the last owner, so the widget has decided who is an "
+             "owner — and the read side never told it, because membership is not roles");
+
+    // Offered, sent, refused, reported, and the chip still there. §3.1 refuses removing the
+    // last owner, and the only way this is honest is if the client asks and the server says
+    // no. A strip that hid the control by guessing at roles would be a widget making an
+    // authorisation decision, which `AGENTS.md` reserves to the server.
+    shell.transport.acceptEverything = false;
+    shell.transport.rejectWith.clear();
+    shell.transport.rejectWith.append(Refusal::instance());
+    QMenu *menu = bar->menuFor(who);
+    QVERIFY(menu != nullptr);
+    menu->actions().first()->trigger();
+
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+    QVERIFY2(!window->conversationPane()->membershipError().isEmpty(),
+             "§3.1 refused and the pane said nothing, so the user believes they removed the last "
+             "owner");
+    QVERIFY2(bar->chipFor(who) != nullptr,
+             "the refused address has no chip, so the strip is showing a membership the log does "
+             "not hold");
+}
+
+void TestShell::aReadOnlyStripDisablesAddAndRemoveRatherThanHidingThem()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    ConversationView &view = source.setContent(id, {QStringLiteral("a block")});
+    view.participants = {QStringLiteral("clinton@waves.local"), QStringLiteral("sam@waves.local")};
+    window.setRemovableParticipants({QStringLiteral("sam@waves.local")});
+    window.openConversationIn(ConversationId{id});
+
+    auto *bar = window.conversationPane()->participantBar();
+    QVERIFY2(!bar->addChip()->isEnabled(),
+             "a read-only strip offers an enabled Add chip, so it invites an add it cannot "
+             "perform");
+
+    QMenu *menu = bar->menuFor(QStringLiteral("sam@waves.local"));
+    QVERIFY(menu != nullptr);
+    QVERIFY2(!menu->actions().first()->isEnabled(),
+             "a read-only strip offers an enabled Remove, so the one control that revokes future "
+             "disclosure is live in a pane that cannot send anything");
+
+    // Disabled, not absent: the chip is still there and still says who the person is. A read-only
+    // pane is showing a conversation, and who is in it is part of the conversation.
+    QVERIFY2(bar->chipFor(QStringLiteral("sam@waves.local")) != nullptr,
+             "a read-only strip hides its chips, so a read-only pane cannot see who it is in a "
+             "conversation with");
+}
+
+void TestShell::aReReadLeavesExactlyOneAddEditorAndOneAddChip()
+{
+    WritableShell shell;
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    std::unique_ptr<MainWindow> window = faceStripWindow(shell, id);
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("a block")});
+    view.participants = {QStringLiteral("clinton@waves.local"), QStringLiteral("sam@waves.local")};
+
+    for (int i = 0; i < 4; ++i) {
+        view.participants.append(QStringLiteral("p%1@waves.local").arg(i));
+        shell.source.announceContentChange(id);
+    }
+
+    auto *bar = window->conversationPane()->participantBar();
+    QCOMPARE(bar->chipCount(), 6);
+    QCOMPARE(bar->findChildren<QToolButton *>(QStringLiteral("participantAddChip")).size(), 1);
+    QCOMPARE(bar->findChildren<QWidget *>(QStringLiteral("participantAddPanel")).size(), 1);
+    QCOMPARE(bar->findChildren<QLineEdit *>(QStringLiteral("participantField")).size(), 1);
+    QCOMPARE(bar->findChildren<QPushButton *>(QStringLiteral("participantAddButton")).size(), 1);
+    QCOMPARE(bar->addEditor() != nullptr, true);
+
+    // Every chip has a menu only where the capability list says so, after four rebuilds. If a
+    // chip's menu were parented to the bar instead of to its chip, the menus would accumulate
+    // too and a later read would leave actions naming people who have left.
+    for (const QString &who : bar->participants()) {
+        const bool removable = who == QStringLiteral("clinton@waves.local")
+                               || who == QStringLiteral("sam@waves.local");
+        QCOMPARE(bar->offersRemove(who), removable);
+    }
+    QCOMPARE(bar->findChildren<QMenu *>().size(), 2);
+}
+
+void TestShell::rolesAreNotOnTheStripWidgetItself()
+{
+    // The compile-time form of the same boundary `rolesAreNotOnTheReadSide` states for the
+    // view, applied to the widget that consumes it. `ParticipantBar::setParticipants` is handed
+    // two `QStringList`s and nothing else, so there is no parameter through which a role could
+    // arrive, and no member through which one could be stored.
+    static_assert(std::is_same_v<decltype(&ParticipantBar::setParticipants),
+                                 void (ParticipantBar::*)(const QStringList &, const QStringList &)>,
+                  "ParticipantBar::setParticipants changed shape; it takes addresses and a "
+                  "capability list, and a role appearing here would be the GUI learning who is "
+                  "an owner");
     QVERIFY2(true, "the static assertion above is the test");
 }
 

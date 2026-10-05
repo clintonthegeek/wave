@@ -259,6 +259,7 @@ private Q_SLOTS:
     void returnsNothingForAConversationTheActorCannotSee();
     void returnsBlocksInManifestOrder();
     void reportsTheCreatorAndCurrentParticipants();
+    void participantsComeBackInJoinOrder();
     void omitsParticipantsWhoHaveLeft();
     void marksDeletedBlocksWithoutDroppingThem();
     void aThreadWithNoBlocksIsNotReturned();
@@ -590,6 +591,50 @@ void tst_store_source::reportsTheCreatorAndCurrentParticipants()
              qPrintable(QStringLiteral("participants are [%1]; an added participant is missing")
                             .arg(view->participants.join(QStringLiteral(", ")))));
     QCOMPARE(view->participants.size(), 2);
+}
+
+void tst_store_source::participantsComeBackInJoinOrder()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+
+    // Added in an order that is neither alphabetical nor reverse-alphabetical, so a reader
+    // cannot tell this test apart from a sort by address. The order asked for is the order
+    // they joined in.
+    for (const QString &who : {QStringLiteral("zoe@example.net"),
+                               QStringLiteral("ada@example.net"),
+                               QStringLiteral("bob@example.net")}) {
+        AddParticipant add;
+        add.participant = Actor{who};
+        add.role = Role::Participant;
+        QVERIFY(applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")), {add}));
+    }
+
+    const std::optional<ConversationView> view =
+        fixture.conversationSource().conversation(conversationId(QStringLiteral("a")));
+    QVERIFY(view.has_value());
+
+    // Join order, from `joined_seq`. This is a fact of the log, so it is canonical: two runs,
+    // two processes and two machines agree, and the strip in the header does not reshuffle.
+    //
+    // It was found by running the real window twice against one `wave.db` and diffing what
+    // came back. The projection's `participants` is a `QHash` and Qt randomises `qHash`'s
+    // seed per process, so iterating it unordered made the face strip come back as
+    // `clinton, sam` in one run and `sam, clinton` in the next. No assertion caught it: a
+    // participant column of full addresses is a *set* and the test for one is `.contains()`.
+    // A row of chips is not a set — position is the index a reader uses — which is what turned
+    // a harmless unordered iteration into a visible defect.
+    const QStringList expected = {QStringLiteral("clinton@example.net"),
+                                 QStringLiteral("zoe@example.net"),
+                                 QStringLiteral("ada@example.net"),
+                                 QStringLiteral("bob@example.net")};
+    QCOMPARE(view->participants, expected);
+
+    // And the creator is first because the creator joined first, not because they are
+    // privileged. §4.1 folds the creator into an owner inside the host rather than as a second
+    // event, so "creator" is a role fact this must not reach for.
+    QCOMPARE(view->participants.first(), view->creator.address);
 }
 
 void tst_store_source::omitsParticipantsWhoHaveLeft()

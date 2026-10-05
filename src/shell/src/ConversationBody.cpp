@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ConversationBody.h"
 
-#include "ParticipantColor.h"
+#include "ParticipantIdentity.h"
 
 #include <KLocalizedString>
 
@@ -33,19 +33,6 @@ namespace
 /// read as belonging to what they answered — but not so deep that a two-level thread
 /// runs off the pane.
 constexpr int IndentPerLevel = 24;
-
-/// The local part of an actor address, for display.
-///
-/// §1.1's shape is `<username>@<host>`, so the part before the `@` is the name a
-/// reader recognises. Done here rather than in `Types.h` because splitting an address
-/// is authorisation-adjacent there, and because this is the one place that is only
-/// ever going to *display* it. A `fromDomain` actor has no local part and is shown in
-/// full, which is a legitimate value rather than a degenerate one.
-QString displayName(const Actor &actor)
-{
-    const qsizetype at = actor.address.indexOf(QLatin1Char('@'));
-    return at > 0 ? actor.address.left(at) : actor.address;
-}
 
 } // namespace
 
@@ -444,7 +431,7 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     rowLayout->setContentsMargins(IndentPerLevel * depth, 4, 0, 4);
     rowLayout->setSpacing(8);
 
-    auto *author = new QLabel(showAuthor ? displayName(block.author) : QString(), row);
+    auto *author = new QLabel(showAuthor ? participantLocalPart(block.author.address) : QString(), row);
     author->setObjectName(QStringLiteral("blockAuthor"));
     if (showAuthor && !block.author.address.isEmpty())
         author->setStyleSheet(QStringLiteral("color: %1").arg(participantColor(block.author.address).name()));
@@ -578,7 +565,8 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     insert->hide();
 
     m_rows.insert(block.id.value, row);
-    m_rendered.append(RenderedBlock{block.id, displayName(block.author), block.body, block.deleted, depth});
+    m_rendered.append(
+        RenderedBlock{block.id, participantLocalPart(block.author.address), block.body, block.deleted, depth});
 }
 
 QPushButton *ConversationBody::deleteButtonFor(const BlockId &block) const
@@ -781,7 +769,7 @@ bool ConversationBody::startReplying(const BlockId &anchor)
     rowLayout->setContentsMargins(IndentPerLevel * (entry->depth + 1), 4, 0, 4);
     rowLayout->setSpacing(8);
 
-    auto *label = new QLabel(i18n("Replying to %1", displayName(Actor{entry->author})), row);
+    auto *label = new QLabel(i18n("Replying to %1", participantLocalPart(entry->author)), row);
     label->setObjectName(QStringLiteral("replyAnchorLabel"));
     QFont labelFont = label->font();
     labelFont.setItalic(true);
