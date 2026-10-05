@@ -44,12 +44,52 @@ struct BatchRecord
 };
 
 /// The result of appending a batch that passed validation.
+/// Why a batch wrote nothing, when it wrote nothing.
+///
+/// This distinction is load-bearing and was originally missing. §7.1 says a
+/// repeated `batch_id` is **success** — the host returns the original result and
+/// applies nothing. Collapsing that with "failed" made a correct retry look like
+/// an error to the transport, which is how §7.1's idempotency requirement turned
+/// out to be broken.
+enum class BatchOutcome : std::uint8_t {
+    Appended, ///< Written. `firstSeq`..`lastSeq` are new.
+    Repeated, ///< §7.1 retry of a batch already applied. Success; nothing written.
+    Failed,   ///< Nothing written because something went wrong. See `BatchAppend::failure`.
+};
+
 struct BatchAppend
 {
-    bool appended = false; ///< False for a repeat: §7.1, and nothing was written.
+    BatchOutcome outcome = BatchOutcome::Failed;
+
+    /// True only for a fresh append. A repeat is a success but not an append, so
+    /// this is not "did anything get written".
+    bool appended() const { return outcome == BatchOutcome::Appended; }
+    bool repeated() const { return outcome == BatchOutcome::Repeated; }
+
     Seq firstSeq;
     Seq lastSeq;
     QList<Applied> assignments; ///< Per operation, in submission order.
+
+    /// The events as actually committed, with `seq`, `recorded_at`, `event_id` and
+    /// the history chain filled in.
+    ///
+    /// A caller must fold *these*, not the ones it submitted. `appendBatch` assigns
+    /// `seq` and `recorded_at` internally, so a caller folding its own copies is
+    /// folding events with `seq == 0` — which silently poisons `seq_high_water`
+    /// and every `created_seq`, `last_changed_seq` and `joined_seq` derived from it.
+    /// That is precisely the defect that made a rebuild differ from a live
+    /// projection, and it was invisible because both paths agreed on everything
+    /// except the numbers.
+    QList<Event> committed;
+
+    /// Why nothing was written, when `appended` is false.
+    ///
+    /// Added because "appendBatch did not commit" is not a diagnosis. Every failure
+    /// path in `appendBatch` used to return the same empty struct, so a UNIQUE
+    /// violation on `event_by_id` and a failed transaction were indistinguishable
+    /// from outside — and the test suite wasted a cycle guessing which it was.
+    /// Empty when `appended` is true.
+    QString failure;
 };
 
 /// The canonical event log.

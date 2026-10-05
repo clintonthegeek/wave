@@ -206,11 +206,13 @@ BatchAppend EventStore::appendBatch(const QString &batchId,
 {
     BatchAppend result;
     if (!m_open || events.isEmpty()) {
+        result.failure = QStringLiteral("store is not open, or the batch is empty");
         return result;
     }
     const ConversationId conversation = events.first().conversation;
     for (const auto &event : events) {
         if (event.conversation != conversation) {
+            result.failure = QStringLiteral("a batch may not span conversations (§7.1)");
             return result;
         }
     }
@@ -220,18 +222,27 @@ BatchAppend EventStore::appendBatch(const QString &batchId,
     // constraint on applied_batch makes this a database decision rather than a
     // check-then-act one in application logic.
     if (const auto existing = batchRecord(batchId)) {
+        // §7.1: a repeated batch_id is SUCCESS. It applies nothing and returns the
+        // original answer, which is the whole point of a content-derived batch id.
+        result.outcome = BatchOutcome::Repeated;
         if (existing->committed()) {
             for (qsizetype seq = existing->firstSeq.value; seq <= existing->lastSeq.value; ++seq) {
                 result.assignments.append(Applied{Seq{seq}});
+                if (const auto original = eventAt(conversation, Seq{seq})) {
+                    result.committed.append(*original);
+                }
             }
             result.firstSeq = existing->firstSeq;
             result.lastSeq = existing->lastSeq;
+        } else {
+            result.failure = QStringLiteral("batch was recorded as %1, not applied").arg(existing->outcome);
         }
         return result;
     }
 
     QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
     if (!db.transaction()) {
+        result.failure = QStringLiteral("cannot begin a transaction: %1").arg(db.lastError().text());
         return result;
     }
 
@@ -247,7 +258,9 @@ BatchAppend EventStore::appendBatch(const QString &batchId,
 
         if (std::holds_alternative<CreateConversation>(event.operation)) {
             if (!ensureIdentity(query, event)) {
+                const QString why = query.lastError().text();
                 db.rollback();
+                result.failure = QStringLiteral("cannot materialise conversation identity: %1").arg(why);
                 return result;
             }
         }
@@ -274,11 +287,17 @@ BatchAppend EventStore::appendBatch(const QString &batchId,
         query.addBindValue(chain.bytes());
         query.addBindValue(conversation.hostSuffix());
         if (!query.exec()) {
+            const QString why = query.lastError().text();
             db.rollback();
             result.assignments.clear();
+            result.failure =
+                QStringLiteral("event insert failed at seq %1 (event_id %2): %3")
+                    .arg(seq.value)
+                    .arg(event.id.value, why);
             return result;
         }
         result.assignments.append(Applied{seq});
+        result.committed.append(event);
         seq = Seq{seq.value + 1};
     }
 
@@ -292,8 +311,10 @@ BatchAppend EventStore::appendBatch(const QString &batchId,
     query.addBindValue(static_cast<qlonglong>(firstSeq.value));
     query.addBindValue(static_cast<qlonglong>(lastSeq.value));
     if (!query.exec()) {
+        const QString why = query.lastError().text();
         db.rollback();
         result.assignments.clear();
+        result.failure = QStringLiteral("applied_batch insert failed: %1").arg(why);
         return result;
     }
 
@@ -305,12 +326,14 @@ BatchAppend EventStore::appendBatch(const QString &batchId,
     frontier.addBindValue(conversation.value);
     frontier.addBindValue(static_cast<qlonglong>(lastSeq.value));
     if (!frontier.exec() || !db.commit()) {
+        const QString why = frontier.lastError().text();
         db.rollback();
         result.assignments.clear();
+        result.failure = QStringLiteral("cannot advance the committed frontier: %1").arg(why);
         return result;
     }
 
-    result.appended = true;
+    result.outcome = BatchOutcome::Appended;
     result.firstSeq = firstSeq;
     result.lastSeq = lastSeq;
     return result;

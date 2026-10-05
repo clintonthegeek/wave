@@ -106,10 +106,6 @@ private:
     /// Tells every subscriber about events this store just committed.
     void announceAppended(const ConversationId &conversation, Seq firstSeq, Seq lastSeq);
 
-    /// The projection as it stands, rebuilt from the log if this is the first time we
-    /// have seen the conversation. Never a partially-applied one.
-    ProjectionState stateFor(const ConversationId &conversation);
-
     EventStore &m_store;
     QString m_connectionName;
     /// `std::map` rather than `QHash`: a QHash of `unique_ptr` cannot be

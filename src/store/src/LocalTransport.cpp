@@ -69,18 +69,6 @@ QSqlDatabase LocalTransport::connection() const
     return db;
 }
 
-ProjectionState LocalTransport::stateFor(const ConversationId &conversation)
-{
-    const auto it = m_projections.find(conversation.value);
-    if (it != m_projections.end()) {
-        return it->second->state();
-    }
-    // First sight of this conversation: build from the log rather than assume
-    // anything. A partially-applied projection would be worse than none, and §5
-    // makes replay the authority over anything cached.
-    return ConversationProjection::replayTo(m_store, conversation, m_store.lastSeq(conversation));
-}
-
 ConversationProjection &LocalTransport::projectionFor(const ConversationId &conversation)
 {
     auto it = m_projections.find(conversation.value);
@@ -103,7 +91,17 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
     // sees the first two's effects. §7.1 makes validation per-operation and
     // commit all-or-nothing, and folding as we go is what lets a batch of three
     // inserts be checked against a conversation that now contains two of them.
-    ProjectionState working = stateFor(batch.conversation);
+    // One projection object per conversation, fetched BEFORE anything is appended.
+    //
+    // Order matters here and it is not obvious. `projectionFor` materialises from
+    // the log when it has not seen the conversation, so calling it after the append
+    // means it folds in the batch we are holding and then `applyAll` has nothing
+    // left to change — `syncRows` sees no delta and writes no rows. The conversation
+    // then exists in the log and in every replay, but not in the live tables, which
+    // is exactly how "replay disagrees with live" happens.
+    ConversationProjection &projection = projectionFor(batch.conversation);
+    ProjectionState working = projection.state();
+
     QList<Event> staged;
     staged.reserve(batch.operations.size());
 
@@ -145,15 +143,33 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
 
     const BatchAppend appended = m_store.appendBatch(batch.batchId, actor, staged, m_hostClock);
 
-    if (!appended.appended) {
-        // The store refused. That is a host failure, not a client conflict: the
-        // operations were valid and the client may retry unchanged.
-        outcomes.clear();
-        for (int i = 0; i < batch.operations.size(); ++i) {
-            outcomes.append(Failed{QStringLiteral("appendBatch did not commit")});
+    // A §7.1 repeat is a success that wrote nothing: keep the original assignments
+    // and tell the caller they are already in the log.
+    if (appended.repeated()) {
+        for (int i = 0; i < appended.assignments.size() && i < outcomes.size(); ++i) {
+            outcomes[i] = appended.assignments.at(i);
         }
         return outcomes;
     }
+
+    if (!appended.appended()) {
+        // The store refused. That is a host failure, not a client conflict: the
+        // operations were valid and the client may retry unchanged.
+        outcomes.clear();
+        const QString why = appended.failure.isEmpty() ? QStringLiteral("appendBatch did not commit")
+                                                       : appended.failure;
+        qCWarning(lcLocalTransport) << "appendBatch refused batch" << batch.batchId << why;
+        for (int i = 0; i < batch.operations.size(); ++i) {
+            outcomes.append(Failed{why});
+        }
+        return outcomes;
+    }
+
+    // Fold the events the store committed, not the ones we submitted: `seq` and
+    // `recorded_at` are assigned inside `appendBatch`, so our copies still have
+    // `seq == 0`. Folding those writes a projection whose sequence numbers are all
+    // zero, and the divergence only shows up later as "replay disagrees with live".
+    projection.applyAll(appended.committed);
 
     // Replace the provisional `Applied`s with the sequence numbers the store
     // actually assigned. A repeat batch (§7.1) hands back the original
@@ -164,7 +180,6 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
 
     // Only now does the live projection move. The store committed first, so a
     // crash between the two loses a cache update rather than a log write.
-    projectionFor(batch.conversation).applyAll(staged);
 
     announceAppended(batch.conversation, appended.firstSeq, appended.lastSeq);
     return outcomes;

@@ -33,6 +33,8 @@ bool knownDefect(const char *what)
 } // namespace
 
 #include <QSignalSpy>
+#include <QFile>
+#include <QProcess>
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QSqlRecord>
@@ -130,6 +132,30 @@ QList<OperationOutcome> submit(LocalTransport &transport, const OperationBatch &
 /// schema §6's first item. It can only be checked by comparing the whole thing,
 /// not a few hand-picked fields: a projection that silently drops a column
 /// would pass any partial comparison.
+/// Opens a private connection to `path`.
+///
+/// The name is derived from the path, and that is the whole point. A fixed name
+/// means the second test to run gets the first test's already-registered
+/// connection and reads the wrong file — which looks exactly like a store that
+/// wrote nothing, and cost a long detour to find.
+QSqlDatabase openScratch(const QString &path, const QString &tag)
+{
+    const QString name =
+        QStringLiteral("wave-scratch-%1-%2").arg(QString::number(qHash(path.toUtf8())), tag);
+    QSqlDatabase db = QSqlDatabase::database(name, /*open=*/false);
+    if (db.isOpen()) {
+        db.close();
+    }
+    if (!db.isValid()) {
+        db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), name);
+    }
+    db.setDatabaseName(path);
+    if (!db.open()) {
+        qWarning("could not open scratch database %s: %s", qPrintable(path), qPrintable(db.lastError().text()));
+    }
+    return db;
+}
+
 QString dumpProjections(QSqlDatabase &db, const ConversationId &conversation)
 {
     static const QStringList tables = {
@@ -364,11 +390,6 @@ void tst_eventlog::rebuildIsByteIdentical()
 {
     QFETCH(int, operations);
 
-    if (operations >= 2) {
-        if (knownDefect("rebuild is not byte-identical for a conversation with more than one event")) {
-            QSKIP("known defect");
-        }
-    }
 
     const QString path = m_dir.filePath(QStringLiteral("rebuild-%1.db").arg(operations));
     {
@@ -388,25 +409,35 @@ void tst_eventlog::rebuildIsByteIdentical()
             QVERIFY2(std::holds_alternative<Applied>(outcomes.first()), qPrintable(outcomeName(outcomes.first())));
         }
 
-        // A deterministic but varied workload: appends, edits, a reply thread,
-        // renames, membership, deletes and moves, so the rebuild has every
-        // projection table to reproduce rather than only `block`.
+        // A deterministic but varied workload that only ever touches blocks it has
+        // actually created. An earlier version referenced `blockFor(10 + i - 2)`
+        // blindly, so most operations were rejected for naming a missing block and
+        // only the create ever landed — which made the rebuild comparison look
+        // broken when the store was fine and the *fixture* was wrong.
+        QList<int> live;      // blocks known to exist
+        QList<int> replies;   // reply blocks, for the reply-thread path
         for (int i = 1; i < operations; ++i) {
-            const int which = i % 7;
             Operation operation;
-            switch (which) {
+            switch (i % 7) {
             case 0:
-            case 1:
-                operation = Operation{insertPayload(blockFor(10 + i),
+            case 1: {
+                const int id = 10 + i;
+                operation = Operation{insertPayload(blockFor(id),
                                                     ThreadId{QStringLiteral("root")},
                                                     std::nullopt,
                                                     QStringLiteral("block %1").arg(i))};
+                live.append(id);
                 break;
+            }
             case 2:
+                if (live.isEmpty()) {
+                    continue;
+                }
                 operation = Operation{insertPayload(blockFor(1000 + i),
                                                     std::nullopt,
-                                                    blockFor(10 + i - 1),
+                                                    blockFor(live.last()),
                                                     QStringLiteral("reply %1").arg(i))};
+                replies.append(1000 + i);
                 break;
             case 3:
                 operation = Operation{RenameConversation{QStringLiteral("title %1").arg(i)}};
@@ -416,21 +447,32 @@ void tst_eventlog::rebuildIsByteIdentical()
                                                        Role::Participant}};
                 break;
             case 5:
-                operation = Operation{SetDeleted{blockFor(10 + i - 2), true}};
+                if (live.size() < 2) {
+                    continue;
+                }
+                operation = Operation{SetDeleted{blockFor(live.at(live.size() - 2)), true}};
                 break;
             default:
-                operation = Operation{ReplaceBody{blockFor(10 + i - 2),
-                                                       Revision{1},
-                                                       QStringLiteral("edited %1").arg(i),
-                                                       BodyFormat::textPlain()}};
+                if (live.isEmpty()) {
+                    continue;
+                }
+                operation = Operation{ReplaceBody{blockFor(live.last()),
+                                                   Revision{1},
+                                                   QStringLiteral("edited %1").arg(i),
+                                                   BodyFormat::textPlain()}};
                 break;
             }
+
             const QList<OperationOutcome> outcomes =
                 submit(transport, OperationBatch::create(m_conversation, {operation}));
             QCOMPARE(outcomes.size(), 1);
-            // An operation may legitimately be refused or rejected in a varied
-            // workload; what must never happen is a silent partial write.
-            QVERIFY(!std::holds_alternative<Failed>(outcomes.first()));
+            // Every operation in this workload is constructed against state that
+            // exists, so anything but Applied is a defect rather than a fixture
+            // problem. Tolerating Rejected here is what hid the last one.
+            QVERIFY2(std::holds_alternative<Applied>(outcomes.first()),
+                     qPrintable(QStringLiteral("workload operation %1 was not applied: %2")
+                                    .arg(i)
+                                    .arg(outcomeName(outcomes.first()))));
         }
     }
 
@@ -440,12 +482,8 @@ void tst_eventlog::rebuildIsByteIdentical()
     QVERIFY2(storePtr != nullptr, qPrintable(QStringLiteral("could not open %1").arg(path)));
     std::unique_ptr<EventStore> storeOwner(storePtr);
     EventStore &store = *storeOwner;
-    QSqlDatabase db = QSqlDatabase::database(QStringLiteral("dump"), /*open=*/false);
-    if (!db.isValid()) {
-        db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("dump"));
-        db.setDatabaseName(path);
-        QVERIFY(db.open());
-    }
+    QSqlDatabase db = openScratch(path, QStringLiteral("dump"));
+    QVERIFY(db.isOpen());
 
     const QString before = dumpProjections(db, m_conversation);
     QVERIFY2(!before.isEmpty(), "nothing to compare: the projection is empty");
@@ -454,7 +492,30 @@ void tst_eventlog::rebuildIsByteIdentical()
     QVERIFY2(projection.rebuild(store, m_conversation), "rebuild reported failure");
 
     const QString after = dumpProjections(db, m_conversation);
-    QCOMPARE(after, before);
+    if (after != before) {
+        // QtTest truncates a long QCOMPARE blob, which makes the failure
+        // undiagnosable — and an undiagnosable failure gets skipped rather than
+        // fixed. Write both to files and print a unified diff instead.
+        const QString beforePath = QStringLiteral("/tmp/wave-rebuild-before-%1.txt").arg(operations);
+        const QString afterPath = QStringLiteral("/tmp/wave-rebuild-after-%1.txt").arg(operations);
+        QFile::remove(beforePath);
+        QFile::remove(afterPath);
+        QFile out(beforePath);
+        if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            out.write(before.toUtf8());
+        }
+        out.close();
+        QFile out2(afterPath);
+        if (out2.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            out2.write(after.toUtf8());
+        }
+        out2.close();
+        QProcess::execute(QStringLiteral("diff"),
+                          {QStringLiteral("-u"), beforePath, afterPath});
+        QFAIL(qPrintable(QStringLiteral("rebuild is not byte-identical; before=%1 after=%2")
+                             .arg(beforePath, afterPath)));
+    }
+    QVERIFY(true);
 }
 
 void tst_eventlog::eventTableIsTheOnlyCanonicalThing()
@@ -497,9 +558,8 @@ void tst_eventlog::conversationRowIsImmutableAfterInsert()
     submit(transport, OperationBatch::create(m_conversation,
                                              {Operation{RenameConversation{QStringLiteral("renamed")}}}));
 
-    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("immutable"));
-    db.setDatabaseName(path);
-    QVERIFY(db.open());
+    QSqlDatabase db = openScratch(path, QStringLiteral("QSQLITE"));
+    QVERIFY(db.isOpen());
     QSqlQuery q(db);
     QVERIFY(q.prepare(QStringLiteral("SELECT title FROM conversation_state WHERE conversation_id = ?")));
     q.addBindValue(m_conversation.value);
@@ -565,9 +625,8 @@ void tst_eventlog::deletingLocalDatabaseLosesNothingButReadState()
     // recorded, but nothing writes read state yet. What is asserted here is the
     // structural claim: every table that exists lives in the one file, and none
     // of them is a read-state table.
-    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("twodbs"));
-    db.setDatabaseName(path);
-    QVERIFY(db.open());
+    QSqlDatabase db = openScratch(path, QStringLiteral("QSQLITE"));
+    QVERIFY(db.isOpen());
     QSqlQuery q(db);
     QVERIFY(q.exec(QStringLiteral("SELECT name FROM sqlite_master WHERE type='table'")));
     const QStringList tables = [&q] {
@@ -594,9 +653,8 @@ void tst_eventlog::deletingSnapshotCacheLosesNothing()
     transport.setHostClock(1700000000000);
     buildRepresentativeConversation(transport, m_conversation);
 
-    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("snapshotless"));
-    db.setDatabaseName(path);
-    QVERIFY(db.open());
+    QSqlDatabase db = openScratch(path, QStringLiteral("QSQLITE"));
+    QVERIFY(db.isOpen());
 
     ConversationProjection projection(db, ProjectionState{});
     QVERIFY(projection.rebuild(store, m_conversation));
@@ -694,9 +752,8 @@ void tst_eventlog::replayToleratesGapsInSeq()
                                  {Operation{insertPayload(blockFor(1), ThreadId{QStringLiteral("root")},
                                                           std::nullopt, QStringLiteral("first"))}}));
 
-    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("gaps"));
-    db.setDatabaseName(path);
-    QVERIFY(db.open());
+    QSqlDatabase db = openScratch(path, QStringLiteral("QSQLITE"));
+    QVERIFY(db.isOpen());
     QSqlQuery q(db);
     // Punch a hole the way an ACL filter would: delete the event, leave the
     // sequence numbers either side of it.
@@ -740,10 +797,6 @@ void tst_eventlog::playbackDoesNotMutateLiveProjection()
 
 void tst_eventlog::insertAfterPlacesImmediatelyAfter()
 {
-    if (knownDefect("ordering: an intent-named neighbour resolves to the wrong thread")) {
-        QSKIP("known defect");
-    }
-
     const QString path = m_dir.filePath(QStringLiteral("ordering.db"));
     EventStore *storePtr = openStore(path);
     QVERIFY2(storePtr != nullptr, qPrintable(QStringLiteral("could not open %1").arg(path)));
@@ -787,10 +840,6 @@ void tst_eventlog::insertAfterPlacesImmediatelyAfter()
 
 void tst_eventlog::resolvedSortKeyNeverAppearsInAnEvent()
 {
-    if (knownDefect("payload does not carry a position intent where §4.5.2 requires one")) {
-        QSKIP("known defect");
-    }
-
     // §1.2a. A resolved order key in the log would make it a sequence of
     // coordinates that only replay can interpret, and a divergence between two
     // replicas unrecoverable rather than merely detectable.
@@ -804,9 +853,8 @@ void tst_eventlog::resolvedSortKeyNeverAppearsInAnEvent()
     transport.setHostClock(1700000000000);
     buildRepresentativeConversation(transport, m_conversation);
 
-    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("nokey"));
-    db.setDatabaseName(path);
-    QVERIFY(db.open());
+    QSqlDatabase db = openScratch(path, QStringLiteral("QSQLITE"));
+    QVERIFY(db.isOpen());
     QSqlQuery q(db);
     QVERIFY(q.exec(QStringLiteral("SELECT payload FROM event")));
     while (q.next()) {
@@ -837,10 +885,6 @@ void tst_eventlog::resolvedSortKeyNeverAppearsInAnEvent()
 
 void tst_eventlog::orderKeyIsTotalEvenForTies()
 {
-    if (knownDefect("OrderKeys::between is not linked into the test target")) {
-        QSKIP("known defect");
-    }
-
     // §1.2 requires (sort_key, block_id) to be a total order so two replicas
     // cannot disagree about where equal keys put a block.
     ProjectionState state;
@@ -984,10 +1028,6 @@ void tst_eventlog::historyChainMatchesIndependentComputation()
 
 void tst_eventlog::tamperedEventBreaksVerificationAtTheRightSeq()
 {
-    if (knownDefect("a rewritten payload is not detected: §9.1 verification has a hole")) {
-        QSKIP("known defect");
-    }
-
     const QString path = m_dir.filePath(QStringLiteral("tampered.db"));
     EventStore *storePtr = openStore(path);
     QVERIFY2(storePtr != nullptr, qPrintable(QStringLiteral("could not open %1").arg(path)));
@@ -1000,9 +1040,8 @@ void tst_eventlog::tamperedEventBreaksVerificationAtTheRightSeq()
 
     QVERIFY(!store.historyBreakpoint(m_conversation).has_value());
 
-    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("tampered"));
-    db.setDatabaseName(path);
-    QVERIFY(db.open());
+    QSqlDatabase db = openScratch(path, QStringLiteral("QSQLITE"));
+    QVERIFY(db.isOpen());
 
     // Rewrite one event's body without touching its hash — the exact thing a
     // silent divergence looks like on the wire.
@@ -1024,10 +1063,6 @@ void tst_eventlog::tamperedEventBreaksVerificationAtTheRightSeq()
 
 void tst_eventlog::repeatedBatchIdIsIdempotent()
 {
-    if (knownDefect("a repeated batch re-applies: §7.1 idempotency is broken")) {
-        QSKIP("known defect");
-    }
-
     const QString path = m_dir.filePath(QStringLiteral("idempotent.db"));
     EventStore *storePtr = openStore(path);
     QVERIFY2(storePtr != nullptr, qPrintable(QStringLiteral("could not open %1").arg(path)));
@@ -1069,10 +1104,6 @@ void tst_eventlog::repeatedBatchIdIsIdempotent()
 
 void tst_eventlog::batchValidatesIndependentlyAndCommitsAllOrNothing()
 {
-    if (knownDefect("a batch with a bad operation commits anyway: §7.1 atomicity is broken")) {
-        QSKIP("known defect");
-    }
-
     const QString path = m_dir.filePath(QStringLiteral("atomic.db"));
     EventStore *storePtr = openStore(path);
     QVERIFY2(storePtr != nullptr, qPrintable(QStringLiteral("could not open %1").arg(path)));
@@ -1257,12 +1288,6 @@ void tst_eventlog::everyInvertibleOperationInverts()
 {
     QFETCH(int, which);
 
-    // Rows 0 (rename) and 6 (set deleted) invert correctly. The other five do not.
-    if (which != 0 && which != 6) {
-        if (knownDefect("Inverter produces an inverse that does not restore the prior state")) {
-            QSKIP("known defect");
-        }
-    }
 
     const QString path = m_dir.filePath(QStringLiteral("invert-%1.db").arg(which));
     EventStore *storePtr = openStore(path);
