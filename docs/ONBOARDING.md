@@ -36,8 +36,9 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-**Stage 0 complete. Stage 1: the shell reads a real log, renders blocks, you can post and
-you can edit a block in place and reply to one. delete a block and rename a wave. Next task: T-108, participants.**
+**Stage 0 complete. Stage 1 in progress: the shell reads a real log and renders blocks as
+flat indented rows, and you can post a contribution, edit a block in place, reply to one
+anchored by block id, delete it softly, and rename the wave. Participants (T-108) are next.**
 
 ```bash
 cmake --preset dev
@@ -45,8 +46,8 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-9/9 targets pass; shell 98 + store-source 31 + mainwindow 6 + seams 13 + event-log 40 +
-foundation 31 QtTest results, none skipped.
+9/9 targets pass; shell 98 + store-source 31 + event-log 40 + foundation 31 + seams 13 +
+mainwindow 6 QtTest results, none skipped. Dev and release both build.
 
 ## Reading order
 
@@ -86,7 +87,11 @@ Read in this order. Do not skip to the code — the ordering *is* the argument.
 
 [`handoff/`](handoff/) holds two outbound asks to the collabtext maintainers about
 the stage-4 engine. They are correspondence, not work items — the decision lives in
-ADR 0005 and the task it creates is T-301. There are no session handoffs yet.
+ADR 0005 and the task it creates is T-301.
+
+[`2026-10-05-stage1-handoff.md`](handoff/2026-10-05-stage1-handoff.md) is the most recent
+session handoff: where stage 1 stands, what the last three tasks found, and what the next
+agent should do first.
 
 ### Reference material
 
@@ -137,21 +142,63 @@ Read `src/tests/tst_shell.cpp` and then `src/tests/tst_store_source.cpp`. They a
 where T-101 and T-102's real behaviour is, and their comments explain the defects the
 tests found rather than just the passing state.
 
-## Two things that will waste your time if nobody tells you
+## Traps
 
-**Both have cost this project real time.**
+**Every one of these has cost this project real time.** The first four are Qt, the rest
+are about believing your own tests.
 
-1. **An assertion that fails without a reason is a bug in the assertion.** Every
-   `QVERIFY` in this repo carries a diagnosis, because nineteen identical
-   unexplained failures once turned out to be nine different defects. If you catch
-   yourself writing a bare `QVERIFY(x)`, stop.
+### Believe the screenshot, not the assertion
 
-2. **A test harness bug looks exactly like a product bug.** The worst instance: the
-   scratch database connection used a fixed name, so each test read the *previous*
-   test's file. Two empty dumps and a "phantom failure" that would have had an agent
-   rewrite correct store code. Check your fixture before you change the code.
+The single most productive habit here. A widget's *value* can be correct while its
+*geometry* is nonsense, and only the first is reachable by asserting on it. Three defects
+in a row got through a fully green suite and were found by driving the real window and
+reading a `window.grab().save()`:
 
-Both are recorded in [`PROJECT-STATE.md`](PROJECT-STATE.md) § Known risks.
+1. **The Reply button was invisible.** `new QPushButton(row)` on a visible parent starts
+   hidden, and `addWidget` does not show it. `QLabel` shows itself when text is set on an
+   empty label — an accident that had been saving the block rows — and `QPushButton` has
+   no such accident. So the button was laid out, measured, given a tooltip, and correctly
+   answered to by every test that asked for it *by name*. **Call `show()` on anything you
+   build here.**
+2. **The reader deleted an anchor out from under its replies.** `StoreConversationSource`
+   dropped any thread with no live blocks, which removed a block that reply threads still
+   named. Every test passed: the store test for the drop rule seeded a thread with nothing
+   anchored, and the shell tests use `ScriptedSource`, which is handed a view directly and
+   never reduces a thread to nothing. **A scripted source is a statement about what you
+   already believe, so it agrees with every assertion made against it.**
+3. **The title label painted over the participants line.** `beginRename` removed the label
+   from the layout and nothing put it back, so it was a floating child at its last
+   geometry. `renderedTitle()` was correct throughout. Fixed with `QLayout::replaceWidget`
+   rather than by adding the put-back that was forgotten — swap in one call, so the undo
+   cannot disagree with the do.
+
+So: **drive the real application against a real `wave.db` before you call a task done.**
+The pattern that works is a throwaway harness that constructs `EventStore`, `LocalStore`,
+`LocalTransport`, `StoreConversationSource`, `ConversationWriter` and `MainWindow` directly,
+synthesises the gesture (`QMouseEvent`, `QKeyEvent`), prints what came back, and saves a
+grab. Link with `-Wl,--start-group -lwavecore -lwavestore -lwaveshell -Wl,--end-group` —
+a plain `-l` order drops `applyConversationFilter` and fails at link time.
+
+### The rest
+
+5. **Layouts.** A `QVBoxLayout` spreads surplus height across items, so block rows need a
+   trailing stretch. A word-wrapped `QLabel` cannot be sized by a layout at all — its
+   `sizeHint()` answers "how tall for a very narrow width" — which is why
+   `ConversationBody` measures each body in `resizeEvent` and on a queued pass after every
+   render. `QLayout::getContentsMargins` takes **(left, top, right, bottom)**; reading it
+   as (left, right) made *indented* rows the wrong height while root rows looked fine.
+   Measure every sibling when computing a text width, not just the one you remember —
+   claiming width the Delete button occupies clipped the last line of the last block.
+6. **An assertion that fails without a reason is a bug in the assertion.** Every `QVERIFY`
+   in this repo carries a diagnosis, because nineteen identical unexplained failures once
+   turned out to be nine different defects.
+7. **A test harness bug looks exactly like a product bug.** The worst instance: a scratch
+   database connection used a fixed name, so each test read the *previous* test's file.
+   Check your fixture before you change the code.
+8. **`i18n` does its own placeholder substitution.** Pass arguments into `i18n("%1 of %2",
+   a, b)`; chaining `QString::arg` renders `[[IT8N_ARGUMENT_MISSING]]` on screen.
+
+These are also summarised in [`PROJECT-STATE.md`](PROJECT-STATE.md) § Carry forward.
 
 ## The open engine question
 
@@ -185,7 +232,7 @@ src/
 ├── shell/         waveshell — MainWindow and the three panes. No Wave::Store
 ├── app/           the `wave` executable: main.cpp and nothing else
 └── tests/         tst_seams, tst_seam_independence, tst_eventlog, tst_foundation,
-                   tst_shell, tst_mainwindow
+                   tst_shell, tst_store_source, tst_mainwindow
 ```
 
 `src/core/README.md` states the seam rules in one place. Read it before adding
@@ -195,5 +242,5 @@ Start with `src/tests/tst_eventlog.cpp`. It is the specification made executable
 together with `tst_foundation.cpp`. The latter covers multiple conversations,
 process boundaries, schema upgrades, inversion variants and SQL failure recovery.
 Then read `tst_shell.cpp` for how the GUI is expected to behave and
-`tst_store_source.cpp` for the read side over a real log. Counts describe coverage;
-they do not establish unbuilt network/CRDT guarantees, and no block is rendered yet.
+`tst_store_source.cpp` for the read side over a real log. Counts describe coverage; they
+establish nothing about the unbuilt network or CRDT layers.
