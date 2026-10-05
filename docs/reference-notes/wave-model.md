@@ -2,7 +2,7 @@
 
 A digest of `reference/wave-specs/wavespec.rst` and `convspec.rst`. Our terms
 are marked **[ours]**. Where Wave's term and ours differ, ours wins — see
-`docs/specs/0001-wave-0.1-protocol.md` (to be written).
+`docs/specs/0001-wave-0.1-protocol.md`.
 
 This is a digest, not a spec. If it disagrees with the fetched source, the
 source is right and this file is a bug.

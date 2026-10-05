@@ -501,38 +501,66 @@ QList<ConversationId> EventStore::conversations() const
 
 std::optional<Seq> EventStore::historyBreakpoint(const ConversationId &conversation) const
 {
-    // §9.1. Walk the chain from H(0) and recompute. The first seq whose stored
-    // `prev_hash` or `history_hash` disagrees with the recomputation is where two
-    // ends of a history request would start disagreeing about the past.
+    // Raw rows, not decoded events. `readRange` DROPS an event whose payload this
+    // build cannot decode, which is right for reading a conversation and wrong for
+    // verifying a log: a row that has become undecodable is precisely the thing
+    // §9.1 exists to notice, and reading through it made the tampering invisible.
+    // A corrupted payload reported the log as intact.
     //
-    // A gap is *not* patched over. §2 says a gap is legal and is what an
-    // ACL-filtered event looks like from outside, so the verifier cannot
-    // recompute across one — the event it is missing is exactly the event it is
-    // not allowed to see. What it can still do is check every link that is
-    // actually present: an event's stored `prev_hash` must equal the stored
-    // `history_hash` of the last event before the gap, and its own
-    // `history_hash` must equal the hash of its own canonical bytes chained onto
-    // that. Both checks are independent of the events nobody was shown, so a
-    // tampered payload, actor, timestamp, type or origin breaks verification at
-    // exactly the right `seq`, and a rewritten `prev_hash` cannot hide either.
-    //
-    // Resuming from the last *stored* hash rather than a recomputation is what
-    // makes that work: after a gap the chain is unverifiable through the gap and
-    // verifiable again from its far side.
+    // So this walks the rows itself and treats three things as a breakpoint: a
+    // broken `prev_hash` link, a recomputed `history_hash` that disagrees, and a
+    // payload it cannot decode at all. An unknown `type` counts as the last of those.
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "SELECT seq, event_id, type, actor, occurred_at, recorded_at, payload, prev_hash, history_hash"
+        " FROM event WHERE conversation_id = ? ORDER BY seq"));
+    query.addBindValue(conversation.value);
+    if (!query.exec()) {
+        return std::nullopt;
+    }
+
     HistoryHash running = Canonical::genesisHash();
     Seq previousSeq = NoSeq;
-    for (const auto &event : readRange(conversation, NoSeq, false)) {
-        const bool contiguous = previousSeq.value != 0 && event.seq.value == previousSeq.value + 1;
+    while (query.next()) {
+        const Seq seq{query.value(0).toLongLong()};
+
+        OperationType type = OperationType::CreateConversation;
+        if (!Canonical::operationTypeFromId(query.value(2).toString(), &type)) {
+            return seq;
+        }
+        const auto payload = Canonical::decodePayload(type, query.value(6).toString().toUtf8());
+        if (!payload) {
+            return seq;
+        }
+
+        Event event;
+        event.conversation = conversation;
+        event.seq = seq;
+        event.operation = *payload;
+        event.actor = Actor{query.value(3).toString()};
+        event.occurredAt = query.value(4).toLongLong();
+        event.recordedAt = query.value(5).toLongLong();
+
+        const QByteArray prev = query.value(7).toByteArray();
+        if (!prev.isEmpty()) {
+            event.prevHash = HistoryHash{prev};
+        }
+        event.historyHash = HistoryHash{query.value(8).toByteArray()};
+
+        // A gap is legal (§2: it is what an ACL-filtered event looks like from
+        // outside), so a gap means "re-anchor the chain here" rather than "fail".
+        // A gap that is *not* contiguous still has to verify from its own prev_hash.
+        const bool contiguous = previousSeq.value != 0 && seq.value == previousSeq.value + 1;
         if (contiguous && event.prevHash.isValid() && event.prevHash != running) {
-            return event.seq;
+            return seq;
         }
         const HistoryHash seed = event.prevHash.isValid() && !contiguous ? event.prevHash : running;
         const HistoryHash computed = Canonical::chainHash(seed, Canonical::eventBytes(event));
         if (computed != event.historyHash) {
-            return event.seq;
+            return seq;
         }
         running = computed;
-        previousSeq = event.seq;
+        previousSeq = seq;
     }
     return std::nullopt;
 }

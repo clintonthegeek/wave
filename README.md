@@ -4,8 +4,11 @@ A reconstruction of the Google Wave *experience* — conversation and document
 fused into one persistent shared object — on Qt 6, in 2026, without Wave's
 protocol or its OT engine.
 
-**No code yet.** Stage 0 is the protocol and schema. See
-[`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md).
+**Stage 0 complete and green** — specs, schema, scaffold, three seams, and a
+working event log with 40 passing conformance tests. Stage 1 (the three-pane shell)
+has not started; the next task is T-101. See
+[`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md), or
+[`docs/ONBOARDING.md`](docs/ONBOARDING.md) if you are new here.
 
 ## What makes it Wave
 
@@ -31,16 +34,28 @@ collaboration are substituted in later, each behind the same interface.
 ## For agents
 
 Start at [`AGENTS.md`](AGENTS.md). It is the contract. [`TASKLIST.md`](TASKLIST.md)
-is the queue and the only place status lives.
+is the queue and the only place status lives. New to the project: read
+[`docs/ONBOARDING.md`](docs/ONBOARDING.md) first.
+
+```bash
+cmake --preset dev
+cmake --build --preset dev -j 10        # always -j 10
+QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
+```
+
+5/5 targets pass; `tst_eventlog` is 40 conformance cases with none skipped.
 
 ```
 AGENTS.md                  the contract — read first, always
 ROADMAP.md                 stages 0–8 and their gates
 TASKLIST.md                the queue; [ ] → [~] → [x], never deleted
 wave-impetus.md            the strategy
+docs/ONBOARDING.md         start here if the project is new to you
 docs/PROJECT-STATE.md      ~30 lines; where we actually are
+docs/specs/                binding: protocol, schema, evolution path
 docs/adr/                  decisions that bind future agents
-docs/reference-notes/      digests of the fetched specs
+docs/reference-notes/      digests of the fetched specs, plus reports/
+docs/handoff/              notes to and from other projects
 docs/decisions-archive.md  append-only; why a call was made
 reference/                 gitignored spec mirror + a tracked index
 ```

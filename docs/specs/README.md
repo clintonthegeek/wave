@@ -15,3 +15,18 @@ unless the spec is changed first, deliberately, by an ADR.
 Naming: zero-padded sequence, kebab-case, never reused. If a spec is
 superseded, add a `Superseded by` line at the top; do not edit the old one
 silently and do not renumber.
+
+## A warning earned the hard way
+
+**Half the defects found while building against these specs were in the specs, not
+in the code.** The `batch_id` definition, `expected_revision` on an inverse, and
+the cycle-refused-vs-rejected disagreement were all faithfully implemented and all
+wrong. See `docs/decisions-archive.md` 2026-10-04.
+
+These documents are binding, but they were written before anything ran. **When
+code and spec disagree, assume the spec is the bug until proven otherwise**, and
+fix it here rather than working around it. Every correction carries its reasoning
+inline, so the next reader can see why the sentence changed.
+
+`0002`'s DDL was extracted and executed against a real SQLite rather than read,
+which found three further errors. Do the same for anything you add.

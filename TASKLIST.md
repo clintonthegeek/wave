@@ -23,7 +23,7 @@ disagree, the roadmap is right; fix this file.
 
 ## Stage 0 — Wave 0.1: protocol and schema
 
-- [~] **T-001 — Draft the Wave 0.1 operation set.**
+- [x] **T-001 — Draft the Wave 0.1 operation set.** **Done 2026-10-04.**
   6–8 operation types in `docs/specs/0001-wave-0.1-protocol.md`. Starting set:
   `CreateConversation`, `AddParticipant`, `RemoveParticipant`, `RenameConversation`,
   `CreateBlock`, `ReplaceBody`, `DeleteBlock`, `AttachBlock` (reply anchoring).
@@ -34,7 +34,7 @@ disagree, the roadmap is right; fix this file.
   explicit invertibility verdict.
   *Blocks:* T-002, T-003, and all of stage 1.
 
-- [~] **T-002 — Design the SQLite schema.**
+- [x] **T-002 — Design the SQLite schema.** **Done 2026-10-04**; every statement extracted and executed against sqlite3 3.53.4, which found three errors reading would not have.
   `docs/specs/0002-wave-0.1-sqlite-schema.md`. Tables for conversations,
   participants, events (append-only), blocks, anchors, and read state. Constraints
   and indexes called out. The event log must be sufficient to reconstruct visible
@@ -42,7 +42,7 @@ disagree, the roadmap is right; fix this file.
   *Done when:* DDL plus a written statement of which columns are provisional and
   which migration each one implies later (CRDT at stage 4, federation at stage 7).
 
-- [~] **T-003 — Write the interfaces that must not change.**
+- [x] **T-003 — Write the interfaces that must not change.** **Done 2026-10-04.**
   `WaveTransport`, `Document`, `FederationAdapter` — headers plus a paragraph each
   on what may and may not appear behind them. `LocalTransport` and a trivial local
   `Document` as the only implementations.
@@ -51,7 +51,7 @@ disagree, the roadmap is right; fix this file.
   *Why it matters:* the transport leaking upward is the failure mode ADR 0002
   exists to prevent. Cheap now, a rewrite later.
 
-- [x] **T-004 — State the evolution path explicitly.**
+- [x] **T-004 — State the evolution path explicitly.** **Done 2026-10-04.**
   `docs/specs/0003-wave-0.1-evolution-path.md` — operation by operation, what
   changes when CRDT deltas arrive at stage 4 and XMPP federation at stage 7, with
   the data-model breaks that must *not* happen, plus the seven-question audit the
@@ -60,7 +60,7 @@ disagree, the roadmap is right; fix this file.
   decision constrains it. **Done 2026-10-04.** Note it also fixed a dangling link:
   the protocol spec referenced this file before it existed.
 
-- [~] **T-005 — Scaffold the Qt project.**
+- [x] **T-005 — Scaffold the Qt project.** **Done 2026-10-04.**
   CMake presets (`dev`, `release`), C++20, Qt 6.11, KDE Frameworks 6, `AGENTS.md`
   conventions honoured: `i18n()` for user-visible strings, `QIcon::fromTheme()`
   for icons, `KStandardAction` where applicable. Dev builds isolated by config/data
@@ -68,19 +68,46 @@ disagree, the roadmap is right; fix this file.
   *Done when:* `cmake --preset dev && cmake --build --preset dev -j 10` builds an
   empty window.
 
-- [~] **T-006 — Seed the event log and replay engine.**
+- [x] **T-006 — Seed the event log and replay engine.** **Done 2026-10-04: 40 cases, none skipped.** Rebuild byte-identical, §7.1 atomicity and idempotency, all seven inversions, and §9.1 verification including an undecodable payload.
   Append-only event store, monotonic sequence assignment, and `replayTo(seq)`.
   Snapshots as a cache over replay, not a replacement for it.
   *Done when:* a test writes N events, replays to each `k ≤ N`, and asserts the
   reconstructed state matches the state at the moment event `k` was applied.
 
-- [~] **T-007 — Make the rest of the reference corpus digestible.**
+- [x] **T-007 — Make the rest of the reference corpus digestible.** **Done 2026-10-04** for the load-bearing digests; XEP-0334 deferred to the stage-7 plan.
   Distil `reference/wave-specs/convspec.rst`, `wavespec.rst`,
   `client-server-protocol.rst` and the XMPP XEPs into
   `docs/reference-notes/`. `wave-model.md` and `why-not-ot.md` are done; these are
   not. Each note is a digest with our terms marked, not a summary.
   *Done when:* an agent can read the note instead of the 44 KB source and still
   build the right thing.
+
+**Stage 0 gate:** ✅ passed 2026-10-04. The specs are implementable by someone who
+is not us: 8 operations, 13 tables across two databases, a closed
+validate-independently/commit-all-or-nothing batch rule, invertibility stated and
+implemented for all eight operations, and an evolution path that says what each
+later stage may and may not change.
+
+## Pulled forward — one stage-3 decision
+
+*(Out of stage order on purpose. Sections below are stage-ordered; this one is a
+stage-3 task that ADR 0005 requires **before** stage 4, and putting it in place
+next to the other stage-3 work would let someone reach stage 4 without it.)*
+
+- [ ] **T-301 — Decide the anchor relocation policy.**
+  ADR 0005 requires this **before stage 4**, because R2+R3 (an affinity-aware
+  position token that fails loudly when unresolvable) appear to be unsatisfiable by
+  any 2026 CRDT, and four engines have now been measured against them. Two accepted
+  answers:
+  1. **A documented, logged relocation policy with a visible "reply detached"
+     marker.** Loro hands over the hook (`PosQueryResult::update`), so this is
+     implementable today, and it is close to what Wave actually did.
+  2. **Anchors degrade to whole-block targets with an offset hint**, and the docs
+     stop claiming character precision we cannot deliver.
+  Option 1 is the better product. **The point is to decide it here rather than under
+  stage-4 pressure.**
+  *Done when:* the choice is an ADR, `Position.h`'s `AnchorStatus` gains whatever arm
+  it needs, and §4.9 of the protocol spec matches.
 
 ## Stage 1 — The fake Wave
 
@@ -141,18 +168,19 @@ disagree, the roadmap is right; fix this file.
 
 ## Stage 3 — Live typing illusion
 
-- [ ] **T-301 — Ephemeral `draft-preview` transport.**
+- [ ] **T-302 — Ephemeral `draft-preview` transport.**
   50–150 ms throttle. Never persisted, never in the event log, never counted
   toward read state.
-- [ ] **T-302 — Remote draft rendering.**
+- [ ] **T-303 — Remote draft rendering.**
   Provisional text and cursor painted with the editor's name beside it.
-- [ ] **T-303 — Commit on pause.**
+- [ ] **T-304 — Commit on pause.**
   Pause or blur produces one ordinary durable edit event.
-- [ ] **T-304 — Evaluate collabtext against the block model.**
-  Do this **now**, not at stage 4: can `Buffer` + `IdList` carry blocks,
-  per-block attributes and block-id anchors? Write the verdict into ADR 0003 and
-  fall back to Yjs behind `Document` if the answer is no.
-  *Done when:* ADR 0003 has a dated verdict with evidence.
+- [ ] **T-305 — Re-evaluate the engine against the collabtext reply.**
+  **Done 2026-10-04 as ADR 0005**, before this task existed: four engines measured
+  by building and running them, and the verdict is *no engine chosen*. Re-run this
+  when the collabtext maintainers' response lands — if W1–W6 ship, R2/R3 become
+  satisfiable and ADR 0005's fallback is unnecessary.
+  *Done when:* ADR 0005 has a dated verdict with evidence.
 
 **Stage 3 gate:** you can watch someone type in someone else's document.
 

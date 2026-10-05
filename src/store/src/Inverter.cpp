@@ -209,7 +209,23 @@ InversionOutcome Inverter::invert(const Event &event, const EventStore &store)
     // replaces this one line without changing anything above it.
     const ProjectionState before =
         ConversationProjection::replayTo(store, event.conversation, Seq{event.seq.value - 1});
-    return invert(event, before);
+    InversionOutcome outcome = invert(event, before);
+
+    // §11: "Inversion of an operation restores state only if no later event touched
+    // the same object; otherwise it reports Conflict." Checking that here rather than
+    // leaving it to the caller is the difference between a rule and a suggestion —
+    // the pure overload below has no later events to look at, so a caller who used it
+    // would silently get `Applied` for an inversion that would discard somebody
+    // else's edit.
+    if (outcome.result == InverseResult::Applied) {
+        for (const Event &later : store.eventsAfter(event.conversation, event.seq)) {
+            if (touchesSameObject(outcome, later)) {
+                outcome.result = InverseResult::Conflict;
+                break;
+            }
+        }
+    }
+    return outcome;
 }
 
 // ---------------------------------------------------------------------------

@@ -3,7 +3,7 @@
 A digest of `reference/wave-specs/client-server-protocol.rst`, `attachments.rst`,
 `wavespec.rst` §Protocol Specification, and XEP-0060, XEP-0313, XEP-0198. Our
 terms are marked **[ours]**. Where Wave's term and ours differ, ours wins — see
-`docs/specs/0001-wave-0.1-protocol.md` (to be written) and ADR 0002.
+`docs/specs/0001-wave-0.1-protocol.md` and ADR 0002.
 
 This is a digest, not a spec. If it disagrees with the fetched source, the
 source is right and this file is a bug. Where the source says nothing, this file
@@ -1078,7 +1078,8 @@ subscribing. Set `pubsub#notify_retract = true` and adopt `<retract id=.../>` fo
 soft-delete. Use a `wave://<home-domain>/<uuid>` node-id shape and state its canonical
 form, since XEP-0060 does not normalise NodeIDs. Remember `pubsub#max_payload_size` is
 small (9216). Never depend on presence-gated or offline-stored delivery for events. Read
-XEP-0334 SMACKS (`reference/xmpp/`, not yet digested) when writing the s2s path. Skip
+XEP-0334 SMACKS (`reference/xmpp/`, still undigested — tracked as part of the stage-7
+s2s path). Skip
 Wave's signature chain over PubSub — unfinished in the spec itself. Revisit MAM only for
 a server-side "what changed while you were away" digest, never for the object layer, and
 note MAM's pubsub story is XEP-0442, which we have not fetched (§5.3).

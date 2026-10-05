@@ -44,6 +44,15 @@ leaks upward.
 **Gate:** the spec exists, is internally consistent, and a reader can implement
 a client and a server from it without asking a question it does not answer.
 
+> **✅ Gate passed 2026-10-04.** 8 operations, 13 tables across two databases, a
+> closed batch rule, invertibility stated for all eight operations, and an evolution
+> path. The event log implements them: **40 conformance tests, none skipped** —
+> rebuild byte-identical for conversations of 0/1/2/7/40/120 events, §7.1 validation
+> and atomicity and idempotency enforced, all seven inversions restoring prior state,
+> and §9.1 verification catching both a well-formed divergence and an undecodable
+> payload. Specs are `docs/specs/0001`–`0003`; the gate review is in
+> `docs/decisions-archive.md`.
+
 **Must survive:** the choice of CRDT engine (stage 4) and of federation
 transport (stage 7) are both *substitutions behind interfaces*. Say so explicitly
 in the spec, and say which parts of the schema are provisional.
@@ -89,6 +98,13 @@ durable edit event is produced instead.
 **Nothing here is persisted.** This is a rendering effect, not a consistency
 problem — the famous demo effect without an OT implementation.
 
+**One decision belongs here rather than at stage 4.** ADR 0005 established that no
+off-the-shelf 2026 CRDT exposes a position token that is both affinity-aware and
+fails loudly when unresolvable — measured, not assumed, across four engines. So
+*whether to adopt a documented relocation policy with a visible "reply detached"
+marker* (close to what Wave did), or *degrade anchors to whole-block targets*, has
+to be decided while the consequences are still theoretical. It is T-301.
+
 **Gate:** you can watch someone type in someone else's document.
 
 ## Stage 4 — Real collaborative editing
@@ -102,9 +118,12 @@ round-trip — better than Wave's offset-plus-version anchoring, which needed on
 **Gate:** two people edit the same paragraph simultaneously and both edits
 survive.
 
-**Decision point, do this at stage 3 not 4:** confirm `collabtext`'s `Buffer` and
-`IdList` carry the block model. If not, fall back to Yjs behind the same
-`Document` interface. See `docs/adr/0003-crdt-not-ot.md`.
+**Decision point — and the answer is now known.** ADR 0005 records the evaluation of
+four engines, all by building and running them. None is chosen. The stage-4 plan may
+assume either a working CRDT or the whole-block `ReplaceBody` fallback, and both are
+supported without a rewrite; T-301 has already decided the anchor policy. What
+remains open is only *which* engine, and only if the collabtext maintainers ship
+W1–W6.
 
 ## Stage 5 — Local-first and offline
 

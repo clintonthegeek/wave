@@ -3,8 +3,12 @@
 > **This file is the contract.** `CLAUDE.md` is a one-line pointer to it. If you
 > are an agent, this is what you read. If you change it, change it here.
 >
-> **State of the world:** this project has no code yet. Stage 0 is the protocol
-> and schema. See [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md).
+> **State of the world (2026-10-04):** stage 0 is **complete and green**. Specs,
+> schema, Qt scaffold, three seams, and a working event log with **40 conformance
+> tests passing and none skipped**. Stage 1 (the three-pane shell) has not
+> started. **Next task: T-101.** See
+> [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md) for where we are and
+> [`docs/ONBOARDING.md`](docs/ONBOARDING.md) if you are new to the project.
 
 ---
 
@@ -59,7 +63,7 @@ In this order. Do not skip to the code.
 2. Update `docs/PROJECT-STATE.md` — at most 3 sentences, replacing the previous
    top entry. **Do not regrow this file.**
 3. Append the reasoning to `docs/decisions-archive.md` under a new dated heading.
-4. Commit with a message that names the task ID: `T-042: ...`.
+4. Commit with a message that names the task ID, e.g. `T-006: fix the inversion arithmetic`.
 5. Push. Every session ends with a push.
 
 ## Rules that are not negotiable
@@ -135,18 +139,45 @@ If you think a decision in `wave-impetus.md`, `ROADMAP.md` or an ADR is wrong:
 Disagreement about *how* to do something is normal and needs no ADR. Disagreement
 about *what the system is* always does.
 
+## Build and test
+
+```bash
+cmake --preset dev
+cmake --build --preset dev -j 10        # always -j 10; serial builds are slow
+QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
+```
+
+Baseline 2026-10-04: **5/5 ctest targets pass**, of which `tst_eventlog` is 40
+cases with none skipped. `tst_seam_independence` is a CMake script that **fails the
+build** if a seam header reaches another seam or a non-allowlisted Qt header — it is
+a guard, not a test with a tolerance.
+
+`cmake --preset release` also configures and builds; it is checked, not assumed.
+
 ## Code conventions
 
-Not yet established — T-005 scaffolds the project. When they are set, they go
-here and nowhere else. The defaults, following this machine's other Qt projects:
+Established by T-005 and T-003. They go here and nowhere else.
 
 - C++20, Qt 6.11, KDE Frameworks 6, CMake presets `dev` and `release`
+- Targets: `wavecore` (aliases `Wave::Core`) holds the three seams and links
+  `Qt6::Core` **only** — no database, no widgets. `wavestore` (`Wave::Store`) holds
+  the event log and links `Wave::Core` + `Qt6::Sql`. The dependency runs one way
+  only, and that is enforced by `tst_seam_independence`.
 - `cmake --build --preset dev -j 10` — always pass `-j 10`; serial builds are slow
 - GUI tests need `QT_QPA_PLATFORM=offscreen`
 - `i18n()` for all user-visible strings; never a bare string literal in UI code
 - `QIcon::fromTheme()` for icons
 - `KStandardAction` where an action already exists
-- Dev builds isolated: separate config/data dirs, `[Dev]` window title
+- Dev builds isolated: `WAVE_DEV_BUILD=ON`, separate config/data dirs, `[Dev]`
+  window title
+- Value types in `Types.h` are deliberately **not default-constructible** when a
+  default would be a lie — `SortKey` has no public constructor because clients must
+  never invent an order key, and `Refusal` has none because an authorisation failure
+  must not carry detail. When you need "absent", use `std::optional` or the type's
+  own null factory. Do not add a public constructor to work around a compile error.
+- **An assertion that fails without a reason is a bug in the assertion.** Every
+  `QVERIFY` in this repo carries a diagnosis. This was learned the hard way and is
+  the single most useful habit here.
 - GPLv3
 
 ## Layout

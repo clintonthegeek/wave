@@ -89,7 +89,15 @@ enum class Reconciliation : std::uint8_t {
 class Inverter
 {
 public:
-    /// The inverse of `event`, computed against the projection as of `event.seq - 1`.
+    /// The inverse of `event`, computed against the projection as of `event.seq - 1`,
+    /// **and** reported as `Conflict` if any later event touched the same object
+    /// (§11). This is the overload callers want: it is the only one that can honour
+    /// the conflict rule, and a caller that used the pure overload would silently get
+    /// `Applied` for an inversion that discards somebody else's edit.
+    ///
+    /// The pure overload below computes only the operation; it cannot see later
+    /// events, so its result is `Applied` whenever the operation itself is invertible.
+    /// Use this one unless you are testing the arithmetic.
     ///
     /// §4.6 says where the inverse comes from and this is that place: the state
     /// *before* the event, which the caller got by replaying. Passing it in rather

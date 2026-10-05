@@ -182,3 +182,64 @@ satisfy R2+R3 as written, the honest options are a documented relocation policy
 with a visible "reply detached" marker — close to what Wave actually did — or
 degrading anchors to whole-block targets. Deciding that under stage-4 pressure
 would mean deciding it badly.
+
+## 2026-10-04, later still — Stage 0 closed, and the lesson that outranks the code
+
+**T-006 finished: 40 conformance cases, none skipped.** The stage 0 gate passed.
+
+The four defects that mattered most were **not in the code**. They were in the
+specification, faithfully implemented:
+
+- **`batch_id` was defined as a hash of the batch's contents.** So re-adding a
+  participant who had just been removed serialised identically to adding them the
+  first time, and the host read the second submission as a *retry* and silently
+  applied nothing. The rollback appeared to succeed while nothing had happened.
+  **A batch id identifies a submission, not the content.**
+- **`expected_revision` on an inverse was "the revision before the original".** The
+  inverse is a new operation applied on top of the post-original state, so any other
+  value is rejected as stale and the inverse could never apply to a first edit.
+- **§4.7 and §7.3 said a cycle is *refused*; §7.1's table said *rejected*.** Two
+  against one, so the table was the error. Fixed rather than left to disagree.
+- **`wouldCycle` compared the target thread on its first step**, so `target ==
+  row->thread` read as a cycle. Every in-thread reorder was therefore a refused
+  cycle: `block.move` could re-parent but never reorder, which is most of what a
+  move is for.
+
+**Three more were in my test fixtures, not in the product:** four that constructed
+contradictory intents (anchoring to a block *and* asking to place relative to a
+neighbour in the parent thread), a `BlockProjection` whose `thread` was never set,
+an actor left as a `reader` so the conflict under test could never be constructed,
+and a "tamper" using `replace(payload, 'first', 'TAMPERED')` which matched nothing
+while SQLite cheerfully reported a row affected. **A fixture that does not do what
+it says looks exactly like a product defect**, and in three cases the fixture was
+the defect.
+
+Two store bugs were real and would have been found eventually: `appendBatch`
+assigned `seq` to a *copy* of each event, so callers folded events with `seq == 0`;
+and `LocalTransport` fetched its projection *after* the append, so the conversation
+existed in the log and in every replay but **not in the live tables**.
+
+**The lesson, and it is the one worth carrying:** the seam test called
+`batchIdIsAContentHash` was *faithfully encoding the bug*. A seam test locks in
+whatever the spec says, so when the spec is wrong the seam test defends the error.
+Assert the property the protocol needs, not the mechanism it currently uses.
+
+Second lesson, learned twice: **an assertion that fails without a reason is a bug in
+the assertion.** Nineteen identical unexplained failures turned out to be nine
+distinct defects, and a "tamper" that tampered with nothing satisfied its own
+precondition. Every `QVERIFY` in this repo now carries a diagnosis.
+
+Third: **a test harness bug looks exactly like a product bug.** A fixed
+`QSqlDatabase` connection name meant each test read the previous test's file. Two
+empty dumps, one phantom failure, and a strong temptation to rewrite correct store
+code.
+
+**ADR 0005's fallback calculus may now change.** The collabtext maintainers have
+said they are working everything we asked for into the engine. If W1–W6 ship, the
+two requirements that disqualified every other engine become satisfiable, and the
+documented-relocation fallback stops being necessary. ADR 0005 is deliberately
+**not** amended on the strength of a promise: T-301 still has to choose a policy,
+because a fallback nobody has to write is worth more than a fallback written early.
+
+**Next task: T-101**, the three-pane shell. `docs/ONBOARDING.md` exists so a fresh
+session can reach that state in about an hour.

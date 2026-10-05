@@ -1,0 +1,162 @@
+# ONBOARDING
+
+You are new to `wave`. This is the shortest path to being useful. It assumes an
+hour, most of it reading.
+
+If you only do one thing: read `wave-impetus.md` (486 lines) and
+[`../ROADMAP.md`](../ROADMAP.md). Everything else is in service of those two.
+
+---
+
+## What we are building
+
+A reconstruction of Google Wave's *experience* on Qt 6: a shared conversation
+object that people look at and modify, rather than a sequence of messages
+delivered to mailboxes.
+
+```text
+Wave / conversation
+  ├── participants
+  ├── blocks  (content — one paragraph each, with a stable id)
+  ├── threads (structure — who replies to what, and in what order)
+  └── event log (canonical — replaying it reconstructs everything above)
+```
+
+The three things a newcomer most often gets wrong:
+
+1. **The event log is canonical.** Every other table is a cache over replay. If
+   you write conversation state without appending an event, you have written a bug,
+   however plausible the optimisation looks.
+2. **A conversation is a mutable shared document with conversation semantics.**
+   Not a room containing a transcript. If a design starts looking like a chat room
+   with exceptions bolted on, it has gone wrong.
+3. **Anchors are content addresses, never character offsets.** A reply attaches to
+   a block id. Wave anchored by integer offset plus version and needed a server
+   round-trip to re-anchor as the document moved underneath it.
+
+## Where we are
+
+**Stage 0 complete and green. Stage 1 not started. Next task: T-101.**
+
+```bash
+cmake --preset dev
+cmake --build --preset dev -j 10
+QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
+```
+
+5/5 targets pass; `tst_eventlog` is 40 conformance cases with none skipped.
+
+## Reading order
+
+Read in this order. Do not skip to the code — the ordering *is* the argument.
+
+| # | Document | What you get |
+|---|---|---|
+| 1 | [`wave-impetus.md`](../wave-impetus.md) | The strategy. Why Wave and why this order |
+| 2 | [`../ROADMAP.md`](../ROADMAP.md) | Eight stages and their gates |
+| 3 | [`../AGENTS.md`](../AGENTS.md) | The contract: rules, session ritual, conventions |
+| 4 | [`PROJECT-STATE.md`](PROJECT-STATE.md) | Where we actually are, and the known risks |
+| 5 | [`../TASKLIST.md`](../TASKLIST.md) | The queue. Find the first `[ ]` you can do |
+| 6 | The ADR for your area, in [`adr/`](adr/) | Decisions that bind you |
+| 7 | [`reference-notes/wave-model.md`](reference-notes/wave-model.md) | The distilled Wave model, and what we keep |
+
+### The specifications, once you are writing code
+
+| Document | Read it when |
+|---|---|
+| [`specs/0001-wave-0.1-protocol.md`](specs/0001-wave-0.1-protocol.md) | You touch an operation, the event envelope, ordering, anchors, batches or ACLs. **Binding** |
+| [`specs/0002-wave-0.1-sqlite-schema.md`](specs/0002-wave-0.1-sqlite-schema.md) | You touch a table, a column, or a query. **Binding** |
+| [`specs/0003-wave-0.1-evolution-path.md`](specs/0003-wave-0.1-evolution-path.md) | You are tempted to change something "just for later". It tells you what that costs |
+
+### The decisions that bind you
+
+| ADR | One line |
+|---|---|
+| [0001](adr/0001-collapse-wave-wavelet-split.md) | One conversation, one participant set, until stage 6 |
+| [0002](adr/0002-federation-substrate-xmpp.md) | XMPP for identity and routing. Never MUC as the data model. `FederationAdapter` exists from day one |
+| [0003](adr/0003-crdt-not-ot.md) | CRDT, not operational transformation *(superseded)* |
+| [0004](adr/0004-crdt-engine-gated-not-chosen.md) | The engine integration rules *(superseded, rules retained)* |
+| [0005](adr/0005-crdt-alternatives-rejected.md) | **No engine chosen.** Automerge, yrs and Loro rejected; collabtext gated |
+
+### Reference material
+
+`reference/` is a gitignored mirror of third-party specs — the ASF Wave
+whitepapers, five XEPs, the Matrix client/server API, and Google's two blog posts.
+Re-fetch with `./scripts/fetch-reference.sh`. Start from
+[`reference/README.md`](../reference/README.md), which says what each one is for.
+
+Digests live in [`reference-notes/`](reference-notes/); research reports in
+[`reference-notes/reports/`](reference-notes/reports/). You do not need the raw
+specs for most tasks.
+
+## The three seams
+
+`wavecore` holds three abstractions and links `Qt6::Core` only — no database, no
+widgets:
+
+- **`WaveTransport`** — how operations travel. `LocalTransport` (stage 1),
+  `WebSocketTransport` (2), `XmppTransport` (7).
+- **`Document`** — block content, order within a thread, and anchor resolution.
+  `WholeDocumentDocument` (1–3), a CRDT later (4).
+- **`FederationAdapter`** — provider-to-provider. A no-op until stage 7.
+
+**If a change requires conversation-model code to know what transport or engine it
+is talking to, the boundary is wrong.** Fix the boundary; do not work around it.
+`tst_seam_independence` fails the build if a seam header reaches another seam.
+
+## Two things that will waste your time if nobody tells you
+
+**Both have cost this project real time.**
+
+1. **An assertion that fails without a reason is a bug in the assertion.** Every
+   `QVERIFY` in this repo carries a diagnosis, because nineteen identical
+   unexplained failures once turned out to be nine different defects. If you catch
+   yourself writing a bare `QVERIFY(x)`, stop.
+
+2. **A test harness bug looks exactly like a product bug.** The worst instance: the
+   scratch database connection used a fixed name, so each test read the *previous*
+   test's file. Two empty dumps and a "phantom failure" that would have had an agent
+   rewrite correct store code. Check your fixture before you change the code.
+
+Both are recorded in [`PROJECT-STATE.md`](PROJECT-STATE.md) § Known risks.
+
+## The open engine question
+
+Stage 4 needs a CRDT. **No engine is chosen.** Four were evaluated by building and
+running them:
+
+| Engine | Verdict |
+|---|---|
+| collabtext | **Gated.** Right architecture; anchors defective. Asks sent |
+| Automerge | Rejected — no affinity; aborts on a wrong-object resolve |
+| yrs | Rejected — deleted referent relocates silently in 400/400 trials |
+| Loro | Rejected — closest call; `abort()`s, and has no C bindings at all |
+
+The finding worth carrying: **no off-the-shelf 2026 CRDT exposes a position token
+that is both affinity-aware and fails loudly when unresolvable.** They are built for
+editor carets, where sticking to the nearest surviving thing is correct. We are
+building addresses.
+
+ADR 0005 records two acceptable fallbacks and makes choosing one a **stage 3**
+task, so it is not decided under stage-4 pressure. The whole-block `ReplaceBody`
+fallback needs no rewrite.
+
+## Getting oriented in the code
+
+```text
+src/
+├── core/          wavecore — the three seams and the vocabulary types
+│   ├── include/wave/   public headers (Types, Position, Operation, Event, …)
+│   └── src/            implementations
+├── store/         wavestore — the event log, the reducer, LocalTransport
+├── app/           the `wave` executable. Stage 0 has a window and nothing else
+└── tests/         tst_seams, tst_seam_independence, tst_eventlog
+```
+
+`src/core/README.md` states the seam rules in one place. Read it before adding
+anything that crosses a boundary.
+
+Start with `src/tests/tst_eventlog.cpp`. It is the specification made executable,
+its cases map one-to-one onto §11 of the protocol, and its header comment records
+the defects it has already caught — several of which were bugs in the *spec* rather
+than in the code, which is exactly why it is worth reading before you write any.

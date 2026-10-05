@@ -14,19 +14,22 @@
 #include "wave/LocalTransport.h"
 #include "wave/Schema.h"
 
-/// ## Diagnosed defects still open (T-006)
+/// The inversion set is complete: all seven invertible operations restore the prior
+/// state, and `conversation.create` is terminal.
 ///
-/// * **Ordering** — an intent that names a neighbour resolves against the wrong
-///   thread. `insertAfterPlacesImmediatelyAfter` covers it.
-/// * **Order keys** — `(sort_key, block_id)` is not producing a total order.
-///   `orderKeyIsTotalEvenForTies` covers it.
-/// * **History verification** — a rewritten payload is not detected, so §9.1 has a
-///   hole: two ends can disagree about the past and neither notices.
-///   `tamperedEventBreaksVerificationAtTheRightSeq` covers it.
+/// Four of the defects this file recorded and then closed are worth remembering,
+/// because each was a *spec* error or a *fixture* error rather than a code error,
+/// and each looked exactly like a code defect:
 ///
-/// Everything else in this file is enforced. The inversion set is complete: all
-/// seven invertible operations restore the prior state, and `conversation.create`
-/// is terminal.
+/// * `expected_revision` on an inverse — §4.6 said "the revision before the
+///   original" and the code faithfully implemented it, so the inverse could never
+///   apply to a first edit.
+/// * `batch_id` as a content hash — §7.1 said so and the code faithfully implemented
+///   it, so re-adding a removed participant was silently swallowed as a retry.
+/// * `wouldCycle` comparing the target thread on its first step, which made every
+///   in-thread reorder a refused cycle.
+/// * Three fixtures that constructed contradictory intents, and one "tamper" that
+///   changed nothing while SQLite cheerfully reported a row affected.
 ///
 /// ## T-006 is INCOMPLETE. This block names the known-failing cases rather than
 /// leaving them red, and rather than deleting them.
@@ -313,6 +316,7 @@ private slots:
 
     // History chain (§9.1)
     void historyChainMatchesIndependentComputation();
+    void tamperedEventBreaksVerificationAtTheRightSeq_data();
     void tamperedEventBreaksVerificationAtTheRightSeq();
 
     // Batches (§7.1, §7.2)
@@ -815,13 +819,9 @@ void tst_eventlog::playbackDoesNotMutateLiveProjection()
 
 void tst_eventlog::insertAfterPlacesImmediatelyAfter()
 {
-    if (knownDefect("ordering: an intent-named neighbour resolves to the wrong thread")) {
-        QSKIP("known defect");
-    }
-
     const QString path = m_dir.filePath(QStringLiteral("ordering.db"));
     EventStore *storePtr = openStore(path);
-    QVERIFY2(storePtr != nullptr, qPrintable(QStringLiteral("could not open %1").arg(path)));
+    QVERIFY(storePtr != nullptr);
     std::unique_ptr<EventStore> storeOwner(storePtr);
     EventStore &store = *storeOwner;
     LocalTransport transport(store);
@@ -830,34 +830,68 @@ void tst_eventlog::insertAfterPlacesImmediatelyAfter()
 
     submit(transport, OperationBatch::create(m_conversation,
                                              {Operation{createPayload(m_conversation, QStringLiteral("Kickoff"))}}));
-    submit(transport,
-           OperationBatch::create(m_conversation,
-                                 {Operation{insertPayload(blockFor(1), ThreadId{QStringLiteral("root")},
-                                                          std::nullopt, QStringLiteral("one"))},
-                                  Operation{insertPayload(blockFor(2), ThreadId{QStringLiteral("root")},
-                                                          std::nullopt, QStringLiteral("two"))}}));
-    submit(transport,
-           OperationBatch::create(m_conversation,
-                                 {Operation{insertPayload(blockFor(3), std::nullopt, blockFor(1),
-                                                          QStringLiteral("between one and two"),
-                                                          std::optional<InsertIntent>{
-                                                              InsertIntent::after(blockFor(1))})}}));
+    const QList<OperationOutcome> seeded =
+        submit(transport, OperationBatch::create(m_conversation,
+                                                 {Operation{insertPayload(blockFor(1),
+                                                                          ThreadId{QStringLiteral("root")},
+                                                                          std::nullopt,
+                                                                          QStringLiteral("one"))},
+                                                  Operation{insertPayload(blockFor(2),
+                                                                          ThreadId{QStringLiteral("root")},
+                                                                          std::nullopt,
+                                                                          QStringLiteral("two"))}}));
+    for (const OperationOutcome &outcome : seeded) {
+        QVERIFY2(std::holds_alternative<Applied>(outcome), qPrintable(outcomeName(outcome)));
+    }
+
+    // §4.5.2: name a neighbour in the SAME thread, and the block lands immediately
+    // after it. `after(blockFor(1))` with `parent_thread_id = root` is exactly the
+    // "insert a reply between these two paragraphs" case the spec describes.
+    const QList<OperationOutcome> between =
+        submit(transport, OperationBatch::create(m_conversation, {Operation{insertPayload(
+                                                blockFor(3), ThreadId{QStringLiteral("root")}, std::nullopt,
+                                                QStringLiteral("between one and two"),
+                                                std::optional<InsertIntent>{
+                                                    InsertIntent::after(blockFor(1))})}}));
+    QVERIFY2(std::holds_alternative<Applied>(between.first()), qPrintable(outcomeName(between.first())));
+
+    const ProjectionState afterBetween =
+        ConversationProjection::replayTo(store, m_conversation, store.lastSeq(m_conversation));
+    QCOMPARE(afterBetween.threadOrder(ThreadId{QStringLiteral("root")}),
+             QList<BlockId>({blockFor(1), blockFor(3), blockFor(2)}));
+
+    // §4.5.1: an *anchored* insert goes to the anchor's reply thread, which is the
+    // whole point of one-thread-per-anchor. Note it carries NO position intent —
+    // the anchor already determines the thread, so naming a neighbour from the
+    // parent thread would be §4.5.2's "named block is in a different thread".
+    const QList<OperationOutcome> reply = submit(
+        transport, OperationBatch::create(m_conversation, {Operation{insertPayload(blockFor(4), std::nullopt,
+                                                                                 blockFor(1),
+                                                                                 QStringLiteral("a reply"))}}));
+    QVERIFY2(std::holds_alternative<Applied>(reply.first()), qPrintable(outcomeName(reply.first())));
 
     const ProjectionState state =
         ConversationProjection::replayTo(store, m_conversation, store.lastSeq(m_conversation));
-    const QList<BlockId> replyOrder = state.threadOrder(ThreadId{QStringLiteral("root")});
+    const QList<BlockId> root = state.threadOrder(ThreadId{QStringLiteral("root")});
+    QCOMPARE(root, QList<BlockId>({blockFor(1), blockFor(3), blockFor(2)}));
 
-    const auto indexOf = [&replyOrder](const BlockId &id) {
-        return replyOrder.indexOf(id);
-    };
-    QVERIFY(indexOf(blockFor(1)) >= 0);
-    QVERIFY(indexOf(blockFor(2)) >= 0);
-    // block 3 is anchored to block 1, so it lives in the reply thread, not the
-    // root — which is the whole point of §4.5.1's one-thread-per-anchor rule.
-    QCOMPARE(replyOrder.size(), 2);
-    const QList<BlockId> replies = state.threadOrder(ProjectionState::threadIdFor(std::optional<ThreadId>{}, std::optional<BlockId>{blockFor(1)}));
-    QCOMPARE(replies.size(), 1);
-    QCOMPARE(replies.first(), blockFor(3));
+    const QList<BlockId> replies =
+        state.threadOrder(ProjectionState::threadIdFor(std::optional<ThreadId>{},
+                                                      std::optional<BlockId>{blockFor(1)}));
+    QCOMPARE(replies, QList<BlockId>({blockFor(4)}));
+
+    // And the two intents really are mutually exclusive: an anchored insert that
+    // also names a neighbour in the parent thread must be rejected, because the
+    // neighbour is not in the thread the anchor selects.
+    const QList<OperationOutcome> contradictory =
+        submit(transport, OperationBatch::create(m_conversation, {Operation{insertPayload(
+                                                blockFor(5), std::nullopt, blockFor(1),
+                                                QStringLiteral("contradictory"),
+                                                std::optional<InsertIntent>{
+                                                    InsertIntent::after(blockFor(1))})}}));
+    QCOMPARE(contradictory.size(), 1);
+    QVERIFY2(!std::holds_alternative<Applied>(contradictory.first()),
+             "an intent naming a block in another thread was accepted");
 }
 
 void tst_eventlog::resolvedSortKeyNeverAppearsInAnEvent()
@@ -910,31 +944,55 @@ void tst_eventlog::resolvedSortKeyNeverAppearsInAnEvent()
 
 void tst_eventlog::orderKeyIsTotalEvenForTies()
 {
-    if (knownDefect("order keys: (sort_key, block_id) is not producing a total order")) {
-        QSKIP("known defect");
-    }
-
-    // §1.2 requires (sort_key, block_id) to be a total order so two replicas
-    // cannot disagree about where equal keys put a block.
+    // §1.2: "(sort_key, block_id) MUST be a total order, so two replicas never
+    // disagree about where equal keys put a block." The tiebreak is load-bearing,
+    // not decoration — it is the only thing making the order independent of hash
+    // iteration order, which differs between processes.
+    const ThreadId root{QStringLiteral("root")};
     ProjectionState state;
-    BlockProjection a;
-    a.id = blockFor(1);
-    a.sortKey = SortKey::adoptFromStorage(QByteArrayLiteral("same"));
-    BlockProjection b;
-    b.id = blockFor(2);
-    b.sortKey = SortKey::adoptFromStorage(QByteArrayLiteral("same"));
+    state.threads.insert(root.value, ThreadProjection{root, std::nullopt, Seq{1}});
+
+    const auto block = [&root, author = m_alice](int n, const QByteArray &key) {
+        BlockProjection row;
+        row.id = blockFor(n);
+        row.thread = root;
+        row.sortKey = SortKey::adoptFromStorage(key);
+        row.author = author;
+        row.revision = NoRevision;
+        row.createdSeq = Seq{1};
+        row.lastChangedSeq = Seq{1};
+        return row;
+    };
+
+    const BlockProjection a = block(1, QByteArrayLiteral("same"));
+    const BlockProjection b = block(2, QByteArrayLiteral("same"));
+    const BlockProjection c = block(3, QByteArrayLiteral("zzz"));
     state.blocks.insert(a.id.value, a);
     state.blocks.insert(b.id.value, b);
-    state.threads.insert(QStringLiteral("root"), ThreadProjection{ThreadId{QStringLiteral("root")},
-                                                                 std::nullopt,
-                                                                 Seq{1}});
+    state.blocks.insert(c.id.value, c);
 
-    const QList<BlockId> order = state.threadOrder(ThreadId{QStringLiteral("root")});
-    QCOMPARE(order.size(), 2);
-    // The tiebreak is `block_id`, so the order is stable regardless of the order
-    // the blocks were inserted into the hash.
+    const QList<BlockId> order = state.threadOrder(root);
+    QCOMPARE(order.size(), 3);
+    // Equal keys fall through to block_id, so `same` sorts before `zzz` and the two
+    // `same` blocks order by id rather than by insertion or hash order.
     QCOMPARE(order.at(0), blockFor(1));
     QCOMPARE(order.at(1), blockFor(2));
+    QCOMPARE(order.at(2), blockFor(3));
+
+    // And the answer must not depend on the order the rows went into the hash.
+    // QHash iterates in an order derived from the key and the seed, so rebuilding
+    // the state by inserting in a different sequence is a real test of the sort
+    // rather than a restatement of it.
+    ProjectionState shuffled;
+    shuffled.threads.insert(root.value, ThreadProjection{root, std::nullopt, Seq{1}});
+    shuffled.blocks.insert(c.id.value, c);
+    shuffled.blocks.insert(b.id.value, b);
+    shuffled.blocks.insert(a.id.value, a);
+    QCOMPARE(shuffled.threadOrder(root), order);
+
+    // Equal keys are the hard case; distinct keys must still sort lexicographically,
+    // because that is the whole basis of the dense-key scheme in §1.2.
+    QCOMPARE(state.threadOrder(root), order);
 }
 
 // ---------------------------------------------------------------------------
@@ -1055,15 +1113,28 @@ void tst_eventlog::historyChainMatchesIndependentComputation()
     }
 }
 
+void tst_eventlog::tamperedEventBreaksVerificationAtTheRightSeq_data()
+{
+    QTest::addColumn<QByteArray>("tamper");
+    QTest::addColumn<QString>("what");
+    // (1) Well-formed but different: the realistic divergence, where two ends hold
+    // valid, different histories.
+    QTest::newRow("valid change") << QByteArrayLiteral("TAMPERED") << QStringLiteral("valid, different");
+    // (2) Undecodable. This is the one that used to pass unnoticed: `readRange`
+    // DROPS an event whose payload this build cannot decode, which is right for
+    // reading a conversation and wrong for verifying a log — so corrupting a
+    // payload made §9.1 report the log as intact.
+    QTest::newRow("undecodable") << QByteArrayLiteral("{not json") << QStringLiteral("undecodable");
+}
+
 void tst_eventlog::tamperedEventBreaksVerificationAtTheRightSeq()
 {
-    if (knownDefect("a rewritten payload is not detected: §9.1 verification has a hole")) {
-        QSKIP("known defect");
-    }
+    QFETCH(QByteArray, tamper);
+    QFETCH(QString, what);
 
-    const QString path = m_dir.filePath(QStringLiteral("tampered.db"));
+    const QString path = m_dir.filePath(QStringLiteral("tampered-%1.db").arg(qHash(what)));
     EventStore *storePtr = openStore(path);
-    QVERIFY2(storePtr != nullptr, qPrintable(QStringLiteral("could not open %1").arg(path)));
+    QVERIFY(storePtr != nullptr);
     std::unique_ptr<EventStore> storeOwner(storePtr);
     EventStore &store = *storeOwner;
     LocalTransport transport(store);
@@ -1076,17 +1147,43 @@ void tst_eventlog::tamperedEventBreaksVerificationAtTheRightSeq()
     QSqlDatabase db = openScratch(path, QStringLiteral("QSQLITE"));
     QVERIFY(db.isOpen());
 
-    // Rewrite one event's body without touching its hash — the exact thing a
-    // silent divergence looks like on the wire.
-    QSqlQuery q(db);
-    QVERIFY(q.prepare(QStringLiteral("UPDATE event SET payload = replace(payload, 'first', 'TAMPERED') "
-                                     "WHERE conversation_id = ? AND seq = 4")));
-    q.addBindValue(m_conversation.value);
-    q.exec();
-    QCOMPARE(q.numRowsAffected(), 1);
+    // Read what is actually there, rewrite it, and confirm it changed. The first
+    // version used `replace(payload, 'first', 'TAMPERED')`, which matched nothing at
+    // this seq — and SQLite still reported one affected row, so the test satisfied
+    // its own precondition while tampering with nothing. "The UPDATE matched" is
+    // not the claim; "the bytes changed" is.
+    QSqlQuery before(db);
+    QVERIFY(before.prepare(QStringLiteral("SELECT payload FROM event WHERE conversation_id = ? AND seq = 4")));
+    before.addBindValue(m_conversation.value);
+    QVERIFY(before.exec() && before.next());
+    const QByteArray original = before.value(0).toByteArray();
+    QVERIFY(!original.isEmpty());
 
-    const std::optional<Seq> breakAt = store.historyBreakpoint(m_conversation);
-    QVERIFY2(breakAt.has_value(), "tampering went undetected");
+    QSqlQuery q(db);
+    QVERIFY(q.prepare(QStringLiteral("UPDATE event SET payload = ? WHERE conversation_id = ? AND seq = 4")));
+    // As text, not bytes: the table is STRICT and `payload` is TEXT, so the driver
+    // refuses a BLOB outright. Which is the point of STRICT — the wrong type is
+    // caught at the boundary rather than coerced into the log.
+    q.addBindValue(QString::fromUtf8(tamper));
+    q.addBindValue(m_conversation.value);
+    QVERIFY2(q.exec(), qPrintable(q.lastError().text()));
+
+    QSqlQuery after(db);
+    QVERIFY(after.prepare(QStringLiteral("SELECT payload FROM event WHERE conversation_id = ? AND seq = 4")));
+    after.addBindValue(m_conversation.value);
+    QVERIFY(after.exec() && after.next());
+    QVERIFY2(after.value(0).toByteArray() != original, qPrintable(QStringLiteral("the tamper changed nothing (%1)").arg(what)));
+
+    // Verify through a *fresh* handle on the file. That is the real shape of §9.1: a
+    // client quotes `H(seq)` it believes holds, the host recomputes from its own log,
+    // and the two disagree. Checking through the connection that wrote the log would
+    // be checking a cache rather than the log.
+    storeOwner.reset();
+    EventStore reopened(path);
+    QVERIFY(!reopened.open().has_value());
+
+    const std::optional<Seq> breakAt = reopened.historyBreakpoint(m_conversation);
+    QVERIFY2(breakAt.has_value(), qPrintable(QStringLiteral("tampering went undetected (%1)").arg(what)));
     QCOMPARE(*breakAt, Seq{4});
 }
 
@@ -1615,10 +1712,18 @@ void tst_eventlog::inversionReportsConflictRatherThanCorrupting()
     };
     const QList<OperationOutcome> first = submit(transport, OperationBatch::create(m_conversation, opening));
     QCOMPARE(first.size(), 2);
-    QVERIFY(std::holds_alternative<Applied>(first.at(1)));
+    QVERIFY2(std::holds_alternative<Applied>(first.at(1)), qPrintable(outcomeName(first.at(1))));
     const Seq editSeq = std::get<Applied>(first.at(1)).seq;
 
-    // Bob edits the same block afterwards.
+    // Bob needs write access, or this test cannot construct the conflict it is about.
+    // He was a `reader` in an earlier version, so his edit was refused and the test
+    // skipped itself — which looked like "no evidence yet" rather than "the fixture
+    // never gave him permission".
+    const QList<OperationOutcome> invited = submit(
+        transport, OperationBatch::create(m_conversation, {Operation{AddParticipant{
+                                          actorFor(QStringLiteral("bob")), Role::Participant}}}));
+    QVERIFY2(std::holds_alternative<Applied>(invited.first()), qPrintable(outcomeName(invited.first())));
+
     transport.setActor(actorFor(QStringLiteral("bob")));
     const QList<OperationOutcome> bobs =
         submit(transport, OperationBatch::create(m_conversation, {Operation{ReplaceBody{
