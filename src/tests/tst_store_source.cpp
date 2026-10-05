@@ -15,6 +15,7 @@
 
 #include "wave/Bind.h"
 #include "wave/ConversationProjection.h"
+#include "wave/ConversationWriter.h"
 #include "wave/EventStore.h"
 #include "wave/LocalStore.h"
 #include "wave/LocalTransport.h"
@@ -24,6 +25,7 @@
 #include <QDir>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -259,6 +261,11 @@ private Q_SLOTS:
     void omitsParticipantsWhoHaveLeft();
     void marksDeletedBlocksWithoutDroppingThem();
     void aThreadWithNoBlocksIsNotReturned();
+
+    // --- the invalidation rule ---
+    void announcesAChangeWhenSomethingIsWritten();
+    void doesNotAnnounceAChangeForARejectedWrite();
+    void readsBackWhatTheWriterJustWrote();
 
     // --- the properties the boundary promises ---
     void readsProjectionsNotRawEvents();
@@ -652,6 +659,87 @@ void tst_store_source::aThreadWithNoBlocksIsNotReturned()
     // nothing in it.
     QVERIFY2(view->threads.isEmpty(),
              "an emptied thread is still returned; §4.8 says the read model discards it");
+}
+
+// ---------------------------------------------------------------------------
+// The invalidation rule ADR 0007 requires
+// ---------------------------------------------------------------------------
+
+void tst_store_source::announcesAChangeWhenSomethingIsWritten()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+
+    // `QSignalSpy` rather than a lambda with a counter. Two reasons: the spy is owned by
+    // the fixture's source, so it cannot outlive what it watches, and it reports *how
+    // many times* rather than what the counter happened to be — a spy is also a record
+    // if the assertion below ever needs explaining.
+    // By pointer. The fixture's accessor returns a reference and `QSignalSpy` takes a
+    // pointer — a reference does not implicitly become one, and the resulting compiler
+    // error reads as if the class hierarchy were wrong, which it is not.
+    QSignalSpy listSpy(&fixture.conversationSource(), &ConversationSource::conversationsChanged);
+    QSignalSpy contentSpy(&fixture.conversationSource(), &ConversationSource::conversationChanged);
+
+    AddParticipant add;
+    add.participant = actorFor(QStringLiteral("sam"));
+    add.role = Role::Participant;
+    QVERIFY(applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")), {add}));
+
+    // Without this the read model is a cache with no invalidation rule, which ADR 0007
+    // names as "a second source of truth wearing a cache's name". It was missing, and an
+    // offscreen screenshot of the real window is what showed it: a contribution composed
+    // through the UI did not appear in the conversation that had just been read.
+    QVERIFY2(listSpy.count() > 0,
+             "a write through the transport did not invalidate the wave list");
+    QVERIFY2(contentSpy.count() > 0,
+             "a write through the transport did not announce a content change for the conversation");
+}
+
+void tst_store_source::doesNotAnnounceAChangeForARejectedWrite()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+
+    // With a context object, so the connection dies with the source and cannot outlive
+    // the counter it writes to.
+    QSignalSpy listSpy(&fixture.conversationSource(), &ConversationSource::conversationsChanged);
+
+    // A second `create` for an existing id is a refusal (§4.1). Nothing is written, so
+    // nothing changed and re-reading the whole list would be write amplification in
+    // exchange for nothing.
+    CreateConversation duplicate = createPayload(conversationId(QStringLiteral("a")), QStringLiteral("Again"));
+    QVERIFY(!applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")), {duplicate}));
+
+    QCOMPARE(listSpy.count(), 0);
+}
+
+void tst_store_source::readsBackWhatTheWriterJustWrote()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 2));
+
+    ConversationWriter writer(&fixture.localTransport());
+    writer.setActor(actorFor(QStringLiteral("clinton")));
+
+    const std::optional<BlockId> created =
+        writer.appendToRoot(conversationId(QStringLiteral("a")), QStringLiteral("written through the writer"));
+    QVERIFY2(created.has_value(),
+             qPrintable(QStringLiteral("appendToRoot failed: %1").arg(writer.lastError())));
+    QCOMPARE(writer.submission(), ConversationWriter::Submission::Applied);
+
+    // The end-to-end property: a write through the write side is visible through the
+    // read side, at the end, with the right body. Anything less and the two halves of the
+    // product are not a conversation.
+    const std::optional<ConversationView> view =
+        fixture.conversationSource().conversation(conversationId(QStringLiteral("a")));
+    QVERIFY(view.has_value());
+    const QList<BlockSummary> &blocks = view->threads.first().blocks;
+    QCOMPARE(blocks.size(), 3);
+    QCOMPARE(blocks.last().body, QStringLiteral("written through the writer"));
+    QCOMPARE(blocks.last().id, *created);
 }
 
 // ---------------------------------------------------------------------------

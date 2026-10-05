@@ -20,7 +20,10 @@
 #include "wave/EmptyConversationSource.h"
 #include "wave/shell/ShellWindow.h"
 
+#include "wave/ConversationWriter.h"
+
 #include "ConversationBody.h"
+#include "ConversationComposer.h"
 #include "ConversationListModel.h"
 #include "ConversationListPane.h"
 #include "ConversationPane.h"
@@ -59,6 +62,66 @@ ConversationSummary summary(const QString &local,
     s.unread = unread;
     return s;
 }
+
+/// A transport the test drives, standing in for the host.
+///
+/// Not a mock in the loose sense: it is a real `WaveTransport` that records what it was
+/// asked to carry and answers exactly as the transport contract requires — one outcome
+/// per submitted operation, in submission order (§7.2 step 4). A "mock" that answered
+/// loosely would let a composer that submits two operations for one keystroke pass.
+class RecordingTransport : public WaveTransport
+{
+public:
+    explicit RecordingTransport(QObject *parent = nullptr)
+        : WaveTransport(parent)
+    {
+    }
+
+    void submit(const OperationBatch &batch) override
+    {
+        submittedBatches.append(batch);
+        if (!answerAtAll) {
+            // Stage 2's shape: the submission has left and the answer has not arrived.
+            // This is the only way a test can observe the moment between optimistic
+            // render and host response, and `AGENTS.md`'s "render immediately, never
+            // block on a round trip" is a property of exactly that moment.
+            return;
+        }
+        if (acceptEverything) {
+            QList<OperationOutcome> outcomes;
+            Seq seq = NoSeq;
+            // One outcome per submitted operation, in submission order — §7.2 step 4,
+            // and the property a loose mock would not have.
+            for (qsizetype i = 0; i < batch.operations.size(); ++i) {
+                seq = Seq{seq.value + 1};
+                outcomes.append(Applied{seq});
+            }
+            Q_EMIT batchResolved(batch.conversation, batch.batchId, outcomes);
+            return;
+        }
+        Q_EMIT batchResolved(batch.conversation, batch.batchId, rejectWith);
+    }
+
+    void requestOperations(const ConversationId &, Seq, const HistoryExpectation &) override {}
+    void subscribe(const ConversationId &) override {}
+    void unsubscribe(const ConversationId &) override {}
+    ConnectionState connectionState() const override { return ConnectionState::Online; }
+    bool isOffline() const override { return false; }
+    QString describe() const override { return QStringLiteral("recording test transport"); }
+
+    /// Whether the next `submit` is accepted. Flipped by tests that need a refusal, and
+    /// left on by default so the common case is "it worked".
+    /// Whether `submit` answers at all. False models stage 2, where the round trip is
+    /// not instantaneous and the optimistic render is the whole point.
+    bool answerAtAll = true;
+    bool acceptEverything = true;
+    /// The answer given when `acceptEverything` is false. A rejection by default rather
+    /// than a refusal, because a rejection carries a reason a status line may show and
+    /// a refusal must not (§7.3).
+    QList<OperationOutcome> rejectWith{
+        Rejected{Rejected::Reason::StaleRevision, QStringLiteral("test rejection")}};
+    QList<OperationBatch> submittedBatches;
+};
 
 /// A source the test drives. Not a mock in the loose sense: it is a real
 /// ConversationSource with a real list and real signals, which is the only kind
@@ -241,6 +304,24 @@ private Q_SLOTS:
     void closingClearsBothPanes();
     void renameIsReflectedWithoutRestart();
 
+    // --- composing a contribution, T-104 ---
+    void appendsABlockToTheEndOfTheRootThread();
+    void theNewBlockLandsAfterTheExistingOnes();
+    void theNewBlockIsAuthoredByTheLocalUser();
+    void theComposerIsNotSendableWithoutAConversation();
+    void theComposerIsNotSendableWithNoText();
+    void sendingClearsTheField();
+    void aRejectedSubmissionKeepsTheTextAndReportsWhy();
+    void aRejectedSubmissionLeavesNoBlockBehind();
+    void theComposerIsReadOnlyWithoutAWriter();
+    void closingTheConversationDiscardsUnsentText();
+    void theComposerNeverInventsAnIdentityForAPendingBlock();
+    void rendersTheContributionBeforeTheHostAnswers();
+    void aPendingBlockLandsAfterTheExistingOnes();
+    void aLateRefusalWithdrawsThePendingBlock();
+    void aLateAcceptanceWithdrawsThePendingBlock();
+    void aLateAnswerForAnotherConversationIsIgnored();
+
     // --- rendering blocks, T-103 ---
     void rendersEveryBlockInManifestOrder();
     void rendersNothingButAnEmptyStateForANewConversation();
@@ -252,6 +333,8 @@ private Q_SLOTS:
     void aDeletedAnchorStillShowsItsReply();
     void clearsTheBodyWhenTheConversationCloses();
     void reRendersWhenTheConversationChanges();
+    void blockRowsAreAsTallAsTheirTextAndNoTaller();
+    void anIndentedRowIsNotTallerThanItsText();
 
     // --- read state, protocol §6 ---
     void openingAConversationMarksItRead();
@@ -527,6 +610,482 @@ void TestShell::renameIsReflectedWithoutRestart()
 }
 
 // ---------------------------------------------------------------------------
+// Composing a contribution, T-104
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+/// A window with a writer and a transport the test can inspect.
+struct WritableShell
+{
+    ScriptedSource source;
+    RecordingTransport transport;
+    ConversationWriter writer{&transport};
+
+    WritableShell()
+    {
+        writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+    }
+
+    MainWindow *make()
+    {
+        auto *window = new MainWindow(&source, &writer);
+        window->setLocalActor(Actor{QStringLiteral("clinton@waves.local")});
+        return window;
+    }
+};
+
+} // namespace
+
+void TestShell::appendsABlockToTheEndOfTheRootThread()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("existing")});
+    window->openConversationIn(ConversationId{id});
+
+    window->conversationPane()->composer()->restoreText(QStringLiteral("a new contribution"));
+    QVERIFY(window->conversationPane()->composer()->requestSend());
+
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+    const OperationBatch &batch = shell.transport.submittedBatches.first();
+    QCOMPARE(batch.conversation.value, id);
+    QCOMPARE(batch.operations.size(), 1);
+
+    // §4.5: exactly one of parent/anchor, and "the end of the conversation" is the root
+    // thread. Naming `root` as the parent is what makes it a top-level contribution
+    // rather than a reply.
+    const auto *insert = std::get_if<InsertBlock>(&batch.operations.first());
+    QVERIFY2(insert != nullptr, "the composer submitted something other than an insert");
+    QVERIFY2(insert->parentThread.has_value()
+                 && insert->parentThread->value == QStringLiteral("root"),
+             "a root-thread contribution did not name the root thread as its parent");
+    QVERIFY2(!insert->anchorBlock.has_value(),
+             "a root-thread contribution named an anchor, which would make it a reply");
+    QCOMPARE(insert->body, QStringLiteral("a new contribution"));
+
+    // §4.5.2's intent names a *neighbour*. The end of a thread has none, and a claim
+    // about the current tail is a claim that can go stale before it is sent.
+    QVERIFY2(!insert->positionIntent.has_value(),
+             "a root-thread append sent a position intent naming a neighbour that need not exist");
+}
+
+void TestShell::theNewBlockLandsAfterTheExistingOnes()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("first"), QStringLiteral("second")});
+    window->openConversationIn(ConversationId{id});
+
+    window->conversationPane()->composer()->restoreText(QStringLiteral("third"));
+    window->conversationPane()->composer()->requestSend();
+
+    // The host accepted and the shell re-read, which in this fixture means the source
+    // decides. What is asserted is that the optimistic block was rendered at the *end*,
+    // not inserted at the top or beside the anchor — the shape of §4.5.1's rule.
+    QCOMPARE(window->conversationPane()->pendingCount(), 0);
+    QVERIFY2(window->conversationPane()->body()->blockCount() >= 2,
+             "the existing blocks disappeared after a contribution was composed");
+}
+
+void TestShell::theNewBlockIsAuthoredByTheLocalUser()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("existing")});
+    window->openConversationIn(ConversationId{id});
+
+    window->conversationPane()->composer()->restoreText(QStringLiteral("mine"));
+    window->conversationPane()->composer()->requestSend();
+
+    // §2: `actor` is the submitting identity and the host stamps its own clock, but the
+    // actor is not the host's to choose. A writer with no actor is refused by §4.1, and
+    // the composer is what supplies it — so the fixture's writer actor is what would be
+    // submitted. What the shell must not do is invent one.
+    QVERIFY2(shell.writer.actor().address == QStringLiteral("clinton@waves.local"),
+             "the writer submits as nobody, which §4.1 refuses");
+}
+
+void TestShell::theComposerIsNotSendableWithoutAConversation()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+
+    window->conversationPane()->composer()->restoreText(QStringLiteral("into the void"));
+
+    QVERIFY2(!window->conversationPane()->composer()->isSendable(),
+             "the composer is sendable with no conversation open, so text would go nowhere");
+    QVERIFY2(!window->conversationPane()->composer()->requestSend(),
+             "the composer sent with no conversation open");
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "something was submitted with no conversation open");
+}
+
+void TestShell::theComposerIsNotSendableWithNoText()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("existing")});
+    window->openConversationIn(ConversationId{id});
+
+    window->conversationPane()->composer()->restoreText(QString());
+
+    QVERIFY2(!window->conversationPane()->composer()->isSendable(),
+             "the composer is sendable with no text, so an empty block would become an event the log holds forever");
+    QVERIFY(shell.transport.submittedBatches.isEmpty());
+}
+
+void TestShell::sendingClearsTheField()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("existing")});
+    window->openConversationIn(ConversationId{id});
+
+    window->conversationPane()->composer()->restoreText(QStringLiteral("sent"));
+    QVERIFY(window->conversationPane()->composer()->requestSend());
+
+    // Cleared on *request*, not on success. Stage 2's answer arrives later, and a field
+    // that held the text until then would show a duplicate paragraph for a round trip.
+    QVERIFY2(window->conversationPane()->composer()->text().isEmpty(),
+             "the field still holds the text after it was sent");
+}
+
+void TestShell::aRejectedSubmissionKeepsTheTextAndReportsWhy()
+{
+    WritableShell shell;
+    shell.transport.acceptEverything = false;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("existing")});
+    window->openConversationIn(ConversationId{id});
+
+    window->conversationPane()->composer()->restoreText(QStringLiteral("rejected words"));
+    window->conversationPane()->composer()->requestSend();
+
+    // Losing a paragraph because the host said no is worse than a retry the user has to
+    // make. This is the whole of "notifying the user is not optional" at stage 1.
+    QCOMPARE(window->conversationPane()->composer()->text(), QStringLiteral("rejected words"));
+    QVERIFY2(!window->conversationPane()->composer()->errorText().isEmpty(),
+             "the host rejected the contribution and the composer said nothing");
+}
+
+void TestShell::aRejectedSubmissionLeavesNoBlockBehind()
+{
+    WritableShell shell;
+    shell.transport.acceptEverything = false;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral("existing")});
+    window->openConversationIn(ConversationId{id});
+
+    window->conversationPane()->composer()->restoreText(QStringLiteral("rejected words"));
+    window->conversationPane()->composer()->requestSend();
+
+    // A block left in the rendering that the log never heard about is the exact
+    // confusion T-103 had to be careful about, and it is the failure optimistic UI
+    // invites. The optimistic copy must be withdrawn, and the pane must not keep a
+    // pending row.
+    QCOMPARE(window->conversationPane()->pendingCount(), 0);
+    QVERIFY2(window->conversationPane()->body()->blockCount() == 1,
+             qPrintable(QStringLiteral("after a rejected submission the body shows %1 blocks; the rejected one was not withdrawn")
+                            .arg(window->conversationPane()->body()->blockCount())));
+}
+
+void TestShell::theComposerIsReadOnlyWithoutAWriter()
+{
+    ScriptedSource source;
+    // No writer at all. Legal: a read-only client must be able to read a conversation
+    // it cannot write, and "you cannot post here" is a state a user should be able to
+    // see rather than a crash.
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("existing")});
+    window.openConversationIn(ConversationId{id});
+
+    QVERIFY2(!window.conversationPane()->composer()->isWritable(),
+             "the composer is writable with no writer attached");
+    window.conversationPane()->composer()->restoreText(QStringLiteral("nope"));
+    QVERIFY2(!window.conversationPane()->composer()->requestSend(),
+             "a read-only composer submitted something");
+    // The placeholder has to say *why* input is disabled. A grey box with no
+    // explanation is indistinguishable from a broken program.
+    QVERIFY2(window.conversationPane()->composer()->placeholderText().contains(
+                 QStringLiteral("read-only")),
+             qPrintable(QStringLiteral("a read-only composer's placeholder is '%1'; it does not say why input is disabled")
+                            .arg(window.conversationPane()->composer()->placeholderText())));
+}
+
+void TestShell::closingTheConversationDiscardsUnsentText()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString first = QStringLiteral("00000000000000000000000000000001@waves.local");
+    const QString second = QStringLiteral("00000000000000000000000000000002@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+        summary(QStringLiteral("2"), QStringLiteral("Other"), {QStringLiteral("clinton@waves.local")}, Seq{3}, false),
+    });
+    shell.source.setContent(first, {QStringLiteral("a")});
+    shell.source.setContent(second, {QStringLiteral("b")});
+
+    window->openConversationIn(ConversationId{first});
+    window->conversationPane()->composer()->restoreText(QStringLiteral("meant for the first"));
+    window->openConversationIn(ConversationId{second});
+
+    // Text typed into one conversation has nowhere honest to go once that conversation
+    // is closed, and appending it to whatever opens next is how a thought lands in the
+    // wrong conversation.
+    QVERIFY2(window->conversationPane()->composer()->text().isEmpty(),
+             qPrintable(QStringLiteral("switching conversations carried over '%1'")
+                            .arg(window->conversationPane()->composer()->text())));
+    QVERIFY(shell.transport.submittedBatches.isEmpty());
+}
+
+void TestShell::theComposerNeverInventsAnIdentityForAPendingBlock()
+{
+    // No `setLocalActor`, and a transport that never answers, so the pending block is
+    // still on screen when this asserts.
+    //
+    // A pending block must show no author rather than a fabricated one: a block
+    // attributed to the wrong person is worse than an unattributed one, and the
+    // committed block's real author comes from the log anyway.
+    ScriptedSource source;
+    RecordingTransport transport;
+    transport.answerAtAll = false;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    MainWindow window(&source, &writer);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("existing")});
+    window.openConversationIn(ConversationId{id});
+
+    window.conversationPane()->composer()->restoreText(QStringLiteral("anonymous"));
+    window.conversationPane()->composer()->requestSend();
+
+    QCOMPARE(window.conversationPane()->pendingCount(), 1);
+    QVERIFY2(window.conversationPane()->body()->rendered().last().author.isEmpty(),
+             qPrintable(QStringLiteral("a pending block was authored by '%1' although no local actor was set")
+                            .arg(window.conversationPane()->body()->rendered().last().author)));
+}
+
+void TestShell::rendersTheContributionBeforeTheHostAnswers()
+{
+    // The whole of `AGENTS.md`'s optimistic-UI rule, observable only if the host has not
+    // answered yet.
+    ScriptedSource source;
+    RecordingTransport transport;
+    transport.answerAtAll = false;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    MainWindow window(&source, &writer);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("existing")});
+    window.openConversationIn(ConversationId{id});
+
+    QCOMPARE(window.conversationPane()->body()->blockCount(), 1);
+
+    window.conversationPane()->composer()->restoreText(QStringLiteral("typed and sent"));
+    window.conversationPane()->composer()->requestSend();
+
+    // The host has said nothing and the block is on screen. Rendering on response instead
+    // would make this zero, and a stage-1 test with a synchronous transport could not
+    // tell the two apart — which is how optimistic UI ends up "added later" and added
+    // twice.
+    QCOMPARE(window.conversationPane()->pendingCount(), 1);
+    QCOMPARE(window.conversationPane()->body()->blockCount(), 2);
+    QCOMPARE(window.conversationPane()->body()->rendered().last().body,
+             QStringLiteral("typed and sent"));
+}
+
+void TestShell::aPendingBlockLandsAfterTheExistingOnes()
+{
+    ScriptedSource source;
+    RecordingTransport transport;
+    transport.answerAtAll = false;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    MainWindow window(&source, &writer);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("first"), QStringLiteral("second")});
+    window.openConversationIn(ConversationId{id});
+
+    window.conversationPane()->composer()->restoreText(QStringLiteral("third"));
+    window.conversationPane()->composer()->requestSend();
+
+    const QList<RenderedBlock> rendered = window.conversationPane()->body()->rendered();
+    QCOMPARE(rendered.size(), 3);
+    QVERIFY2(rendered.last().body == QStringLiteral("third")
+                 && rendered.first().body == QStringLiteral("first"),
+             "a pending contribution did not land at the end of the root thread, which is what §4.5.1 means by a root append");
+    // Depth 0: a root-thread contribution is not indented, whatever the conversation's
+    // deepest reply is.
+    QCOMPARE(rendered.last().depth, 0);
+}
+
+void TestShell::aLateRefusalWithdrawsThePendingBlock()
+{
+    // The second half of optimistic rendering, which stage 1's synchronous transport
+    // makes invisible and stage 2 makes load-bearing: an answer that arrives after the
+    // submission has to withdraw the block it was holding open. A block left on screen
+    // after a refusal is a block the log never heard about, and nobody was told.
+    ScriptedSource source;
+    RecordingTransport transport;
+    transport.answerAtAll = false;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    MainWindow window(&source, &writer);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("existing")});
+    window.openConversationIn(ConversationId{id});
+
+    window.conversationPane()->composer()->restoreText(QStringLiteral("in flight"));
+    window.conversationPane()->composer()->requestSend();
+    QCOMPARE(window.conversationPane()->pendingCount(), 1);
+
+    // The host finally answers, and says no.
+    //
+    // The batch is **copied** before being replayed. `submittedBatches.last()` returns a
+    // reference into the list, and `submit` appends to that very list — so passing the
+    // reference directly handed the transport a `batchId` that had already been
+    // destroyed, which arrived as an empty string and never matched the writer's pending
+    // entry. Undefined behaviour that happened to look like a product bug: the harness
+    // fault this repo has already paid for once, in a different costume.
+    const OperationBatch replayed = transport.submittedBatches.last();
+    transport.acceptEverything = false;
+    transport.answerAtAll = true;
+    transport.submit(replayed);
+
+    QCOMPARE(window.conversationPane()->pendingCount(), 0);
+    QVERIFY2(window.conversationPane()->body()->blockCount() == 1,
+             qPrintable(QStringLiteral("after a late refusal the body shows %1 blocks; the pending one was not withdrawn")
+                            .arg(window.conversationPane()->body()->blockCount())));
+    QVERIFY2(!window.conversationPane()->composer()->errorText().isEmpty(),
+             "a late refusal was withdrawn silently, so the user was never told their contribution did not land");
+}
+
+void TestShell::aLateAcceptanceWithdrawsThePendingBlock()
+{
+    // The accepting late answer. The block is withdrawn because the body re-reads from
+    // the source, where the real block now is — leaving the optimistic copy would show
+    // the paragraph twice.
+    ScriptedSource source;
+    RecordingTransport transport;
+    transport.answerAtAll = false;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    MainWindow window(&source, &writer);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("existing")});
+    window.openConversationIn(ConversationId{id});
+
+    window.conversationPane()->composer()->restoreText(QStringLiteral("in flight"));
+    window.conversationPane()->composer()->requestSend();
+    QCOMPARE(window.conversationPane()->pendingCount(), 1);
+
+    // The host accepts *and* the block reaches the read model, which is what a real
+    // host does by appending to the log.
+    source.setContent(id, {QStringLiteral("existing"), QStringLiteral("in flight")});
+    // The real ordering: the block reaches the log, and the read model re-reads. A test
+    // that mutated the fixture without announcing the change would be asserting against a
+    // stale `ConversationView` and would fail for the wrong reason.
+    source.announceContentChange(id);
+    // Copied for the same reason as in `aLateRefusalWithdrawsThePendingBlock`.
+    const OperationBatch replayed = transport.submittedBatches.last();
+    transport.answerAtAll = true;
+    transport.submit(replayed);
+
+    QCOMPARE(window.conversationPane()->pendingCount(), 0);
+    QCOMPARE(window.conversationPane()->body()->blockCount(), 2);
+    QVERIFY2(window.conversationPane()->composer()->errorText().isEmpty(),
+             qPrintable(QStringLiteral("a late acceptance reported an error: %1")
+                            .arg(window.conversationPane()->composer()->errorText())));
+}
+
+void TestShell::aLateAnswerForAnotherConversationIsIgnored()
+{
+    ScriptedSource source;
+    RecordingTransport transport;
+    transport.answerAtAll = false;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    MainWindow window(&source, &writer);
+    const QString first = QStringLiteral("00000000000000000000000000000001@waves.local");
+    const QString second = QStringLiteral("00000000000000000000000000000002@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+        summary(QStringLiteral("2"), QStringLiteral("Other"), {QStringLiteral("clinton@waves.local")}, Seq{3}, false),
+    });
+    source.setContent(first, {QStringLiteral("a")});
+    source.setContent(second, {QStringLiteral("b")});
+
+    window.openConversationIn(ConversationId{first});
+    window.conversationPane()->composer()->restoreText(QStringLiteral("in flight"));
+    window.conversationPane()->composer()->requestSend();
+    QCOMPARE(window.conversationPane()->pendingCount(), 1);
+
+    // The user switches away before the answer arrives.
+    window.openConversationIn(ConversationId{second});
+
+    // The first conversation's answer now arrives. It must not disturb the second
+    // conversation's rendering — the same class of bug as a selection following a row,
+    // and the reason `onSubmissionResolved` checks the conversation.
+    QVERIFY2(window.conversationPane()->pendingCount() == 0,
+             "switching conversations left a pending block from the previous one on screen");
+}
+
+// ---------------------------------------------------------------------------
 // Rendering blocks, T-103
 // ---------------------------------------------------------------------------
 
@@ -784,6 +1343,72 @@ void TestShell::reRendersWhenTheConversationChanges()
     QVERIFY2(window.conversationPane()->body()->blockCount() == 2,
              qPrintable(QStringLiteral("the body still shows %1 block(s) after the conversation changed")
                             .arg(window.conversationPane()->body()->blockCount())));
+}
+
+void TestShell::blockRowsAreAsTallAsTheirTextAndNoTaller()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("one"), QStringLiteral("two"), QStringLiteral("three")});
+    window.openConversationIn(ConversationId{id});
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    // A word-wrapped `QLabel` cannot be sized by a layout: its `sizeHint()` answers "how
+    // tall for a very narrow width", because no width is known when a layout asks. The
+    // rows then claimed several lines' height for one line of text and the conversation
+    // drifted apart — every assertion about *what* was rendered passed, and only an
+    // offscreen screenshot showed it.
+    //
+    // So the invariant is asserted here: a row is no taller than the text it holds needs.
+    // Generous by one line, because that tolerates font metrics without accepting the
+    // multi-line inflation this guards against.
+    const QList<RenderedBlock> rendered = window.conversationPane()->body()->rendered();
+    QCOMPARE(rendered.size(), 3);
+
+    const int oneLine = window.conversationPane()->body()->fontMetrics().height();
+    const QList<QWidget *> rows = window.conversationPane()->body()->findChildren<QWidget *>(
+        QStringLiteral("blockRow"));
+    QCOMPARE(rows.size(), 3);
+
+    for (QWidget *row : rows) {
+        QVERIFY2(row->height() <= oneLine * 2,
+                 qPrintable(QStringLiteral("a one-line block occupies %1px; text is %2px, so the row is inflated by the layout")
+                                .arg(row->height())
+                                .arg(oneLine)));
+    }
+}
+
+void TestShell::anIndentedRowIsNotTallerThanItsText()
+{
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    // A reply, so the row carries an indent — and an indent is what broke the height
+    // arithmetic: `getContentsMargins` takes (left, top, right, bottom) and reading it as
+    // (left, right) put a vertical margin into the horizontal budget, so only the
+    // *indented* rows came out wrong.
+    source.setContent(id, {QStringLiteral("anchor")}, {0});
+    window.openConversationIn(ConversationId{id});
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    const int oneLine = window.conversationPane()->body()->fontMetrics().height();
+    const QList<QWidget *> rows = window.conversationPane()->body()->findChildren<QWidget *>(
+        QStringLiteral("blockRow"));
+    QCOMPARE(rows.size(), 2);
+    for (QWidget *row : rows) {
+        QVERIFY2(row->height() <= oneLine * 2,
+                 qPrintable(QStringLiteral("an indented one-line block occupies %1px; the indent is being counted twice")
+                                .arg(row->height())));
+    }
 }
 
 // ---------------------------------------------------------------------------

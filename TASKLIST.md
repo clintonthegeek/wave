@@ -136,8 +136,15 @@ later stage may and may not change.
   a deleted block is struck through but keeps its id.
   *Evidence:* shell 40 QtTest results, none skipped; 9/9 ctest; dev/release builds;
   an offscreen grab of the real window against a seeded log was inspected.
-- [ ] **T-104 — Create a contribution.**
-  Append a block at the end of the root thread.
+- [x] **T-104 — Create a contribution.** **Done 2026-10-05.**
+  Append a block at the end of the root thread. `ConversationWriter` (wavecore)
+  assembles the operation; `ConversationComposer` is the input; the pane renders the
+  block *before* the host answers and withdraws it if the host refuses.
+  *Done when:* Enter sends, a rejection keeps the text and says why, and no block is
+  left on screen that the log never heard about.
+  *Evidence:* shell 58 QtTest results, none skipped; 9/9 ctest; dev/release builds;
+  a contribution composed through the real window was read back out of the seeded log
+  and an offscreen grab inspected.
 - [ ] **T-105 — Edit an existing block.**
   Click any block, edit it. `ReplaceBody(expected_revision, body)`.
 - [ ] **T-106 — Inline replies anchored to block ids.**

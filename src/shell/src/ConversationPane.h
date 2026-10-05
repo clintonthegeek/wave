@@ -3,6 +3,8 @@
 
 #include "wave/ConversationSource.h"
 
+#include "ConversationBody.h"
+
 #include <QWidget>
 
 class QLabel;
@@ -12,8 +14,10 @@ namespace Wave
 {
 
 class ConversationBody;
+class ConversationComposer;
+class ConversationWriter;
 
-/// The right pane: the header of the open conversation and its body.
+/// The right pane: the header, the body, and the composer.
 ///
 /// ## Structure is rendered, never nested
 ///
@@ -68,19 +72,98 @@ public:
     /// widget's own account of itself.
     ConversationBody *body() const { return m_body; }
 
+    /// The composer, bound to the same conversation as the body.
+    ConversationComposer *composer() const { return m_composer; }
+
+    /// Gives the pane a writer to send through. Held, not owned; null makes the pane
+    /// read-only.
+    ///
+    /// Separate from the constructor because the writer comes from the store layer and
+    /// the *window* wires it: a pane that constructed its own writer would be reaching
+    /// past the injection point that ADR 0007 established.
+    void setWriter(ConversationWriter *writer);
+    ConversationWriter *writer() const { return m_writer; }
+
+    /// Who a pending block is displayed as. Optional, and never defaulted: an unknown
+    /// author renders as no name rather than as a fabricated one, because a block
+    /// attributed to the wrong person is worse than an unattributed one.
+    void setLocalActor(const Actor &actor);
+
+    /// How many blocks are shown for the *open* conversation that are not yet in the log.
+    ///
+    /// Zero in the steady state; asserted by tests to prove an optimistic block was
+    /// withdrawn rather than left behind, since a leftover would be a block in the
+    /// rendering that the log never heard about. Scoped to the open conversation, so
+    /// switching waves reports honestly instead of counting another wave's.
+    int pendingCount() const
+    {
+        return m_view.has_value() ? m_pending.value(m_view->id.value).size() : 0;
+    }
+
+    /// Appends `body` optimistically and submits it, withdrawing it if the host
+    /// refuses.
+    ///
+    /// The optimistic copy is rendered *before* the submission, not after. That is
+    /// `AGENTS.md`'s rule — "local actions apply and render immediately, never block the
+    /// user on a server round-trip" — and stage 1's transport answering synchronously
+    /// does not make the order irrelevant: stage 2 is the same code with an answer that
+    /// arrives later, and code that renders on response cannot be made optimistic
+    /// without being rewritten.
+    ///
+    /// On refusal the text is restored into the composer and the block is withdrawn, so
+    /// a user who loses nothing can retry.
+    void submitContribution(const QString &body);
+
 private:
+    ConversationWriter *m_writer = nullptr;
+
     void buildUi();
     void showNothing();
+
+    /// Re-renders committed blocks plus every pending one. Called after either changes,
+    /// so the two can never disagree about what is on screen.
+    void renderBody();
+
+    /// A submission for `conversation` has been answered. Withdraws the optimistic
+    /// block and reports `reason`, or clears the error when it is empty.
+    ///
+    /// Ignored for a conversation that is not on screen: an answer about a wave the user
+    /// has since closed must not disturb the one they are looking at. Same class of bug
+    /// as a selection silently following a row.
+    void onSubmissionResolved(const ConversationId &conversation, const QString &reason);
+
+    /// The pending blocks for `id`. Non-const because it creates the entry on first
+    /// write, which is why callers that only read use `pendingCount()` instead.
+    QList<RenderedBlock> &pendingFor(const ConversationId &id);
 
     QLabel *m_title = nullptr;
     QLabel *m_participants = nullptr;
     QLabel *m_creator = nullptr;
     ConversationBody *m_body = nullptr;
+    ConversationComposer *m_composer = nullptr;
     QStackedWidget *m_stack = nullptr;
     QWidget *m_openPage = nullptr;
     QWidget *m_emptyPage = nullptr;
 
     std::optional<ConversationView> m_view;
+    /// Blocks shown but not yet in the log, **keyed by conversation**.
+    ///
+    /// Keyed rather than a single list because a submission outlives the conversation
+    /// being on screen: the user can switch away and back while it is in flight, and an
+    /// unkeyed list would either lose the optimistic block or show it in the wrong wave.
+    /// This is the same rule as `ConversationListModel` re-checking membership by
+    /// conversation id rather than by row — a row index is not an identity.
+    ///
+    /// Held here rather than in the composer because the body is what has to agree with
+    /// them: `ConversationBody` renders the conversation, so the optimistic copy belongs
+    /// beside it and nowhere else.
+    QHash<QString, QList<RenderedBlock>> m_pending;
+    /// Who to attribute an optimistic block to. The conversation's creator is a
+    /// reasonable guess and *not* a reliable one — the person typing is not always the
+    /// person who created the wave — so it is displayed as the local user where one is
+    /// known, and the real author appears when the host's answer replaces the pending
+    /// block.
+    Actor m_localActor;
 };
 
 } // namespace Wave

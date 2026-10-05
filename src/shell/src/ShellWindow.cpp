@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ShellWindow.h"
 
+#include "ConversationComposer.h"
 #include "ConversationListModel.h"
 #include "ConversationListPane.h"
 #include "ConversationPane.h"
 #include "NavigationPane.h"
+
+#include "wave/ConversationWriter.h"
 
 #include <KLocalizedString>
 
@@ -41,14 +44,20 @@ QString applicationTitle()
 
 } // namespace
 
-MainWindow::MainWindow(ConversationSource *source, QWidget *parent)
+MainWindow::MainWindow(ConversationSource *source, ConversationWriter *writer, QWidget *parent)
     : QMainWindow(parent)
     , m_source(source)
+    , m_writer(writer)
 {
     buildUi();
 }
 
 MainWindow::~MainWindow() = default;
+
+void MainWindow::setLocalActor(const Actor &actor)
+{
+    m_conversation->setLocalActor(actor);
+}
 
 void MainWindow::buildUi()
 {
@@ -64,7 +73,10 @@ void MainWindow::buildUi()
 
     m_navigation = new NavigationPane(m_splitter);
     m_list = new ConversationListPane(m_splitter);
+    // The writer goes to the right pane only. The list and the navigation do not write,
+    // and giving them a writer would be a capability they have no reason to hold.
     m_conversation = new ConversationPane(m_splitter);
+    m_conversation->setWriter(m_writer);
 
     m_navigation->setMinimumWidth(NavigationMinWidth);
     m_list->setMinimumWidth(ListMinWidth);

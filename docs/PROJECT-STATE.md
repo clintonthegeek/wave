@@ -5,13 +5,12 @@ New here: [ONBOARDING.md](ONBOARDING.md).
 
 ## Current focus
 
-**2026-10-05 — T-103 renders blocks.** `ConversationBody` draws every block as a flat
-sibling row with nesting depth as a number, so a reply is indentation and never a
-nested widget; depth comes from the manifest's thread tree, never from widget
-geometry. **9/9 ctest targets pass; shell 40, store-source 26, mainwindow 6, seams 13,
-event-log 40 and foundation 31 QtTest results pass with none skipped; dev/release
-builds pass.** A seeded log renders in the real window. **Next is T-104**, the first
-write.
+**2026-10-05 — T-104 writes: a contribution can be composed, sent and read back.**
+`ConversationWriter` (wavecore) assembles the operation, `ConversationComposer` is the
+input, and the pane renders the block *before* the host answers — so stage 2 widens the
+same code path rather than rewriting it. **9/9 ctest targets pass; shell 58, store-source
+29, mainwindow 6, seams 13, event-log 40 and foundation 31 QtTest results pass with none
+skipped; dev/release builds pass.** **Next is T-105**, editing a block.
 
 ## Decisions in force
 
@@ -33,8 +32,14 @@ write.
 - `i18n` does its own placeholder substitution: pass arguments into it, never chain
   `QString::arg`. Chaining renders `[[IT8N_ARGUMENT_MISSING]]`, and no test caught it.
 - A `QVBoxLayout` spreads surplus height across items; block rows need a trailing
-  stretch and a fixed vertical size policy or consecutive blocks drift apart. Only a
-  screenshot showed this — the assertions were all passing.
+  stretch. Separately, a word-wrapped `QLabel` cannot be sized by a layout — its
+  `sizeHint()` answers "how tall for a very narrow width". `ConversationBody` measures
+  each body in `resizeEvent` and on a queued pass after a render. Only screenshots showed
+  any of this; every assertion was passing.
+- `QLayout::getContentsMargins` takes (left, top, right, bottom). Reading it as
+  (left, right) made *indented* rows the wrong height, so root rows looked fine.
+- Rows created with a visible parent start hidden and `addWidget` does not show them.
+  Every row was laid out and never painted.
 - Model rebuilds emit `selectionInvalidated` *after* `endResetModel`, and the pane
   re-checks membership by conversation id. Both orderings are load-bearing.
 - Startup replay is the correctness baseline; verified-cache optimization is later.

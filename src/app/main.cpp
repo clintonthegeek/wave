@@ -8,6 +8,7 @@
 #include <QIcon>
 #include <QStandardPaths>
 
+#include "wave/ConversationWriter.h"
 #include "wave/EventStore.h"
 #include "wave/LocalStore.h"
 #include "wave/LocalTransport.h"
@@ -164,7 +165,17 @@ int main(int argc, char *argv[])
     Wave::StoreConversationSource source(store, &transport, local);
     source.setActor(Wave::Actor{actorAddress});
 
-    Wave::MainWindow window(&source);
+    // The write side. §7.1 says a batch carries no actor because the *envelope* is
+    // authenticated; a local transport has no envelope, so the writer is told who it is
+    // speaking for. Same identity the source reads as — two identities in one client
+    // would mean writing as someone you cannot read.
+    Wave::ConversationWriter writer(&transport);
+    writer.setActor(Wave::Actor{actorAddress});
+
+    Wave::MainWindow window(&source, &writer);
+    // Only used to label an optimistic block before the host answers. The committed
+    // block's author comes from the log.
+    window.setLocalActor(Wave::Actor{actorAddress});
     window.show();
 
     if (parser.isSet(selfTestOption)) {

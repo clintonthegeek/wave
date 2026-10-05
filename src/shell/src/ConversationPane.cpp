@@ -2,6 +2,9 @@
 #include "ConversationPane.h"
 
 #include "ConversationBody.h"
+#include "ConversationComposer.h"
+
+#include "wave/ConversationWriter.h"
 
 #include <KLocalizedString>
 
@@ -109,6 +112,17 @@ void ConversationPane::buildUi()
 
     openLayout->addWidget(scroll, 1);
 
+    // --- the composer ---------------------------------------------------------
+    //
+    // Below the scroll area, above nothing: a conversation is a document you write in,
+    // and the field does not scroll away with the content.
+    m_composer = new ConversationComposer(nullptr, m_openPage);
+    m_composer->setObjectName(QStringLiteral("conversationComposer"));
+    connect(m_composer, &ConversationComposer::sendRequested,
+            this, &ConversationPane::submitContribution);
+
+    openLayout->addWidget(m_composer, 0);
+
     m_stack->addWidget(m_emptyPage);
     m_stack->addWidget(m_openPage);
     outer->addWidget(m_stack);
@@ -157,9 +171,176 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
     // The blocks, in the manifest's order, with nesting as indentation. Re-rendered
     // whole on every change: the list is small and a diff would be a second thing to
     // keep in step with the view.
-    m_body->renderThreads(m_view->threads);
+    renderBody();
 
+    m_composer->setConversation(m_view->id);
     m_stack->setCurrentWidget(m_openPage);
+}
+
+void ConversationPane::setWriter(ConversationWriter *writer)
+{
+    if (m_writer == writer)
+        return;
+
+    if (m_writer)
+        m_writer->disconnect(this);
+
+    m_writer = writer;
+    // The composer holds its own pointer, because `isWritable()` is a question it must
+    // answer without reaching into the pane. Two references to one writer, not two
+    // writers.
+    m_composer->setWriter(writer);
+
+    // The late half of optimistic rendering: a submission the host had not answered when
+    // it was made resolves here, and its optimistic block is withdrawn either way.
+    //
+    // Inert at stage 1, whose transport answers synchronously, and load-bearing at stage
+    // 2. It is written now because it is the second half of the same rule as the render
+    // in `submitContribution` — adding it later is how a block ends up permanently on
+    // screen after a refusal nobody was told about.
+    if (m_writer) {
+        connect(m_writer, &ConversationWriter::submitted, this,
+                [this](const ConversationId &conversation) { onSubmissionResolved(conversation, QString()); });
+        connect(m_writer, &ConversationWriter::submissionFailed, this,
+                [this](const ConversationId &conversation, const QString &reason) {
+                    onSubmissionResolved(conversation, reason);
+                });
+    }
+}
+
+void ConversationPane::onSubmissionResolved(const ConversationId &conversation, const QString &reason)
+{
+    // Only for the conversation on screen. An answer about a wave the user has since
+    // closed must not clear a pending block belonging to the one they are looking at —
+    // which is the same class of bug as a selection following a row.
+    if (!m_view.has_value() || m_view->id != conversation)
+        return;
+
+    if (!m_pending.contains(conversation.value) || m_pending.value(conversation.value).isEmpty())
+        return;
+
+    m_pending.remove(conversation.value);
+
+    // Only re-render if this is the conversation on screen; a late answer about a wave
+    // the user has moved on from must not disturb what they are reading now.
+    if (m_view.has_value() && m_view->id == conversation)
+        renderBody();
+
+    if (reason.isEmpty()) {
+        m_composer->reportError(QString());
+        return;
+    }
+
+    // The host said no, and nothing is restored into the composer: at stage 2 the
+    // paragraph was already cleared from the field on submission, so there is no text to
+    // put back. That is a deliberate limitation of optimistic UI and is recorded rather
+    // than papered over — T-205 is the task that makes a refusal recoverable, because
+    // until then there is nothing to recover *from*.
+    m_composer->reportError(reason);
+}
+
+QList<RenderedBlock> &ConversationPane::pendingFor(const ConversationId &id)
+{
+    return m_pending[id.value];
+}
+
+void ConversationPane::setLocalActor(const Actor &actor)
+{
+    m_localActor = actor;
+}
+
+void ConversationPane::renderBody()
+{
+    if (!m_view.has_value()) {
+        m_body->renderThreads({});
+        return;
+    }
+
+    QList<ThreadSummary> threads = m_view->threads;
+
+    // Pending blocks join the root thread. They are appended to the *root* thread and
+    // not to the thread of whatever was last replied to, because §4.5.1's rule is that
+    // a reply goes into the thread derived from its anchor and a top-level contribution
+    // goes into `root`. Indenting them by hand would be a rendering decision that
+    // contradicts the operation that is actually being submitted.
+    const QList<RenderedBlock> &pending = m_pending.value(m_view->id.value);
+    if (!pending.isEmpty()) {
+        for (ThreadSummary &thread : threads) {
+            if (thread.anchorBlock.has_value())
+                continue;
+            for (const RenderedBlock &block : pending) {
+                BlockSummary summary;
+                // No id: the host assigns nothing to a block (the *client* generates the
+                // id) but the one this operation will use is not known to the view yet,
+                // and inventing one here would be an id that no log row carries.
+                summary.body = block.body;
+                summary.author = m_localActor;
+                thread.blocks.append(summary);
+            }
+            break;
+        }
+    }
+
+    m_body->renderThreads(threads);
+}
+
+void ConversationPane::submitContribution(const QString &body)
+{
+    if (!m_view.has_value() || !m_writer) {
+        m_composer->reportError(i18n("There is no open conversation to add to."));
+        m_composer->restoreText(body);
+        return;
+    }
+
+    // Rendered *before* the submission. `AGENTS.md`: "Optimistic UI. Local actions apply
+    // and render immediately. Never block the user on a server round-trip." Stage 1's
+    // transport answers synchronously so the two happen back to back, but the order is
+    // the property, and code that renders on response cannot be made optimistic without
+    // being rewritten.
+    RenderedBlock pending;
+    pending.body = body;
+    pending.author = m_localActor.address;
+    pendingFor(m_view->id).append(pending);
+    renderBody();
+
+    // `m_view` is engaged, so its id is a real one — but it is taken by copy and
+    // *checked*, because the alternative is submitting to a conversation id that was
+    // never set. §4.1 requires the envelope's conversation to match the operation's, so
+    // a bad id here would be rejected by the host rather than corrupting anything; this
+    // is about saying so locally.
+    if (m_view->id.isNull()) {
+        m_pending.remove(m_view->id.value);
+        m_composer->restoreText(body);
+        m_composer->reportError(i18n("This conversation has no identity, so nothing can be added to it."));
+        renderBody();
+        return;
+    }
+
+    const std::optional<BlockId> created = m_writer->appendToRoot(m_view->id, body);
+
+        const ConversationWriter::Submission outcome = m_writer->submission();
+
+    // The optimistic copy is withdrawn when the host *answered*, and kept when it did
+    // not. At stage 1's synchronous transport the two are the same instant, so this
+    // looked like a single unconditional removal; it is not, and conflating them is what
+    // makes `AGENTS.md`'s optimistic-UI rule impossible to implement at stage 2. A block
+    // the host has not refused is a block the user has already been shown, and the
+    // answer arriving later is what finally replaces it.
+    if (outcome == ConversationWriter::Submission::InFlight)
+        return;
+
+    pendingFor(m_view->id).removeOne(pending);
+    renderBody();
+
+    if (!created.has_value() || outcome != ConversationWriter::Submission::Applied) {
+        // The text comes back. Losing a paragraph because the host said no is worse than
+        // a retry the user has to make.
+        m_composer->restoreText(body);
+        m_composer->reportError(m_writer->lastError());
+        return;
+    }
+
+    m_composer->reportError(QString());
 }
 
 void ConversationPane::showNothing()
@@ -170,7 +351,15 @@ void ConversationPane::showNothing()
     // Cleared, not merely hidden. A stale body behind the empty page would be
     // reachable by scrolling, and "nothing is open" with the last conversation's
     // blocks still in the widget tree is a bug waiting to be seen.
-    m_body->renderThreads({});
+    //
+    // Pending blocks go too. A pending block belongs to a conversation, and the
+    // conversation is gone.
+    // Pending blocks are *not* dropped: a submission outlives the conversation being on
+    // screen, and its late answer has to find the copy to withdraw. They are keyed by
+    // conversation precisely so this is safe — nothing renders them because nothing is
+    // open.
+    renderBody();
+    m_composer->setConversation(std::nullopt);
     m_stack->setCurrentWidget(m_emptyPage);
 }
 

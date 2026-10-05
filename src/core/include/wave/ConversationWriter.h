@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "wave/WaveTransport.h"
+
+#include <QHash>
+#include <QList>
+#include <QObject>
+#include <QString>
+
+#include <cstdint>
+
+#include <optional>
+
+namespace Wave
+{
+
+/// The write side: appending and editing a conversation's content.
+///
+/// ## Why this exists at all, given `WaveTransport` can already carry an operation
+///
+/// Because somebody has to decide *what the operation is*. `WaveTransport` carries
+/// `OperationBatch` and is deliberately ignorant of what is in it; the code that turns
+/// "the user typed this and pressed return" into an `InsertBlock` naming a thread and
+/// an anchor has choices the protocol does not make for it — which thread, what
+/// position intent, which id. Collecting those choices here means the GUI never
+/// assembles an operation by hand.
+///
+/// ## Why it is not part of `ConversationSource`
+///
+/// The read side and the write side are different in kind. `ConversationSource` hands
+/// out values that cannot be written through; this produces operations that are
+/// submitted and may be rejected. Merging them would give the widget layer something
+/// that both reads state and decides how to change it, which is the shape of thing
+/// `AGENTS.md`'s first rule is about.
+///
+/// ## It owns nothing durable
+///
+/// Every write here becomes an `OperationBatch` handed to a `WaveTransport`. No queue,
+/// no cache, no undo stack. Stage 5's outgoing queue is a separate decision and a
+/// separate class, and adding one now would be a guess about where it belongs.
+class ConversationWriter : public QObject
+{
+    Q_OBJECT
+
+public:
+    /// Takes a transport it does not own; `transport` must outlive this. A null
+    /// transport is legal and every method returns `false` with `lastError()` set,
+    /// because "no way to write" is a configuration state rather than a crash.
+    explicit ConversationWriter(WaveTransport *transport, QObject *parent = nullptr);
+    ~ConversationWriter() override;
+
+    /// Who submissions are made as. The same identity the read side uses, and it
+    /// must be set: §7.1 says a batch carries no actor because the *envelope* is
+    /// authenticated, so a transport has to be told who it is speaking for.
+    void setActor(const Actor &actor);
+    const Actor &actor() const { return m_actor; }
+
+    /// What happened to one submission, as far as the caller can know *now*.
+    ///
+    /// `InFlight` is the honest answer for a transport that has not answered yet, and it
+    /// is the case stage 2 makes ordinary. It exists because the previous shape — a
+    /// `bool` meaning "applied", with "the host answered nothing" folded into failure —
+    /// could not tell a pending submission from a refused one, so a caller had to either
+    /// block or treat every network round trip as an error.
+    enum class Submission : std::uint8_t {
+        Applied,  ///< The host committed it.
+        Refused,  ///< The host said no, and said why (§7.3).
+        InFlight, ///< Submitted; no answer yet. `lastError()` is empty.
+    };
+
+    /// A stable, unique `batch_id` for each call. Fresh on every call, never reused:
+    /// §7.1 makes the id the identity of a *submission*, and reusing one would make a
+    /// new action look like a retry of an old one and be silently ignored.
+    ///
+    /// Exposed as a static so the tests can assert its shape and its uniqueness.
+    static QString newSubmissionId();
+
+    /// Appends `body` as a new block at the end of `conversation`'s root thread.
+    ///
+    /// §4.5.1: the root thread is named `root` literally, and §4.5 requires exactly
+    /// one of `parent_thread_id` / `anchor_block_id`, so a root append names the
+    /// thread and no anchor. Passing neither is `AmbiguousTarget`, which is not a
+    /// subtle way to say "root".
+    ///
+    /// No position intent is sent. `InsertIntent` (§4.5.2) is for "immediately after
+    /// this named block", and "at the end" needs no named neighbour — sending an intent
+    /// naming the last block would be a claim that could become wrong between the read
+    /// and the write, and `NamedBlockMissing` would reject it for no good reason.
+    ///
+    /// The returned id is the new block's and is generated *before* submission, so an
+    /// optimistic render can carry the id the log will hold. Empty only when the
+    /// submission was refused outright.
+    ///
+    /// `submission()` reports whether the host has committed it yet: `Applied`,
+    /// `Refused`, or `InFlight`. At stage 1's synchronous transport the third cannot
+    /// happen; at stage 2 it is the common case and the caller keeps its optimistic copy
+    /// until `submitted` or `submissionFailed`.
+    std::optional<BlockId> appendToRoot(const ConversationId &conversation, const QString &body);
+    Submission submission() const { return m_lastSubmission; }
+
+    /// §4.6: `ReplaceBody(expected_revision, body)`.
+    ///
+    /// `expectedRevision` is mandatory and must be the revision the caller was shown.
+    /// That is the whole of §4.6's conflict detection: a stale revision is rejected
+    /// rather than silently overwritten, which is what T-205 turns into a user-visible
+    /// conflict at stage 2. Sending `NoRevision` would be a client asserting it expects
+    /// the block not to exist, and it would be rejected — correctly.
+    bool replaceBody(const ConversationId &conversation,
+                     const BlockId &block,
+                     Revision expectedRevision,
+                     const QString &body);
+
+    /// §4.6's conflict is `Rejected(StaleRevision)` at stage 1, and T-205 turns that
+    /// into something the user is shown rather than a bare refusal. The reason code is
+    /// interpreted here, not in the GUI, because the code is the writer's to read.
+    bool lastWasAStaleRevision() const { return m_lastWasStaleRevision; }
+
+    /// §4.8: soft-deletes `block`. Its identity and content are retained so anchored
+    /// replies keep resolving; this is Wave's `<blip deleted="true">` without Wave's
+    /// destruction of inline replies.
+    bool softDelete(const ConversationId &conversation, const BlockId &block);
+
+    /// Inserts `body` as a reply anchored to `anchorBlock`.
+    ///
+    /// §4.5.1: `anchor_block_id` alone, so the reply thread is derived from the
+    /// anchor's id. **No character offset appears anywhere in this call**, which is
+    /// the whole point: text inserted anywhere else in the conversation cannot move
+    /// this reply, because nothing about it refers to a position.
+    ///
+    /// Returns the new block's id, or empty with `lastError()` set. A reply to a
+    /// deleted anchor is legal (§4.8) and this does not check for one.
+    std::optional<BlockId> appendReply(const ConversationId &conversation,
+                                       const BlockId &anchorBlock,
+                                       const QString &body);
+
+    /// Whether a submission is in flight. False at stage 1, whose transport answers
+    /// before `submit` returns; true as soon as the transport does not. The GUI uses it
+    /// to disable its input rather than queueing a second batch behind one it knows
+    /// nothing about.
+    bool isBusy() const { return m_inFlight > 0; }
+
+    /// Why the last submission failed, or empty. Empty is not a diagnosis, so this is
+    /// only ever set with text.
+    QString lastError() const { return m_error; }
+
+Q_SIGNALS:
+    /// An operation committed and the caller may refresh. Carries the conversation so
+    /// a listener can ignore changes to a wave it is not showing.
+    ///
+    /// Stage 1's transport is synchronous, so this fires before the call returns. It
+    /// is a signal rather than a return value because stage 2's is not, and a caller
+    /// written against the return value alone would have to be rewritten.
+    void submitted(const Wave::ConversationId &conversation);
+
+    /// A submission was rejected or refused — immediately, or later for one that was
+    /// `InFlight`. `reason` is for logs and a status line; §7.3's refusal carries no
+    /// detail and this does not invent any.
+    ///
+    /// Emitted exactly once per submission, whether the answer was immediate or late.
+    /// A caller that already withdrew on an immediate `Refused` will not see this for
+    /// that submission, because the immediate path reports through `submission()`.
+    void submissionFailed(const Wave::ConversationId &conversation, const QString &reason);
+
+private:
+    /// Submits one operation and reports what the host said, or that it has not said.
+    ///
+    /// The single path every write goes through, because §7.2's outcome handling — one
+    /// outcome per submitted operation, in submission order — must not be reimplemented
+    /// per call site.
+    ///
+    /// The answer is matched to the submission by `batch_id`, held in `m_pending`.
+    /// Matching rather than a per-call lambda is what makes an answer arriving after
+    /// the call returned belong to the right operation: at stage 1 every answer is
+    /// synchronous and this is invisible, and at stage 2 a lambda that died with its
+    /// stack frame would silently drop every outcome.
+    Submission submitOne(const ConversationId &conversation, const Operation &operation);
+
+    /// One submission whose answer has not arrived.
+    ///
+    /// Only the identity is kept. The operation itself is deliberately *not*: the
+    /// caller holds its optimistic copy, and a second copy here would be a second
+    /// account of what was submitted — the confusion T-104's tests had to be careful
+    /// about, in the one place it is cheapest to avoid.
+    struct Awaiting
+    {
+        ConversationId conversation;
+        QString batchId;
+    };
+
+    /// Dispatches `batchResolved` for a submission this writer made.
+    void onBatchResolved(const ConversationId &conversation,
+                         const QString &batchId,
+                         const QList<OperationOutcome> &outcomes);
+
+    /// A fresh block id.
+    ///
+    /// §1.1: UUIDv4, canonical hyphenated form, and it MUST NOT encode creation time,
+    /// position or authorship — it is public and must leak nothing. `QUuid` gives
+    /// exactly that, and `HostValidator` enforces the whole shape rather than
+    /// normalising, so a readable `block-0001` would be rejected. That is correct: a
+    /// counter leaks creation order.
+    static BlockId newBlockId();
+
+    WaveTransport *m_transport = nullptr;
+    Actor m_actor;
+    int m_inFlight = 0;
+    QString m_error;
+    /// Submissions whose answer has not arrived, keyed by `batch_id`. A `QHash`, not a
+    /// list: lookup is by id and a scan would be O(n) per answer for no benefit.
+    QHash<QString, Awaiting> m_pending;
+    /// The outcome of the most recent `submitOne` call, for the caller that made it.
+    Submission m_lastSubmission = Submission::Refused;
+    /// What the dispatcher decided about the answer it just handled. Set so an immediate
+    /// answer can be reported to the caller that is still on the stack; not a general
+    /// record, and `submission()` is what callers read.
+    Submission m_lastAnswer = Submission::Refused;
+    bool m_lastWasStaleRevision = false;
+};
+
+} // namespace Wave

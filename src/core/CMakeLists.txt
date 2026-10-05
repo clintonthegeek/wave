@@ -18,6 +18,10 @@ set(wavecore_PUBLIC_HEADERS
     # in the shell so "which waves are in my inbox" has exactly one
     # implementation and is testable without a widget.
     include/wave/ConversationFilter.h
+    # The write side: assembles operations from user intent and hands them to a
+    # transport. It lives here, not in wavestore, because it needs no storage at all —
+    # which is what lets the GUI use it without waveshell linking Wave::Store.
+    include/wave/ConversationWriter.h
     include/wave/WholeDocumentDocument.h
     include/wave/LocalFederationAdapter.h
     include/wave/EmptyConversationSource.h
@@ -34,6 +38,7 @@ add_library(wavecore STATIC
     src/FederationAdapter.cpp
     src/ConversationSource.cpp
     src/ConversationFilter.cpp
+    src/ConversationWriter.cpp
     src/WholeDocumentDocument.cpp
     src/LocalFederationAdapter.cpp
     src/EmptyConversationSource.cpp

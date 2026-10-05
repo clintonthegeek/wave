@@ -36,8 +36,8 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-**Stage 0 complete. Stage 1: the shell reads a real event log and renders its blocks.
-Next task: T-104, the first write — creating a contribution.**
+**Stage 0 complete. Stage 1: the shell reads a real log, renders blocks, and you can post.
+Next task: T-105, editing a block.**
 
 ```bash
 cmake --preset dev
@@ -45,7 +45,7 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-9/9 targets pass; shell 40 + store-source 26 + mainwindow 6 + seams 13 + event-log 40 +
+9/9 targets pass; shell 58 + store-source 29 + mainwindow 6 + seams 13 + event-log 40 +
 foundation 31 QtTest results, none skipped.
 
 ## Reading order
@@ -111,7 +111,9 @@ widgets:
 - **`FederationAdapter`** — provider-to-provider. A no-op until stage 7.
 - **`ConversationSource`** — what the GUI reads: the wave list, one open
   conversation, and the change notice that invalidates both. ADR 0007.
-  `StoreConversationSource` now, reading projections and §6's read state.
+  `StoreConversationSource` now, reading projections and §6's read state. Its write
+  counterpart, `ConversationWriter`, is also in `wavecore` — assembling an operation
+  needs a transport, not storage, which is what keeps `waveshell` off `Wave::Store`.
 
 **If a change requires conversation-model or GUI code to know what transport,
 engine or store it is talking to, the boundary is wrong.** Fix the boundary; do not

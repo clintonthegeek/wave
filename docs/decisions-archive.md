@@ -545,3 +545,95 @@ What this does *not* establish: nothing can be written yet, so editing, appendin
 replying are T-104 through T-107. The rendered structure is read-only, and the depth
 computation is exercised against synthetic threads — a real `block.move` at stage 4
 must not be able to contradict it, which is why nothing caches a depth.
+
+## 2026-10-05 — T-104: the first write, and the half of optimistic UI nobody sees at stage 1
+
+`ConversationWriter` lives in **wavecore**, not in `wavestore`. It was drafted in
+`wavestore` and moved: it needs no storage at all, only a `WaveTransport` and the
+vocabulary, and leaving it there would have meant `waveshell` linking `Wave::Store` to
+send a message — undoing the whole point of ADR 0007 by the back door. The store-backed
+half (`StoreConversationSource`) stays in `wavestore`; the operation-assembling half is
+transport-shaped and belongs with the seam it submits through.
+
+`ConversationWriter` submits through **one permanent connection**, not a lambda per
+submission. At stage 1 every answer arrives before `submit` returns, so the lambda shape
+works and the difference is invisible. At stage 2 it is a bug: the lambda dies with the
+stack frame, every outcome is silently dropped, and an optimistic block is stuck on
+screen forever. Answers are matched by `batch_id`.
+
+That required one honest change to the shape: `submitOne` returns
+`Submission { Applied, Refused, InFlight }` rather than a bool. The previous shape — a
+bool meaning "applied", with "the host answered nothing" folded into failure — could not
+tell a pending submission from a refused one, so a caller had to either block or treat
+every network round trip as an error. `InFlight` is the case stage 2 makes ordinary.
+
+**Optimistic rendering is written for stage 2 now, not later.** `submitContribution`
+renders the block *before* submitting and withdraws it only when the host *answered*;
+`InFlight` keeps it. The pane also listens for late answers and withdraws the block then.
+Both halves are inert at stage 1 — its transport answers synchronously, so the two paths
+are the same instant — and both are load-bearing the moment it does not. The recording
+transport has an `answerAtAll = false` mode purely so a test can observe the moment
+between render and response, which is the only way `AGENTS.md`'s "render immediately,
+never block on a round trip" is a property rather than an intention.
+
+Pending blocks are **keyed by conversation**, not held in one list. A submission outlives
+the conversation being on screen: the user can switch waves while one is in flight, and an
+unkeyed list either loses the optimistic block or shows it in the wrong wave. This is the
+same rule `ConversationListModel` already follows by comparing conversation ids rather
+than row indexes.
+
+Three defects, and **all three rendering defects were found by an offscreen screenshot
+with every assertion passing** — which is the fact worth keeping:
+
+- **The read side had no invalidation rule.** A contribution composed through the UI did
+  not appear in the conversation that had just been read, because nothing connected
+  `StoreConversationSource` to the transport. ADR 0007 named exactly this failure — "a
+  cache with no documented invalidation rule is a second source of truth wearing a
+  cache's name" — and it was written down and then still shipped. `batchResolved` and
+  `operationsDelivered` are now connected, and only an *applied* outcome invalidates: a
+  rejection wrote nothing, and re-reading the list because a submission failed is write
+  amplification in exchange for nothing.
+- **Every block row was laid out and never painted.** A widget constructed with a visible
+  parent starts hidden and `QLayout::addWidget` does not show it. So the pane was empty
+  while `rendered()` correctly listed seven blocks — two accounts of the same thing,
+  disagreeing, and only a screenshot could tell.
+- **Rows were inflated, and only the *indented* ones.** A word-wrapped `QLabel` cannot be
+  sized by a layout: `sizeHint()` answers "how tall for a very narrow width", because no
+  width is known when a layout asks, and it reported 68px for one line. On top of that,
+  `QLayout::getContentsMargins` takes `(left, top, right, bottom)` and the first version
+  read it as `(left, right)` — putting a *vertical* margin into the *horizontal* budget,
+  which is why the root rows looked right and the replies were 45px and 69px tall. Fixed
+  by measuring each body in `resizeEvent` and on a queued pass after a render, since that
+  is the only point at which a real width exists.
+
+Two harness faults, both the shape of the bug `PROJECT-STATE.md` warns about:
+
+- `transport.submit(transport.submittedBatches.last())` passes a reference into the very
+  list `submit` appends to. The `batchId` had already been destroyed and arrived as an
+  empty string, so the writer never matched the answer to its pending entry. It looked
+  exactly like a product bug — a late answer that silently did nothing — and the batch is
+  now copied first.
+- `QSignalSpy(source, …)` where the fixture returns a *reference*. A reference does not
+  implicitly become a pointer, and the compiler's error reads as though the class
+  hierarchy were wrong, which it was not.
+
+`Enter` sends and `Shift+Enter` breaks the line, through an `eventFilter` rather than a
+signal: neither `QPlainTextEdit` nor `QTextEdit` emits `returnPressed` — that is a
+`QLineEdit` signal — and every Qt text editor solves this the same way.
+
+The composer holds no block list. It emits `sendRequested` and the pane decides what to
+show, because the pane is what has to agree with `ConversationBody`; a composer that also
+tracked blocks would be a second account of the conversation's contents.
+
+Validation: dev configure and build with -j 10, all 9 ctest targets passed; tst_shell 58
+(up from 40), tst_store_source 29 (up from 26), tst_mainwindow 6, tst_seams 13,
+tst_eventlog 40, Foundation 31, zero failures or skips. Release configured and built with
+-j 10. A seeded log was read by the real window, a contribution typed into the real
+composer and sent by clicking the real button, and the result read back out of
+`wave.db`: the eighth event on that conversation, the seventh block, at the end of the
+root thread. The offscreen grab was inspected and shows the composed line in place with
+the replies still indented beneath.
+
+What this does *not* establish: nothing can yet be edited, replied to or deleted — T-105
+through T-107 own those — and the optimistic path's *late* half is exercised only against
+a transport that deliberately does not answer, not against a real one.

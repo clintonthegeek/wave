@@ -7,6 +7,8 @@
 #include <QHash>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QResizeEvent>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -74,8 +76,22 @@ void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
     // rendered state and the view to disagree.
     while (m_layout->count() > 0) {
         QLayoutItem *item = m_layout->takeAt(0);
-        if (QWidget *widget = item->widget())
-            widget->deleteLater();
+        if (QWidget *widget = item->widget()) {
+            // Deleted immediately, not with `deleteLater`.
+            //
+            // `deleteLater` was a visible bug: the old rows stayed children of this
+            // widget and kept painting until the event loop got round to them, so
+            // re-rendering showed the previous blocks *and* the new one. An offscreen
+            // grab caught it with every assertion passing — `rendered()` listed seven
+            // while the pane showed six.
+            //
+            // `hide()` then `deleteLater()` was the second attempt and was worse: it
+            // left the pane empty, because hiding a child that a layout will immediately
+            // re-show does not compose. Deleting is correct because nothing holds a
+            // pointer to a row and nothing can be inside a row's own signal handler
+            // here — `renderThreads` is only ever called from the pane, not from a row.
+            delete widget;
+        }
         delete item;
     }
     m_rendered.clear();
@@ -169,14 +185,98 @@ void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
     // obvious — the blocks were correct and the *readability* was ruined.
     m_layout->addStretch(1);
 
-    // And each row keeps its natural height, so a two-line body does not absorb the
-    // slack a one-line body would otherwise take. Set on the *widget* — a
-    // `QLayoutItem` has no size policy of its own, which is a compile error rather
-    // than a silent no-op.
     for (int i = 0; i < m_layout->count(); ++i) {
         if (QWidget *w = m_layout->itemAt(i)->widget())
             w->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     }
+    relayoutRows();
+}
+
+void ConversationBody::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    // Re-measure the wrapped bodies at the new width.
+    //
+    // This exists because a word-wrapped `QLabel` cannot be sized by a layout. Its
+    // `sizeHint()` answers "how tall for a very narrow width" because no width is known
+    // when a layout asks, and it reported 68px for a single line of text — so rows were
+    // laid out at a height nothing asked for and the conversation drifted apart. The
+    // trailing stretch hid it for a while; composing a contribution made the re-render
+    // obvious.
+    //
+    // Measuring here is the only point where the real width exists. `heightForWidth` on
+    // the label is the wrapped height, and setting it as the label's fixed height is
+    // what makes the row's own `sizeHint` correct.
+    // Queued, not immediate: the rows have no width until the layout has run once, and
+    // measuring now would wrap every body at a pixel per line. `resizeEvent` handles
+    // every subsequent width change; this handles the first one after a render.
+    QTimer::singleShot(0, this, &ConversationBody::relayoutRows);
+}
+
+void ConversationBody::relayoutRows()
+{
+    // The layout has to have run before any of this means anything. Without the
+    // `activate` a queued measurement runs before the scroll area has given the body a
+    // width, every row is skipped, and nothing ever comes back to measure them.
+    m_layout->activate();
+
+    bool unmeasured = false;
+    for (int i = 0; i < m_layout->count(); ++i) {
+        QWidget *row = m_layout->itemAt(i)->widget();
+        if (!row)
+            continue;
+
+        // Rows created moments ago have no width yet. Measuring them now would wrap the
+        // text at one pixel per line and fix the row at whatever height that implies —
+        // 69px for a single line, which is exactly what an earlier version did. So they
+        // are left alone and the whole pass is retried, rather than being measured wrong
+        // and never revisited.
+        if (row->width() <= 0) {
+            unmeasured = true;
+            continue;
+        }
+
+        auto *body = row->findChild<QLabel *>(QStringLiteral("blockBody"));
+        if (!body)
+            continue;
+
+        // The width the text actually gets: the row minus its margins and the author
+        // column and the spacing between them. Measured from the row's own layout rather
+        // than hard-coded, so a change to either shows up here instead of silently
+        // clipping text.
+        auto *rowLayout = qobject_cast<QHBoxLayout *>(row->layout());
+        if (!rowLayout)
+            continue;
+        // `row->width()`, not `contentsRect().width()`: the latter already excludes the
+        // contents margins, and subtracting them again double-counted the reply indent.
+        // That is why the *indented* rows were the ones measured wrong — 45px and 69px
+        // for one line of text — while the root rows looked fine.
+        // `QBoxLayout::getContentsMargins` takes (left, top, right, bottom) — in that
+        // order. Passing them positionally as (left, right, …) put the *top* margin where
+        // the right one was expected, which made every indented row's computed height
+        // wrong by exactly its indent plus the vertical padding. The parameters are named
+        // and passed by pointer precisely so this cannot be read off the call.
+        int leftMargin = 0;
+        int rightMargin = 0;
+        int topMargin = 0;
+        int bottomMargin = 0;
+        rowLayout->getContentsMargins(&leftMargin, &topMargin, &rightMargin, &bottomMargin);
+        const int available = row->width() - leftMargin - rightMargin;
+        auto *author = row->findChild<QLabel *>(QStringLiteral("blockAuthor"));
+        const int authorWidth = author ? author->width() : 0;
+        const int textWidth = std::max(1, available - authorWidth - rowLayout->spacing());
+        const int textHeight = body->heightForWidth(textWidth);
+
+        // The *row's* height is set explicitly, not just the label's. A row with a `Fixed`
+        // vertical policy keeps whatever height the layout last gave it until something
+        // invalidates it, and changing a child's fixed height is not reliably that
+        // something — so the row stayed at the height its bad `sizeHint` produced.
+        row->setFixedHeight(textHeight + topMargin + bottomMargin);
+    }
+
+    // One retry only, so a body that genuinely never gets a width cannot spin here.
+    if (unmeasured)
+        QTimer::singleShot(0, this, &ConversationBody::relayoutRows);
 }
 
 int ConversationBody::maxDepth() const
@@ -220,6 +320,19 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth)
     body->setWordWrap(true);
     body->setAlignment(Qt::AlignLeft | Qt::AlignTop);
     body->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    // `Minimum` vertically, and this is load-bearing rather than cosmetic.
+    //
+    // A word-wrapped `QLabel` has `heightForWidth`: its height depends on the width it is
+    // given, and `sizeHint()` asked for one before any width is known returns a height
+    // for a very narrow one. With the default `Preferred` policy every row then claimed
+    // ~55px for a single line of text and the conversation drifted apart — the same
+    // failure the trailing stretch was added to fix, arriving by a different door.
+    // `Minimum` lets the row shrink to what the text actually needs once a width is known.
+    body->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    // Minimum height: one line of text. `resizeEvent` grows it to whatever the wrapped
+    // text needs at the width actually available. See that override for why this cannot
+    // be left to the layout.
+    body->setMinimumHeight(body->fontMetrics().height());
 
     if (block.deleted) {
         // §4.8: the block keeps its identity and its content, and is *marked*
@@ -240,6 +353,12 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth)
     rowLayout->addWidget(body, 1);
 
     m_layout->addWidget(row);
+    // Shown explicitly. A widget constructed with a visible parent starts hidden, and
+    // `QLayout::addWidget` does not show it — so every row was laid out, given a correct
+    // height, and never painted. The empty conversation pane and the "seven rendered
+    // blocks" report were both true at the same time, which is precisely the kind of
+    // disagreement an offscreen grab exists to catch.
+    row->show();
 
     m_rendered.append(RenderedBlock{block.id, displayName(block.author), block.body, block.deleted, depth});
 }

@@ -5,6 +5,8 @@
 #include "wave/EventStore.h"
 #include "wave/LocalTransport.h"
 
+#include <algorithm>
+
 #include <QHash>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -88,6 +90,55 @@ StoreConversationSource::StoreConversationSource(EventStore &store,
     , m_transport(transport)
     , m_local(local)
 {
+    // The invalidation rule ADR 0007 requires, and the one a screenshot caught being
+    // missing: without it a contribution written through the writer did not appear in
+    // the conversation that had just been read. The read model is a cache over the log,
+    // and a cache with no rule for "something was written" is a second source of truth
+    // wearing a cache's name.
+    //
+    // Connected to the *seam's* signals, not to `LocalTransport`'s: `batchResolved`
+    // covers a submission this client made, and `operationsDelivered` covers events
+    // arriving from anywhere. A source that only listened to its own writes would miss
+    // the second, which is the case stage 2 makes ordinary.
+    //
+    // No subscription is requested. A conversation list is derived from *every*
+    // conversation the user is in, so subscribing to each one would be both wasteful and
+    // incomplete — and §2's rule that gaps are normal means an ACL-filtered event looks
+    // like a gap, so nothing downstream may assume it saw everything.
+    if (m_transport) {
+        connect(m_transport, &WaveTransport::batchResolved, this,
+                [this](const ConversationId &conversation, const QString &,
+                       const QList<OperationOutcome> &outcomes) {
+                    // Only an applied outcome changes anything. A rejection is reported
+                    // to whoever submitted it and leaves the log alone, and re-reading
+                    // the whole list because a submission failed would be a write
+                    // amplification bug in exchange for nothing.
+                    const bool applied = std::any_of(outcomes.cbegin(), outcomes.cend(),
+                                                      [](const OperationOutcome &outcome) {
+                                                          return std::holds_alternative<Applied>(outcome);
+                                                      });
+                    if (!applied)
+                        return;
+                    // Both, and the second is not implied by the first: the *list* may
+                    // have moved, and the conversation this batch touched certainly
+                    // changed content. A listener that only watched the list would
+                    // refresh the wave list and leave the open conversation stale.
+                    Q_EMIT conversationsChanged();
+                    Q_EMIT conversationChanged(conversation);
+                });
+
+        connect(m_transport, &WaveTransport::operationsDelivered, this,
+                [this](const ConversationId &conversation, Seq, Seq, const QList<Event> &events,
+                       const HistoryHash &) {
+                    if (events.isEmpty())
+                        return;
+                    // The list may have moved — a rename, a participant change, a new
+                    // conversation — and the open conversation's content certainly has.
+                    // Coarse on purpose, for the reason the header gives.
+                    Q_EMIT conversationsChanged();
+                    Q_EMIT conversationChanged(conversation);
+                });
+    }
 }
 
 StoreConversationSource::~StoreConversationSource() = default;

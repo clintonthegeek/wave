@@ -23,6 +23,7 @@ namespace Wave
 
 class ConversationListPane;
 class ConversationPane;
+class ConversationWriter;
 class NavigationPane;
 
 /// The stage-1 shell: navigation left, conversation list and inbox in the middle,
@@ -49,8 +50,24 @@ class MainWindow : public QMainWindow
 
 public:
     /// Takes a source it does not own. `source` must outlive the window.
-    explicit MainWindow(ConversationSource *source, QWidget *parent = nullptr);
+    /// Takes a source it does not own. A null source is legal and renders the empty
+    /// state, because "no conversations" is a state and not a failure.
+    ///
+    /// `writer` is the write side (T-104) and may be null, making the window read-only.
+    /// It is a *separate* argument from `source` on purpose: they are different seams
+    /// with different implementations, and one being absent says nothing about the other.
+    /// A read-only client must be able to read a conversation it can write, and a stale
+    /// read model must not silently disable editing.
+    explicit MainWindow(ConversationSource *source,
+                        ConversationWriter *writer = nullptr,
+                        QWidget *parent = nullptr);
     ~MainWindow() override;
+
+    /// Who this window submits as, used only to attribute an optimistic block before
+    /// the host answers. Optional and never defaulted: a pending block attributed to the
+    /// wrong person is worse than one with no name. Without it the committed block still
+    /// gets its real author, because that comes from the log.
+    void setLocalActor(const Actor &actor);
 
     NavigationPane *navigationPane() const { return m_navigation; }
     ConversationListPane *conversationListPane() const { return m_list; }
@@ -84,6 +101,7 @@ private:
     void onSourceChanged();
 
     ConversationSource *m_source = nullptr;
+    ConversationWriter *m_writer = nullptr;
     QSplitter *m_splitter = nullptr;
     NavigationPane *m_navigation = nullptr;
     ConversationListPane *m_list = nullptr;

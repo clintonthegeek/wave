@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "wave/ConversationWriter.h"
+
+#include <QUuid>
+
+#include <algorithm>
+
+namespace Wave
+{
+
+namespace
+{
+
+/// §4.5.1 and §1.1 both call the root thread `root` and both mean it literally. It is
+/// not derived from anything, so it cannot be computed — and §1.1 is explicit that a
+/// thread id carries no meaning beyond identity, so nothing may inspect the `t:` prefix
+/// of a derived one.
+ThreadId rootThread()
+{
+    return ThreadId{QStringLiteral("root")};
+}
+
+} // namespace
+
+ConversationWriter::ConversationWriter(WaveTransport *transport, QObject *parent)
+    : QObject(parent)
+    , m_transport(transport)
+{
+    // One permanent connection, not a lambda per submission.
+    //
+    // At stage 1 every answer arrives before `submit` returns, so a per-call lambda
+    // would work and the shape would be invisible. At stage 2 it would be a bug: the
+    // lambda would die with the stack frame and every outcome would be silently
+    // dropped, with the optimistic block stuck on screen forever. Connecting once and
+    // matching by `batch_id` is the only shape that survives that change, and it costs
+    // nothing now.
+    if (m_transport) {
+        connect(m_transport, &WaveTransport::batchResolved, this, &ConversationWriter::onBatchResolved);
+    }
+}
+
+ConversationWriter::~ConversationWriter() = default;
+
+void ConversationWriter::setActor(const Actor &actor)
+{
+    m_actor = actor;
+}
+
+QString ConversationWriter::newSubmissionId()
+{
+    // §7.1 and ADR 0006: the submission id is a UUIDv4, fresh per action, and reused
+    // only by a retry of *that* action. Fresh here on every call, never derived from a
+    // clock or a counter, so two submissions in the same millisecond cannot collide —
+    // which is the defect T-008 found in per-process counters.
+    return QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
+BlockId ConversationWriter::newBlockId()
+{
+    return BlockId{QUuid::createUuid().toString(QUuid::WithoutBraces)};
+}
+
+/// Turns one submitted operation's outcomes into an answer plus a message.
+///
+/// §7.2 step 4: one outcome per submitted operation, in submission order. The first
+/// non-`Applied` outcome decides, because a batch that is not wholly applied commits
+/// nothing (§7.1) and a caller that read the first success would be wrong.
+///
+/// The default branch exists so adding a fifth alternative to `OperationOutcome` fails
+/// to compile here rather than being silently treated as success.
+static ConversationWriter::Submission judge(const QList<OperationOutcome> &outcomes,
+                                           QString &message,
+                                           bool &wasStaleRevision)
+{
+    wasStaleRevision = false;
+
+    bool sawApplied = false;
+    for (const OperationOutcome &outcome : outcomes) {
+        if (std::holds_alternative<Applied>(outcome)) {
+            sawApplied = true;
+            continue;
+        }
+
+        if (std::holds_alternative<Rejected>(outcome)) {
+            const Rejected &rejected = std::get<Rejected>(outcome);
+            wasStaleRevision = rejected.reason == Rejected::Reason::StaleRevision;
+            // The reason *code* is reported, not a prose sentence. §7.3 requires a
+            // refusal to be byte-identical regardless of reason, so there is
+            // deliberately nothing to render in prose for a refusal; and a client-side
+            // sentence about a rejection risks becoming the thing an unauthorised caller
+            // reads. T-205 is where this becomes a human message.
+            message = QStringLiteral("the host rejected this operation (code %1)")
+                          .arg(static_cast<int>(rejected.reason));
+            return ConversationWriter::Submission::Refused;
+        }
+
+        if (std::holds_alternative<Refusal>(outcome)) {
+            // §7.3: a refusal cannot carry a reason. `Refusal` has no constructor and
+            // exactly one instance precisely so nothing can put detail here, and this
+            // respects that — the message says only that it was refused.
+            message = QStringLiteral("the host refused this operation");
+            return ConversationWriter::Submission::Refused;
+        }
+
+        Q_ASSERT_X(false, "ConversationWriter", "unhandled OperationOutcome alternative");
+        message = QStringLiteral("the host returned an outcome this build does not understand");
+        return ConversationWriter::Submission::Refused;
+    }
+
+    if (sawApplied) {
+        message.clear();
+        return ConversationWriter::Submission::Applied;
+    }
+
+    // §7.2 step 4 promises exactly one outcome per submitted operation. Zero outcomes
+    // is a transport that broke its contract, and it is reported as a failure rather
+    // than treated as success — but distinctly, because at stage 2 this is also what an
+    // unanswered submission looks like from the wrong side.
+    message = QStringLiteral("the host answered nothing for this operation, which the transport contract forbids");
+    return ConversationWriter::Submission::Refused;
+}
+
+ConversationWriter::Submission ConversationWriter::submitOne(const ConversationId &conversation,
+                                                            const Operation &operation)
+{
+    m_lastWasStaleRevision = false;
+
+    if (!m_transport) {
+        m_error = QStringLiteral("no transport is attached, so nothing can be written");
+        m_lastSubmission = ConversationWriter::Submission::Refused;
+        return m_lastSubmission;
+    }
+    if (m_actor.isNull()) {
+        // §4.1: "The actor MUST be authenticated." Authentication is a transport fact
+        // and a null actor is the one case visible here — §0 rule 3 makes the transport
+        // responsible for establishing it, so a writer with no actor is a
+        // misconfiguration rather than something to paper over.
+        m_error = QStringLiteral("no local actor is set, so the host has nothing to attribute this to");
+        m_lastSubmission = ConversationWriter::Submission::Refused;
+        return m_lastSubmission;
+    }
+
+    OperationBatch batch = OperationBatch::create(conversation, {operation});
+
+    // Recorded *before* submitting, because the answer may arrive during `submit` and
+    // the dispatcher matches on this entry. Recording after would lose the immediate
+    // answer.
+    m_pending.insert(batch.batchId, Awaiting{conversation, batch.batchId});
+
+    ++m_inFlight;
+    m_transport->submit(batch);
+    --m_inFlight;
+
+    // Still here means no answer arrived, which at stage 1 is a broken transport and at
+    // stage 2 is the normal case. The pending entry is left in place either way; only
+    // `onBatchResolved` removes it.
+    const auto it = m_pending.constFind(batch.batchId);
+    if (it != m_pending.constEnd()) {
+        m_lastSubmission = ConversationWriter::Submission::InFlight;
+        m_error.clear();
+        return m_lastSubmission;
+    }
+
+    // The dispatcher ran and removed the entry. Report what it decided.
+    m_lastSubmission = m_lastAnswer;
+    return m_lastSubmission;
+}
+
+void ConversationWriter::onBatchResolved(const ConversationId &conversation,
+                                         const QString &batchId,
+                                         const QList<OperationOutcome> &outcomes)
+{
+    const auto it = m_pending.find(batchId);
+    if (it == m_pending.end())
+        return; // Not ours. A different writer, or a retry we already answered.
+
+    const ConversationWriter::Submission verdict = judge(outcomes, m_error, m_lastWasStaleRevision);
+    m_pending.erase(it);
+    m_lastAnswer = verdict;
+
+    if (verdict == Submission::Applied) {
+        m_error.clear();
+        Q_EMIT submitted(conversation);
+        return;
+    }
+
+    // A late answer for something the caller was told was refused would be confusing, so
+    // this is only emitted for a submission the caller is still holding open.
+    if (m_lastSubmission != Submission::Refused)
+        Q_EMIT submissionFailed(conversation, m_error);
+}
+
+std::optional<BlockId> ConversationWriter::appendToRoot(const ConversationId &conversation,
+                                                        const QString &body)
+{
+    const BlockId block = newBlockId();
+
+    InsertBlock insert;
+    insert.block = block;
+    // §4.5: exactly one of parent/anchor. `root` is named, not derived, and it is not
+    // an anchor — an anchor would put this in a *reply* thread.
+    insert.parentThread = rootThread();
+    insert.anchorBlock = std::nullopt;
+    // No `positionIntent`. §4.5.2's intent is "immediately after that named block", and
+    // "at the end" has no named neighbour. Sending an intent naming the current last
+    // block would be a claim about the conversation's tail that can go stale between the
+    // read and the write, and `NamedBlockMissing` would reject it for no good reason.
+    // §4.5.2's rule that an empty thread's first block gets `first()` is the store's.
+    insert.positionIntent = std::nullopt;
+    insert.body = body;
+    // §4.5.3: `text/plain` is a *choice*, not a default, and there is no formatting at
+    // stage 1. `text/plain` is the only format whose semantics are honest about what
+    // this code does.
+    insert.bodyFormat = BodyFormat::textPlain();
+
+    // `InFlight` is a success from here: the block exists as far as the caller is
+    // concerned and the host will say later. Only `Refused` loses the id, because the id
+    // will name nothing in any log.
+    if (submitOne(conversation, insert) == Submission::Refused)
+        return std::nullopt;
+
+    return block;
+}
+
+bool ConversationWriter::replaceBody(const ConversationId &conversation,
+                                     const BlockId &block,
+                                     Revision expectedRevision,
+                                     const QString &body)
+{
+    ReplaceBody replace;
+    replace.block = block;
+    // §4.6: `expected_revision` is how a concurrent edit is detected, and sending
+    // `NoRevision` would be a client asserting the block does not exist. It would be
+    // rejected — correctly — so this does not paper over it.
+    replace.expectedRevision = expectedRevision;
+    replace.body = body;
+    replace.bodyFormat = BodyFormat::textPlain();
+
+    return submitOne(conversation, replace) != Submission::Refused;
+}
+
+bool ConversationWriter::softDelete(const ConversationId &conversation, const BlockId &block)
+{
+    SetDeleted setDeleted;
+    setDeleted.block = block;
+    // Explicit true rather than relying on the struct's default. §4.8 is a soft
+    // delete: content is retained and only the tombstone flag is set, which is what
+    // lets an anchored reply keep resolving.
+    setDeleted.deleted = true;
+
+    return submitOne(conversation, setDeleted) != Submission::Refused;
+}
+
+std::optional<BlockId> ConversationWriter::appendReply(const ConversationId &conversation,
+                                                      const BlockId &anchorBlock,
+                                                      const QString &body)
+{
+    const BlockId block = newBlockId();
+
+    InsertBlock insert;
+    insert.block = block;
+    // §4.5: `anchor_block_id` alone — never a parent thread alongside it.
+    insert.anchorBlock = anchorBlock;
+    insert.parentThread = std::nullopt;
+    // No intent. A reply goes *into* its own thread, and that thread is empty, so §4.5.2's
+    // "immediately after that block" has nothing to name.
+    insert.positionIntent = std::nullopt;
+    insert.body = body;
+    insert.bodyFormat = BodyFormat::textPlain();
+
+    // No deleted check on `anchorBlock`. §4.8 is explicit that deleting a block does
+    // not delete its replies and that they remain anchored to a tombstone; refusing
+    // here would make that rule unobservable from the one API that creates replies.
+    // `InFlight` is a success from here: the block exists as far as the caller is
+    // concerned and the host will say later. Only `Refused` loses the id, because the id
+    // will name nothing in any log.
+    if (submitOne(conversation, insert) == Submission::Refused)
+        return std::nullopt;
+
+    return block;
+}
+
+} // namespace Wave

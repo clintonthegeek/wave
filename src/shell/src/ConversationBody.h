@@ -98,9 +98,20 @@ public:
     /// number attached.
     int maxDepth() const;
 
+protected:
+    /// The width changed, so every wrapped body has to be re-measured.
+    ///
+    /// Out of line rather than inline because the reason is not obvious and the comment
+    /// is load-bearing: a word-wrapped `QLabel` cannot be sized by a layout, and this is
+    /// where the real width finally exists.
+    void resizeEvent(QResizeEvent *event) override;
+
 private:
     /// Appends one block's row to the flat layout, indented by `depth`.
     void appendBlock(const BlockSummary &block, int depth);
+
+    /// Re-measures every wrapped body at the width actually available.
+    void relayoutRows();
 
     QVBoxLayout *m_layout = nullptr;
     QList<RenderedBlock> m_rendered;
