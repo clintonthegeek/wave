@@ -33,7 +33,17 @@ Operation tombstone(const BlockId &block)
 /// to be computed against state.
 Operation restoreBody(const ReplaceBody &original, const BlockProjection &row)
 {
-    return ReplaceBody{original.block, Revision{row.revision.value - 1}, row.body, row.bodyFormat};
+    // §4.6, as corrected: `expected_revision` is the revision *the original
+    // produced*, not the one before it. The inverse is a new operation applied on
+    // top of the post-original state, so its precondition has to match that state
+    // or it is rejected as stale. `row` comes from the projection as of
+    // `event.seq - 1`, so the post-original revision is `row.revision + 1` — the
+    // original bumped it by exactly one.
+    //
+    // An earlier version of the spec said "the revision before the original", and
+    // following it faithfully produced an inverse that could never apply to a first
+    // edit. The spec was wrong, not the arithmetic.
+    return ReplaceBody{original.block, Revision{row.revision.value + 1}, row.body, row.bodyFormat};
 }
 
 /// §4.7: "Inverse carries the previous thread and position."

@@ -122,11 +122,25 @@ QByteArray canonicalBatchBytes(const ConversationId &conversation, const QList<O
 
 OperationBatch OperationBatch::create(const ConversationId &conversation, const QList<Operation> &operations)
 {
+    // Per-process submission counter. Monotonic and never reused within a process,
+    // which is all §7.1 asks: a retry reuses the *batch object's* id, and two
+    // separate submissions of identical bytes must not collide.
+    //
+    // This is not a workaround for a weak hash. It is the correct semantics: a
+    // batch id names a submission, and content alone cannot do that, because the
+    // same operations are legitimately sent twice with different intent.
+    static quint64 submissionCounter = 0;
+    const quint64 submission = ++submissionCounter;
+
     OperationBatch batch;
     batch.conversation = conversation;
     batch.operations = operations;
-    batch.batchId = QString::fromLatin1(
-        QCryptographicHash::hash(canonicalBatchBytes(conversation, operations), QCryptographicHash::Sha256).toHex());
+
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(QByteArray::number(submission));
+    hash.addData(canonicalBatchBytes(conversation, operations));
+    batch.batchId = QString::fromLatin1(hash.result().toHex());
+
     return batch;
 }
 

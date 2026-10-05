@@ -240,6 +240,21 @@ struct OperationBatch
 
     /// Builds a batch and computes its content hash.
     ///
+    /// Builds a batch and assigns it a `batchId`.
+    ///
+    /// **The id identifies a *submission*, not the content.** That distinction is
+    /// load-bearing and was got wrong first: a pure content hash makes two genuinely
+    /// different submissions indistinguishable, because the same operations can
+    /// legitimately be sent twice with different intent. Re-adding a participant
+    /// that was just removed serialises to exactly the same bytes as adding them
+    /// the first time, so the host saw the second as a *retry* of the first and
+    /// silently applied nothing. The rollback looked like it worked and nothing had
+    /// happened.
+    ///
+    /// So the id mixes a per-process submission counter with the content hash: two
+    /// `create` calls always differ, and a retry of *one* batch object reuses its
+    /// id, which is the property §7.1 actually needs.
+    ///
     /// The canonical rendering behind `batchId` is provisional: T-002 owns the
     /// frozen form, and nothing has ever persisted a batch id, so changing it
     /// today costs nothing. The day something does persist one it is a wire
