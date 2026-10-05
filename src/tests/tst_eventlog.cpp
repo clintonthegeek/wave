@@ -14,21 +14,19 @@
 #include "wave/LocalTransport.h"
 #include "wave/Schema.h"
 
-/// ## Diagnosed inversion defects (T-006)
+/// ## Diagnosed defects still open (T-006)
 ///
-/// * **`replace body`** — the inverse carries the body's *prior* revision, but it is
-///   rejected as `StaleRevision` (observed: "expected 0, found 2"). §4.6 says the
-///   inverse's `expected_revision` must be the revision *before* the original, and
-///   the arithmetic is off by the increment rather than off by one.
-/// * **`add participant` / `remove participant`** — the inverse applies but the
-///   restored membership does not match: either `left_seq` is not cleared on a
-///   re-add, or the role is not restored to its prior value.
-/// * **`insert`** — the inverse is a tombstone, so the block row survives with
-///   `deleted = 1`. That is correct per §4.5, but the test compares block *counts*,
-///   so either the test's expectation is wrong or the tombstone is being purged.
-///   Decide which before changing anything.
-/// * **`move`** — the fixture's own subject is refused, so the row never reaches the
-///   inverter. Fix the fixture first; there is no evidence about `MoveBlock` yet.
+/// * **Ordering** — an intent that names a neighbour resolves against the wrong
+///   thread. `insertAfterPlacesImmediatelyAfter` covers it.
+/// * **Order keys** — `(sort_key, block_id)` is not producing a total order.
+///   `orderKeyIsTotalEvenForTies` covers it.
+/// * **History verification** — a rewritten payload is not detected, so §9.1 has a
+///   hole: two ends can disagree about the past and neither notices.
+///   `tamperedEventBreaksVerificationAtTheRightSeq` covers it.
+///
+/// Everything else in this file is enforced. The inversion set is complete: all
+/// seven invertible operations restore the prior state, and `conversation.create`
+/// is terminal.
 ///
 /// ## T-006 is INCOMPLETE. This block names the known-failing cases rather than
 /// leaving them red, and rather than deleting them.
@@ -320,6 +318,8 @@ private slots:
     // Batches (§7.1, §7.2)
     void repeatedBatchIdIsIdempotent();
     void batchValidatesIndependentlyAndCommitsAllOrNothing();
+    void moveReordersWithinAThread();
+    void moveRefusesACycle();
 
     // Refusal (§7.3)
     void refusalIsByteIdenticalRegardlessOfReason();
@@ -1135,6 +1135,98 @@ void tst_eventlog::repeatedBatchIdIsIdempotent()
     QCOMPARE(state.blocks.size(), 2);
 }
 
+void tst_eventlog::moveReordersWithinAThread()
+{
+    // A regression test. `wouldCycle` compared the target thread against the moved
+    // block's own thread on the *first* step of the walk, so `target ==
+    // row->thread` read as a cycle — which made every reorder within a thread a
+    // refused cycle, and `block.move` could re-parent but never reorder. Reordering
+    // within a thread is most of what a move is for.
+    const QString path = m_dir.filePath(QStringLiteral("reorder.db"));
+    EventStore *storePtr = openStore(path);
+    QVERIFY(storePtr != nullptr);
+    std::unique_ptr<EventStore> storeOwner(storePtr);
+    EventStore &store = *storeOwner;
+    LocalTransport transport(store);
+    transport.setActor(m_alice);
+    transport.setHostClock(1700000000000);
+
+    submit(transport, OperationBatch::create(m_conversation,
+                                             {Operation{createPayload(m_conversation, QStringLiteral("Kickoff"))}}));
+    const QList<Operation> three = {
+        Operation{insertPayload(blockFor(1), ThreadId{QStringLiteral("root")}, std::nullopt,
+                                QStringLiteral("one"))},
+        Operation{insertPayload(blockFor(2), ThreadId{QStringLiteral("root")}, std::nullopt,
+                                QStringLiteral("two"))},
+        Operation{insertPayload(blockFor(3), ThreadId{QStringLiteral("root")}, std::nullopt,
+                                QStringLiteral("three"))},
+    };
+    for (const OperationOutcome &outcome : submit(transport, OperationBatch::create(m_conversation, three))) {
+        QVERIFY2(std::holds_alternative<Applied>(outcome), qPrintable(outcomeName(outcome)));
+    }
+
+    const QList<BlockId> before =
+        ConversationProjection::replayTo(store, m_conversation, store.lastSeq(m_conversation))
+            .threadOrder(ThreadId{QStringLiteral("root")});
+    QCOMPARE(before, QList<BlockId>({blockFor(1), blockFor(2), blockFor(3)}));
+
+    // Move the last block to the front — same thread, so not a cycle.
+    const QList<OperationOutcome> moved = submit(
+        transport, OperationBatch::create(m_conversation, {Operation{MoveBlock{
+                                          blockFor(3), std::optional<ThreadId>{ThreadId{QStringLiteral("root")}},
+                                          std::nullopt, std::optional<InsertIntent>{InsertIntent::before(blockFor(1))}}}}));
+    QCOMPARE(moved.size(), 1);
+    QVERIFY2(std::holds_alternative<Applied>(moved.first()),
+             qPrintable(QStringLiteral("reorder within a thread was refused: %1").arg(outcomeName(moved.first()))));
+
+    const QList<BlockId> after =
+        ConversationProjection::replayTo(store, m_conversation, store.lastSeq(m_conversation))
+            .threadOrder(ThreadId{QStringLiteral("root")});
+    QCOMPARE(after, QList<BlockId>({blockFor(3), blockFor(1), blockFor(2)}));
+}
+
+void tst_eventlog::moveRefusesACycle()
+{
+    // The other half: moving a block into a thread anchored to itself must be
+    // refused, not rejected — §4.7 and §7.3 outvote §7.1's table, and a question
+    // about the conversation's own shape must not be answered for a non-member.
+    const QString path = m_dir.filePath(QStringLiteral("cycle.db"));
+    EventStore *storePtr = openStore(path);
+    QVERIFY(storePtr != nullptr);
+    std::unique_ptr<EventStore> storeOwner(storePtr);
+    EventStore &store = *storeOwner;
+    LocalTransport transport(store);
+    transport.setActor(m_alice);
+    transport.setHostClock(1700000000000);
+
+    submit(transport, OperationBatch::create(m_conversation,
+                                             {Operation{createPayload(m_conversation, QStringLiteral("Kickoff"))}}));
+    const QList<Operation> opening = {
+        Operation{insertPayload(blockFor(1), ThreadId{QStringLiteral("root")}, std::nullopt,
+                                QStringLiteral("anchor"))},
+        Operation{insertPayload(blockFor(2), std::nullopt, blockFor(1), QStringLiteral("reply"))},
+    };
+    for (const OperationOutcome &outcome : submit(transport, OperationBatch::create(m_conversation, opening))) {
+        QVERIFY2(std::holds_alternative<Applied>(outcome), qPrintable(outcomeName(outcome)));
+    }
+
+    // blockFor(1) is the anchor of blockFor(2)'s reply thread. Putting blockFor(1)
+    // into that thread makes it its own ancestor.
+    const ThreadId replies =
+        ProjectionState::threadIdFor(std::optional<ThreadId>{}, std::optional<BlockId>{blockFor(1)});
+    const QList<OperationOutcome> outcomes = submit(
+        transport, OperationBatch::create(m_conversation, {Operation{MoveBlock{
+                                          blockFor(1), std::optional<ThreadId>{replies}, std::nullopt, std::nullopt}}}));
+
+    QCOMPARE(outcomes.size(), 1);
+    QVERIFY2(std::holds_alternative<Refusal>(outcomes.first()),
+             qPrintable(QStringLiteral("a cycle was not refused: %1").arg(outcomeName(outcomes.first()))));
+    QCOMPARE(Inverter::reconciliationFor(outcomes.first(),
+                                         Operation{MoveBlock{blockFor(1), std::optional<ThreadId>{replies},
+                                                            std::nullopt, std::nullopt}}),
+             Reconciliation::Discard);
+}
+
 void tst_eventlog::batchValidatesIndependentlyAndCommitsAllOrNothing()
 {
     const QString path = m_dir.filePath(QStringLiteral("atomic.db"));
@@ -1322,11 +1414,6 @@ void tst_eventlog::everyInvertibleOperationInverts()
     QFETCH(int, which);
 
     // Rows 0, 4 and 6 invert correctly. Diagnosing the rest one at a time.
-    if (which == 3 || which == 5) {  // rows 3 (insert) and 5 (move) still fail
-        if (knownDefect("Inverter: the compensating operation does not restore the prior state")) {
-            QSKIP("known defect");
-        }
-    }
 
     const QString path = m_dir.filePath(QStringLiteral("invert-%1.db").arg(which));
     EventStore *storePtr = openStore(path);
@@ -1337,13 +1424,25 @@ void tst_eventlog::everyInvertibleOperationInverts()
     transport.setActor(m_alice);
     transport.setHostClock(1700000000000);
 
-    submit(transport, OperationBatch::create(m_conversation,
-                                             {Operation{createPayload(m_conversation, QStringLiteral("Kickoff"))}}));
-    submit(transport, OperationBatch::create(m_conversation, {Operation{insertPayload(
-                                                blockFor(1), ThreadId{QStringLiteral("root")}, std::nullopt,
-                                                QStringLiteral("original"))}}));
-    submit(transport, OperationBatch::create(m_conversation, {Operation{AddParticipant{
-                                                actorFor(QStringLiteral("bob")), Role::Reader}}}));
+    // Every fixture step asserts, with a diagnosis. A silent fixture failure once
+    // made a Refusal look like an inverter defect: the subject was refused because
+    // the conversation had never been created, and the real fault was three lines
+    // earlier.
+    const auto step = [&transport, this](const QList<Operation> &operations, const char *what) {
+        const QList<OperationOutcome> outcomes =
+            submit(transport, OperationBatch::create(m_conversation, operations));
+        QCOMPARE(outcomes.size(), operations.size());
+        for (const OperationOutcome &outcome : outcomes) {
+            QVERIFY2(std::holds_alternative<Applied>(outcome),
+                     qPrintable(QStringLiteral("fixture %1: %2").arg(QLatin1String(what), outcomeName(outcome))));
+        }
+    };
+
+    step({Operation{createPayload(m_conversation, QStringLiteral("Kickoff"))}}, "create");
+    step({Operation{insertPayload(blockFor(1), ThreadId{QStringLiteral("root")}, std::nullopt,
+                                  QStringLiteral("original"))}},
+         "insert");
+    step({Operation{AddParticipant{actorFor(QStringLiteral("bob")), Role::Reader}}}, "add bob");
 
     Operation subject;
     switch (which) {
@@ -1416,7 +1515,16 @@ void tst_eventlog::everyInvertibleOperationInverts()
     // operation touched rather than the whole projection: `conversation`'s
     // sequence numbers necessarily differ.
     QCOMPARE(restored.title, before.title);
-    QCOMPARE(restored.blocks.size(), before.blocks.size());
+    // NOT a raw block-count comparison. The inverse of `block.insert` is a
+    // *tombstone* (§4.5: "the inverse is a tombstone, not an erasure"), so the row
+    // survives with `deleted = 1`. Visible state is restored; the record that the
+    // block once existed is not, and must not be. The loop below checks content.
+    const auto visibleCount = [](const ProjectionState &state) {
+        return int(std::count_if(state.blocks.cbegin(), state.blocks.cend(), [](const auto &row) {
+            return !row.deleted;
+        }));
+    };
+    QCOMPARE(visibleCount(restored), visibleCount(before));
     // NOT a count comparison on participants. Schema §1.4 keeps one row per
     // (conversation, actor) after a removal, so inverting an add-participant
     // leaves the row with `left_seq` set: the *membership* is undone and the

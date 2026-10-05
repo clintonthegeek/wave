@@ -189,12 +189,25 @@ bool ProjectionState::wouldCycle(const BlockId &moved, const ThreadId &target) c
     // §4.7: "A block being moved may not be an ancestor of its new parent thread."
     // The block's own thread is its anchor block's thread, so walking up from the
     // target thread answers exactly that question.
+    // Walk up from `target` looking for the moved block's own thread.
+    //
+    // The first step is NOT a comparison. `target == row->thread` means the block is
+    // being reordered *within its own thread*, which is a reorder and not a cycle —
+    // and reordering within a thread is most of what `block.move` is for. Comparing
+    // on the first step made every such move a refused cycle, so `block.move` could
+    // only ever re-parent and never reorder.
+    //
+    // A cycle is `target` being a *proper* descendant of the block's thread: a
+    // thread anchored, transitively, to the block being moved would put the block
+    // inside its own reply thread.
     ThreadId at = target;
+    bool firstStep = true;
     int guard = 0;
     while (!at.isNull() && guard++ <= threads.size() + 1) {
-        if (at == row->thread) {
+        if (!firstStep && at == row->thread) {
             return true;
         }
+        firstStep = false;
         const ThreadProjection *parentThread = thread(at);
         if (parentThread == nullptr || !parentThread->anchorBlock) {
             return false;
