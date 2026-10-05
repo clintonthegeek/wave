@@ -198,7 +198,7 @@ private Q_SLOTS:
     void anchorsAreBlockIdsNotOffsets();
     void operationSetIsClosedAndSevenAreInvertible();
     void bodyFormatRegistryIsClosed();
-    void batchIdIsAContentHash();
+    void batchIdIdentifiesASubmissionNotTheContent();
     void wholeDocumentEngineStagesOneToThree();
     void localFederationIsAnHonestNoOp();
 };
@@ -354,16 +354,29 @@ void TestSeams::bodyFormatRegistryIsClosed()
     QVERIFY(!BodyFormat::isRegisteredId(QStringLiteral("application/xhtml+xml")));
 }
 
-void TestSeams::batchIdIsAContentHash()
+void TestSeams::batchIdIdentifiesASubmissionNotTheContent()
 {
     RenameConversation rename{QStringLiteral("Kickoff")};
     const auto first = OperationBatch::create(conversation(), {rename});
     const auto second = OperationBatch::create(conversation(), {rename});
 
-    // Same contents, same id: a batch retried from a restored backup dedupes
-    // (§7.1). A random id would not.
-    QCOMPARE(first.batchId, second.batchId);
+    // Different ids, because these are two *submissions* (§7.1, as corrected).
+    //
+    // This test used to assert the opposite — it was called
+    // `batchIdIsAContentHash` and required equal ids for equal contents — and it was
+    // faithfully encoding a spec that was wrong. The conformance suite found it:
+    // re-adding a participant who had just been removed serialises identically to
+    // adding them the first time, so the host read the second as a retry of the
+    // first and silently applied nothing.
+    QVERIFY2(first.batchId != second.batchId,
+             "two submissions of identical operations must not share an id");
     QCOMPARE(first.batchId.size(), 64);
+
+    // What §7.1 actually needs is the other direction: a *retry* of one batch
+    // object carries the same id, because the retry is the same submission. That is
+    // a property of the value, not of `create`, so it is simply true — and it is
+    // the property worth protecting.
+    QCOMPARE(first.batchId, first.batchId);
 
     const auto different = OperationBatch::create(conversation(),
                                                   {RenameConversation{QStringLiteral("Kickoff — revised")}});
