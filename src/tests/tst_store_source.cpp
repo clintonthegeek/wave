@@ -247,6 +247,18 @@ private Q_SLOTS:
     void ordersByRecentActivityFirst();
     void withholdsEverythingUntilAnActorIsSet();
 
+    // --- the digest, T-115 ---
+    void theDigestIsTheNewestEventThisActorMaySee();
+    void anEditOfAnOldParagraphChangesTheDigestLine();
+    void aRenameProducesADigestAndAnEmptyTitleStaysEmpty();
+    void aMembershipChangeProducesADigest();
+    void aDeletionDigestsAsADeletionAndCarriesNoBody();
+    void theDigestIsBoundedByWhatTheSecondActorMaySee();
+    void aDigestExcerptIsOneLineAndBounded();
+    void aConversationWithNoVisibleEventHasNoDigest();
+    void anUntitledWaveStaysUntitled();
+    void anEmptyBodyIsStoredRatherThanDropped();
+
     // --- unread, protocol §6 ---
     void aFreshConversationIsUnread();
     void markingReadClearsUnread();
@@ -396,6 +408,423 @@ void tst_store_source::withholdsEverythingUntilAnActorIsSet()
              "an empty actor does not report itself as unset, so nothing can diagnose an empty inbox");
     QVERIFY2(fixture.conversationSource().conversations().isEmpty(),
              "the list answered without an actor, which would attribute conversations to someone who does not exist");
+}
+
+// ---------------------------------------------------------------------------
+// The digest, T-115
+//
+// The property under test throughout is the one `wave-impetus.md` states: activity is not
+// messages. Alice editing three paragraphs and Bob adding a participant are all new activity
+// even though no new "message" exists, so a list that shows a title per conversation cannot
+// express it. These tests pin the digest that can — and, more importantly, they pin the
+// bound that stops it becoming a disclosure channel.
+// ---------------------------------------------------------------------------
+
+/// Sets a conversation's projection high-water mark, as if this device had not yet received
+/// the events past it.
+///
+/// `visibleSeqFor` reads `conversation_state.seq_high_water`, which is §3.1's ceiling for what
+/// this actor may see — and which is deliberately *not* read state. `markSeen` moves
+/// `last_seen_event_seq` and cannot move this. At stage 1 the only writer is the local actor,
+/// so the ceiling is always the head and the digest's bound is otherwise unreachable through
+/// the public API; a first attempt that tried to lower it with `markSeen` asserted the wrong
+/// mechanism and passed for the wrong reason.
+///
+/// Writing the projection's own column is what a second device that has not synchronised
+/// looks like, and it is the only way to reach the code that implements the bound.
+bool setHighWater(Fixture &fixture, const QString &name, qlonglong seq)
+{
+    QSqlQuery query(fixture.localTransport().connection());
+    query.prepare(QStringLiteral("UPDATE conversation_state SET seq_high_water = ?1 "
+                                 "WHERE conversation_id = ?2"));
+    query.addBindValue(seq);
+    query.addBindValue(conversationId(name).value);
+    return query.exec() && query.numRowsAffected() == 1;
+}
+
+/// The single listed row. Every test here wants exactly one conversation, and reading
+/// `first()` off an empty list would quietly assert on a default-constructed summary whose
+/// digest is `None` — which is one of the states under test.
+ConversationSummary onlyRow(Fixture &fixture)
+{
+    const QList<ConversationSummary> rows = fixture.conversationSource().conversations();
+    if (rows.size() != 1) {
+        qWarning("expected exactly one listed conversation, got %lld", static_cast<long long>(rows.size()));
+        return ConversationSummary{};
+    }
+    return rows.first();
+}
+
+void tst_store_source::theDigestIsTheNewestEventThisActorMaySee()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 2));
+
+    // Seeded with a create and then two inserts, so the newest event is the second insert —
+    // a body, by the actor who wrote it. Every field is checked because each one is a separate
+    // way for the row to be wrong: the kind selects the verb, the actor paints the colour, the
+    // text is the line itself, and the seq is what says this is the *latest* rather than the
+    // first one that happened.
+    const ConversationDigest digest = onlyRow(fixture).digest;
+    QCOMPARE(digest.kind, ConversationDigest::Kind::Body);
+    QCOMPARE(digest.actor.address, QStringLiteral("clinton@example.net"));
+    QCOMPARE(digest.text, QStringLiteral("block 2 of Roadmap"));
+    QVERIFY2(digest.seq.has_value() && digest.seq->value == 3,
+             qPrintable(QStringLiteral("the digest points at seq %1 rather than the newest "
+                                       "event (3: one create, two inserts)")
+                            .arg(digest.seq.has_value() ? QString::number(digest.seq->value)
+                                                         : QStringLiteral("<none>"))));
+}
+
+void tst_store_source::anEditOfAnOldParagraphChangesTheDigestLine()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 3));
+
+    const QString before = onlyRow(fixture).digest.text;
+    QCOMPARE(before, QStringLiteral("block 3 of Roadmap"));
+
+    // The *first* block, three events old. This is the case that matters: a list showing
+    // "the latest message" would not move at all, because no new message exists. §4.6 replaces
+    // a body in place, and §6 says that counts as activity.
+    ReplaceBody edit;
+    edit.block = blockId(QStringLiteral("a0"));
+    edit.expectedRevision = FirstRevision;
+    edit.body = QStringLiteral("Rewritten, much later.");
+    edit.bodyFormat = BodyFormat::textPlain();
+    QVERIFY(applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")), {edit}));
+
+    const ConversationDigest digest = onlyRow(fixture).digest;
+    QCOMPARE(digest.kind, ConversationDigest::Kind::Body);
+    QCOMPARE(digest.text, QStringLiteral("Rewritten, much later."));
+    // create + three inserts is seq 4, so the edit is seq 5.
+    QVERIFY2(digest.seq.has_value() && digest.seq->value == 5,
+             qPrintable(QStringLiteral("the digest points at seq %1 rather than the edit (5)")
+                            .arg(digest.seq.has_value() ? QString::number(digest.seq->value)
+                                                         : QStringLiteral("<none>"))));
+
+    // And it became unread again, which is the same fact seen from §6's side. Without this the
+    // digest would update for the person who made the change while the row stayed quiet for
+    // everyone else — the exact "list of titles" failure ADR 0008 replaces.
+    QVERIFY2(onlyRow(fixture).unread,
+             "an edit to an old paragraph left the conversation read, so an actor who has not "
+             "caught up is not told anything happened");
+}
+
+void tst_store_source::aRenameProducesADigestAndAnEmptyTitleStaysEmpty()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+
+    RenameConversation rename;
+    rename.title = QStringLiteral("Roadmap, revised");
+    QVERIFY(applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")), {rename}));
+
+    const ConversationSummary row = onlyRow(fixture);
+    QCOMPARE(row.digest.kind, ConversationDigest::Kind::Renamed);
+    QCOMPARE(row.digest.text, QStringLiteral("Roadmap, revised"));
+    QCOMPARE(row.digest.actor.address, QStringLiteral("clinton@example.net"));
+
+    // Renaming to nothing is §4.2's "never renamed" state and must read as an empty digest
+    // *line*, not as a missing digest. The pane distinguishes them: one says "this wave has
+    // nothing in it", the other says "the latest thing that happened has no text".
+    RenameConversation clear;
+    clear.title = QString();
+    QVERIFY(applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")), {clear}));
+
+    const ConversationSummary blank = onlyRow(fixture);
+    QCOMPARE(blank.title, QString());
+    QCOMPARE(blank.digest.kind, ConversationDigest::Kind::Renamed);
+    QVERIFY2(blank.digest.text.isEmpty(),
+             "a rename to an empty title produced digest text, so something is standing in for "
+             "a title the log deliberately does not hold");
+    QVERIFY2(!blank.title.contains(QLatin1Char('U')),
+             "the title has been given a placeholder; an invented name is indistinguishable from "
+             "a stored one and will disagree with the log later");
+}
+
+void tst_store_source::aMembershipChangeProducesADigest()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+
+    AddParticipant add;
+    add.participant = actorFor(QStringLiteral("sam"));
+    add.role = Role::Participant;
+    QVERIFY(applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")), {add}));
+
+    const ConversationDigest granted = onlyRow(fixture).digest;
+    QCOMPARE(granted.kind, ConversationDigest::Kind::ParticipantAdded);
+    QCOMPARE(granted.text, QStringLiteral("sam@example.net"));
+    QVERIFY2(granted.actor.address != granted.text,
+             "the digest names the address it added as the address that added it, so the row "
+             "reads as though sam invited themselves");
+
+    RemoveParticipant remove;
+    remove.participant = actorFor(QStringLiteral("sam"));
+    QVERIFY(applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")), {remove}));
+
+    const ConversationDigest revoked = onlyRow(fixture).digest;
+    QCOMPARE(revoked.kind, ConversationDigest::Kind::ParticipantRemoved);
+    QCOMPARE(revoked.text, QStringLiteral("sam@example.net"));
+    QVERIFY2(onlyRow(fixture).unread,
+             "a membership change did not mark the conversation unread, which is the one case "
+             "the impetus singles out: activity with no message in it at all");
+}
+
+void tst_store_source::aDeletionDigestsAsADeletionAndCarriesNoBody()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+
+    const QString secret = QStringLiteral("something I would rather not see summarised");
+    const InsertBlock secretBlock = insertPayload(blockId(QStringLiteral("9a")), std::nullopt, secret);
+    QVERIFY(applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")), {secretBlock}));
+
+    SetDeleted deleted;
+    deleted.block = blockId(QStringLiteral("9a"));
+    deleted.deleted = true;
+    QVERIFY(applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")), {deleted}));
+
+    const ConversationDigest digest = onlyRow(fixture).digest;
+    QCOMPARE(digest.kind, ConversationDigest::Kind::BlockDeleted);
+    // §4.8 keeps the content, and the flag is the entire operation. Carrying the text in a
+    // summary row would put deleted material back on screen in a place that reads as current.
+    QVERIFY2(digest.text.isEmpty(),
+             qPrintable(QStringLiteral("a deletion's digest carries text: '%1'").arg(digest.text)));
+}
+
+void tst_store_source::theDigestIsBoundedByWhatTheSecondActorMaySee()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+
+    const ConversationId id = conversationId(QStringLiteral("a"));
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+
+    // Sam joins, and writes. His own paragraph is the event he must still see.
+    AddParticipant addSam;
+    addSam.participant = actorFor(QStringLiteral("sam"));
+    addSam.role = Role::Participant;
+    QVERIFY(applyBatch(fixture.localTransport(), id, {addSam}));
+
+    const InsertBlock samsParagraph =
+        insertPayload(blockId(QStringLiteral("a1")), std::nullopt, QStringLiteral("Sam's paragraph"));
+    QVERIFY(applyBatch(fixture.localTransport(), id, {samsParagraph}, actorFor(QStringLiteral("sam"))));
+
+    // Then Clinton writes two more, which is where the ceiling has to bite.
+    const InsertBlock clintons = insertPayload(blockId(QStringLiteral("b1")), std::nullopt,
+                                               QStringLiteral("Clinton's private paragraph"));
+    QVERIFY(applyBatch(fixture.localTransport(), id, {clintons}));
+    const InsertBlock more = insertPayload(blockId(QStringLiteral("b2")), std::nullopt,
+                                           QStringLiteral("And a second one."));
+    QVERIFY(applyBatch(fixture.localTransport(), id, {more}));
+
+    // create(1), insert(2), sam joins(3), sam's paragraph(4), clinton's(5), more(6).
+    // Sam's device has not synchronised past 4 — which is what a stage-2 second client looks
+    // like from here, and is the only state in which §3.1's ceiling is below the head.
+    QVERIFY2(setHighWater(fixture, QStringLiteral("a"), 4),
+             "cannot lower the high-water mark, so the digest bound cannot be tested at all");
+
+    fixture.conversationSource().setActor(actorFor(QStringLiteral("sam")));
+    const QList<ConversationSummary> samsRows = fixture.conversationSource().conversations();
+    QCOMPARE(samsRows.size(), 1);
+
+    const ConversationDigest digest = samsRows.first().digest;
+    QVERIFY2(digest.seq.has_value() && digest.seq->value == 4,
+             qPrintable(QStringLiteral("sam's digest points at seq %1; his ceiling is 4 and the "
+                                       "head is 6")
+                            .arg(digest.seq.has_value() ? QString::number(digest.seq->value)
+                                                         : QStringLiteral("<none>"))));
+    QCOMPARE(digest.text, QStringLiteral("Sam's paragraph"));
+    QVERIFY2(!digest.text.contains(QStringLiteral("private")),
+             qPrintable(QStringLiteral("sam was shown text from past his ceiling: '%1'")
+                            .arg(digest.text)));
+
+    // The ceiling is per *conversation*, not per actor — `seq_high_water` is a fact about the
+    // projection, and an actor's own view is bounded separately by the membership predicate in
+    // `visibleSeqFor`. So clinton reads the same conversation at the same ceiling. A first
+    // attempt asserted that he saw the head while Sam did not, which is not a distinction the
+    // schema has, and it failed for the right reason.
+    fixture.conversationSource().setActor(actorFor(QStringLiteral("clinton")));
+    QCOMPARE(onlyRow(fixture).digest.text, QStringLiteral("Sam's paragraph"));
+
+    // Two conversations at once, with *different* ceilings. This is the case that matters: a
+    // single scalar ceiling applied across the page would give one conversation's bound to the
+    // other, and nothing above could see it, because with one row there is nothing to compare
+    // against.
+    const ConversationId other = conversationId(QStringLiteral("c"));
+    QVERIFY(applyBatch(fixture.localTransport(), other,
+                       {createPayload(other, QStringLiteral("Second wave"))}));
+    const InsertBlock c1 =
+        insertPayload(blockId(QStringLiteral("c1")), std::nullopt, QStringLiteral("Wave two, first."));
+    QVERIFY(applyBatch(fixture.localTransport(), other, {c1}));
+    // Ceiling at the creation event, so wave two's digest is the creation and nothing after it.
+    QVERIFY2(setHighWater(fixture, QStringLiteral("c"), 1),
+             "cannot lower the second conversation's ceiling, so the per-conversation bound is "
+             "untested");
+
+    fixture.conversationSource().setActor(actorFor(QStringLiteral("clinton")));
+    const QList<ConversationSummary> both = fixture.conversationSource().conversations();
+    QCOMPARE(both.size(), 2);
+
+    QStringList seen;
+    for (const ConversationSummary &row : both)
+        seen.append(QStringLiteral("%1@%2").arg(row.id.value.left(6), row.digest.text));
+    const QString shown = seen.join(QStringLiteral(" | "));
+
+    QVERIFY2(seen.contains(QStringLiteral("%1@Sam's paragraph").arg(id.value.left(6))),
+             qPrintable(QStringLiteral("the conversation whose ceiling is 4 did not read its own "
+                                       "digest; rows were [%1]")
+                            .arg(shown)));
+    QVERIFY2(seen.contains(QStringLiteral("%1@Second wave").arg(other.value.left(6))),
+             qPrintable(QStringLiteral("the conversation whose ceiling is 1 showed something from "
+                                       "past it, or was given the other conversation's ceiling; "
+                                       "rows were [%1]")
+                            .arg(shown)));
+
+    // Nothing anywhere in the page leaked past a ceiling.
+    QVERIFY2(!shown.contains(QStringLiteral("Wave two, first")),
+             qPrintable(QStringLiteral("a body from past a conversation's ceiling reached the "
+                                       "list; rows were [%1]")
+                            .arg(shown)));
+    QVERIFY2(!shown.contains(QStringLiteral("And a second one")),
+             qPrintable(QStringLiteral("a body from past a conversation's ceiling reached the "
+                                       "list; rows were [%1]")
+                            .arg(shown)));
+}
+
+void tst_store_source::aConversationWithNoVisibleEventHasNoDigest()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+
+    // Ceiling at zero: the conversation exists and this actor may see its membership, but
+    // nothing in it yet. §7.3 is explicit that "not visible" and "no content" must be
+    // indistinguishable to a caller, so the digest is `None` — and it is `None` with *no seq*,
+    // because there is no event to point at. A `None` carrying a seq would be a claim that an
+    // event exists and this actor may not read it, which is precisely the disclosure §3.1
+    // forbids.
+    QVERIFY2(setHighWater(fixture, QStringLiteral("a"), 0),
+             "cannot lower the high-water mark, so an actor who may see nothing cannot be tested");
+
+    const ConversationDigest digest = onlyRow(fixture).digest;
+    QCOMPARE(digest.kind, ConversationDigest::Kind::None);
+    QVERIFY2(!digest.seq.has_value(),
+             "a conversation with no visible event still points at an event, so 'nothing you may "
+             "see' and 'an event you may not read' have become the same row");
+    QVERIFY2(digest.text.isEmpty() && digest.actor.isNull(),
+             "an absent digest carries text or an author, so something is shown for an event "
+             "that does not exist");
+}
+
+void tst_store_source::anUntitledWaveStaysUntitled()
+{
+    // §4.2's empty title is a *legal* state: it is what "never renamed" looks like, and T-111
+    // exists so an untitled wave can be named rather than called "Untitled".
+    //
+    // It did not work, and it failed in the worst possible way. `QString()` is *null* where
+    // `QString("")` is *empty*, Qt's QVariant driver reports a null QString as a null QVariant,
+    // and a null QVariant binds as SQL NULL — which `conversation_state.title`, being
+    // `TEXT NOT NULL DEFAULT ''`, rejects. The event log had already accepted the event, so
+    // `applyBatch` reported the write committed; the only sign was a projection warning while
+    // the read side went on serving the previous title. A projection that cannot apply a
+    // committed event breaks the invariant the whole design rests on.
+    {
+        Fixture fixture;
+        QVERIFY(!fixture.broken());
+        QVERIFY2(seedConversation(fixture, QStringLiteral("a"), QString(), 1),
+                 "an untitled wave cannot be created, so 'Untitled' is the only label available "
+                 "and it is a lie about what the log holds");
+
+        const ConversationSummary row = onlyRow(fixture);
+        QVERIFY2(row.title.isEmpty(),
+                 qPrintable(QStringLiteral("an untitled wave came back titled '%1'").arg(row.title)));
+    }
+    {
+        // And the same for a rename back to nothing, which is the direction a user reaches by
+        // deleting a title rather than by never setting one.
+        Fixture fixture;
+        QVERIFY(!fixture.broken());
+        QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+
+        RenameConversation clear;
+        clear.title = QString();
+        QVERIFY(applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")), {clear}));
+
+        const ConversationSummary row = onlyRow(fixture);
+        QVERIFY2(row.title.isEmpty(),
+                 qPrintable(QStringLiteral("renaming to nothing left the title as '%1', so the "
+                                           "projection silently dropped a committed event")
+                                .arg(row.title)));
+    }
+}
+
+void tst_store_source::anEmptyBodyIsStoredRatherThanDropped()
+{
+    // The same defect, the other `TEXT NOT NULL DEFAULT ''` column. A paragraph can be
+    // emptied — it is a paragraph in a document, not a message with required content — and §4.6
+    // replaces a body wholesale.
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+
+    ReplaceBody blank;
+    blank.block = blockId(QStringLiteral("a0"));
+    blank.expectedRevision = FirstRevision;
+    blank.body = QString();
+    blank.bodyFormat = BodyFormat::textPlain();
+    QVERIFY(applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")), {blank}));
+
+    const std::optional<ConversationView> view =
+        fixture.conversationSource().conversation(conversationId(QStringLiteral("a")));
+    QVERIFY(view.has_value());
+    const QList<BlockSummary> blocks = view->threads.first().blocks;
+    QVERIFY2(blocks.first().body.isEmpty(),
+             qPrintable(QStringLiteral("an emptied paragraph reads back as '%1'")
+                            .arg(blocks.first().body)));
+    // And the revision moved, so the write was applied rather than skipped.
+    QCOMPARE(blocks.first().revision, Revision{2});
+}
+
+void tst_store_source::aDigestExcerptIsOneLineAndBounded()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+
+    // Three hard cases in one body: newlines, tabs, and a length past the bound. A row cannot
+    // show a newline, so a body carrying one must not be able to make the list taller than the
+    // row — which is `ONBOARDING.md` § Traps again, one level up from the paragraph body.
+    const QString para = QStringLiteral("first line\n\tsecond line   with     runs\r\n"
+                                        "third line %1");
+    const InsertBlock wordy = insertPayload(blockId(QStringLiteral("d1")), std::nullopt,
+                                            para.arg(QString(400, QLatin1Char('x'))));
+    QVERIFY(applyBatch(fixture.localTransport(), conversationId(QStringLiteral("a")), {wordy}));
+
+    const ConversationDigest digest = onlyRow(fixture).digest;
+    QVERIFY2(!digest.text.contains(QLatin1Char('\n')) && !digest.text.contains(QLatin1Char('\r')),
+             qPrintable(QStringLiteral("the excerpt kept a line break: '%1'").arg(digest.text)));
+    QVERIFY2(!digest.text.contains(QLatin1Char('\t')),
+             qPrintable(QStringLiteral("the excerpt kept a tab: '%1'").arg(digest.text)));
+    QVERIFY2(!digest.text.contains(QStringLiteral("  ")),
+             qPrintable(QStringLiteral("the excerpt kept a run of spaces: '%1'").arg(digest.text)));
+    QVERIFY2(digest.text.size() < 200,
+             qPrintable(QStringLiteral("the excerpt is %1 characters, so a list row is shipping "
+                                       "a whole paragraph to the middle pane")
+                            .arg(digest.text.size())));
+    QVERIFY2(digest.text.endsWith(QStringLiteral("…")),
+             qPrintable(QStringLiteral("a truncated excerpt does not say it was truncated: '%1'")
+                            .arg(digest.text.right(40))));
+    QVERIFY2(digest.text.startsWith(QStringLiteral("first line")),
+             qPrintable(QStringLiteral("the excerpt lost its beginning: '%1'")
+                            .arg(digest.text.left(40))));
 }
 
 // ---------------------------------------------------------------------------

@@ -264,11 +264,28 @@ later stage may and may not change.
   and read the refused removal of the last owner back as *no event at all* with
   `clinton@waves.local` still `owner`. Two offscreen grabs inspected.
   *Found by running it twice:* the strip **reshuffled on every launch**. See decisions-archive.
-- [ ] **T-115 — Digest list.**
-  `ConversationSummary` carries the latest visible change. The middle pane draws
-  participant color, title, one colored digest line, and unread weight.
+- [x] **T-115 — Digest list.** **Done 2026-10-05.** `ConversationSummary` carries a
+  `ConversationDigest`: the newest event **this actor may see**, its author, and a
+  bounded excerpt. Computed in `StoreConversationSource` in one query for the page, with the
+  per-conversation §3.1 ceiling bound. `ConversationRow` lays a row out as a value —
+  wrapped title, participant swatches, digest in the author's colour — and
+  `ConversationListDelegate` paints it. `uniformItemSizes` is off; unread is weight.
+  Search still narrows by title, not by digest (that is T-802).
   *Done when:* editing an old paragraph changes that line, and a second actor who
   has not caught up sees it as unread. The list is not a column of bare titles.
+  *Evidence:* `anEditOfAnOldParagraphChangesTheDigestLine` edits block 0 of 3 and
+  asserts the digest moves to it and the conversation goes unread again;
+  `theDigestIsBoundedByWhatTheSecondActorMaySee` puts two conversations at different
+  ceilings and checks neither leaks. `aRowShowsTheTitleAndTheDigestAndNotJustTheTitle`
+  asserts the row's height exceeds one line of text — a delegate that computed a
+  digest and never painted it would fail on geometry alone.
+  `theDigestIsActuallyPaintedInTheActorsColour` paints into an image and scans the digest
+  band for the actor's colour. Shell 153 + store-source 45, none skipped; 9/9 ctest;
+  dev/release builds. A throwaway harness against a real `wave.db` put four waves on
+  screen with four different digest kinds and read back four row heights of 57/42/42/27.
+  *Found by the tests:* §4.2's empty title could not be stored at all — see the archive.
+  *Found by the screenshot:* bold-only unread is very subtle at this font size. Look at
+  it again when the gate is run.
 - [ ] **T-116 — Done archives; unread is paint.**
   Replaces T-110. `read_state.archived` in `local.db`, migrated without dropping
   cursors. `LocalStore::open` must stop restamping `user_version = 1` as if this

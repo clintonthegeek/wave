@@ -43,4 +43,31 @@ inline void bindOptionalSeq(QSqlQuery &query, const std::optional<Seq> &seq)
     }
 }
 
+/// Binds a `QString` that may be **null** as an empty string rather than as SQL NULL.
+///
+/// `QString()` is *null* and `QString("")` is *empty* — two different states that Qt's
+/// `QVariant` driver does not distinguish when binding: a null `QString` becomes a null
+/// `QVariant`, and a null `QVariant` is bound as `NULL`. Every `TEXT NOT NULL` column
+/// therefore rejects it.
+///
+/// This is not hypothetical and it was not found by reading. §4.2 makes an empty title a
+/// legal state — it is what "never renamed" looks like, and T-111 exists so an untitled wave
+/// can be named rather than called "Untitled" — and writing one failed with
+/// `NOT NULL constraint failed: conversation_state.title`. Worse, the failure was **silent
+/// to the caller**: the event log had already accepted the event, `applyBatch` reported it
+/// committed, and the only sign was a `qWarning` from the projection while the read side
+/// kept serving the previous title. A projection that cannot apply a committed event breaks
+/// the one invariant the whole design rests on, which is that the log is canonical and
+/// replay reconstructs everything.
+///
+/// Every text column a projection writes goes through here rather than through
+/// `addBindValue` directly, so the next `TEXT NOT NULL DEFAULT ''` column is covered by
+/// construction instead of by remembering.
+inline void bindText(QSqlQuery &query, const QString &value)
+{
+    // `QStringLiteral("")` rather than `QString("")`: the former points at a real
+    // (empty) string literal and is therefore *not* null, which is the entire point.
+    query.addBindValue(value.isNull() ? QStringLiteral("") : value);
+}
+
 } // namespace Wave

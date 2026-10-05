@@ -465,8 +465,8 @@ ProjectionState ConversationProjection::applyUnchecked(const Event &event)
                  query.addBindValue(m_state.conversation.value);
                  query.addBindValue(row.thread.value);
                  query.addBindValue(QString::fromUtf8(row.sortKey.bytes()));
-                 query.addBindValue(row.body);
-                 query.addBindValue(row.bodyFormat.id());
+                 bindText(query, row.body);
+                 bindText(query, row.bodyFormat.id());
                  query.addBindValue(QString::fromUtf8(row.attrsJson));
                  query.addBindValue(row.author.address);
                  query.addBindValue(static_cast<qlonglong>(row.revision.value));
@@ -586,7 +586,7 @@ void ConversationProjection::writeConversationState()
         " ON CONFLICT(conversation_id) DO UPDATE SET title = excluded.title,"
         " seq_high_water = excluded.seq_high_water, committed_seq = MAX(committed_seq, excluded.committed_seq)"));
     query.addBindValue(m_state.conversation.value);
-    query.addBindValue(m_state.title);
+    bindText(query, m_state.title);
     query.addBindValue(static_cast<qlonglong>(m_state.seqHighWater.value));
     query.addBindValue(static_cast<qlonglong>(m_state.committedSeq.value));
     checkedExec(query);

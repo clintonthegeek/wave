@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ConversationListPane.h"
+#include "ConversationListDelegate.h"
 #include "ConversationListModel.h"
 
 #include <KLocalizedString>
@@ -66,7 +67,23 @@ void ConversationListPane::buildUi()
     // conversation would appear to do nothing.
     m_view->setSelectionMode(QAbstractItemView::SingleSelection);
     m_view->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_view->setUniformItemSizes(true);
+    // **Off**, and this is a coupling rather than a preference.
+    //
+    // `uniformItemSizes` tells the view every row is the same height so it can measure one and
+    // scroll without measuring any. A digest row is two lines when the title wraps and one when
+    // it does not, so the flag would make the view stretch every row to one height: a wrapped
+    // title clipped, an unwrapped one padded. The suite would stay green — a test that counts
+    // rows does not look at their height — and the list would look wrong in a way only a
+    // screenshot finds. `ConversationListDelegate::sizeHint` answers the width the view granted,
+    // which is what makes per-row heights affordable.
+    m_view->setUniformItemSizes(false);
+    // Wrapping is the delegate's, not the view's: the title is laid out by
+    // `ConversationRowLayout` at the width it was handed, so the same wrap decides the text and
+    // the height. `QListView`'s own word wrap would wrap the display role's string and leave the
+    // delegate to guess a height for text it did not wrap.
+    m_view->setWordWrap(false);
+    m_delegate = new ConversationListDelegate(m_view);
+    m_view->setItemDelegate(m_delegate);
     m_view->setFrameShape(QFrame::NoFrame);
     // Wave's list is a scrolling column of rows, not a grid. There is no header
     // because `QListView` has none, which is also why the unread state has to be
@@ -273,6 +290,32 @@ QString ConversationListPane::heading() const
 QString ConversationListPane::renderedHeading() const
 {
     return m_heading->text();
+}
+
+std::optional<ConversationRow> ConversationListPane::renderedRow(int row) const
+{
+    if (!m_delegate || row < 0 || row >= m_model->rowCount(QModelIndex{}))
+        return std::nullopt;
+
+    // The *viewport* width, not the view's: the viewport is what the rows are laid out inside,
+    // and the difference between them is a frame and a vertical scroll bar — which is enough to
+    // change where a title wraps.
+    return m_delegate->rowFor(m_model->index(row, 0), m_view->viewport()->width());
+}
+
+int ConversationListPane::renderedRowHeight(int row) const
+{
+    if (row < 0 || row >= m_model->rowCount(QModelIndex{}))
+        return -1;
+    // `visualRect` is what the view put on screen, after its own layout, its own scrollbar
+    // decision and its own clipping. A delegate's `sizeHint` is a request; this is the answer.
+    const QRect painted = m_view->visualRect(m_model->index(row, 0));
+    return painted.height();
+}
+
+bool ConversationListPane::rowsAreUniformlySized() const
+{
+    return m_view->uniformItemSizes();
 }
 
 } // namespace Wave

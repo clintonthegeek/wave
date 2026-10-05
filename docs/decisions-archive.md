@@ -1271,3 +1271,123 @@ for two different events (a submission, and `showNothing` where none happened),
 and a test that is satisfied by either. Removing both at once fails
 `typingAnAddressIntoTheAddEditorAndSubmittingSendsIt`, which is the end-to-end
 property that actually matters.
+
+## 2026-10-05 — T-115: the digest is a value the source derives, and a row is a value the delegate paints
+
+`ConversationSummary` gains a `ConversationDigest`: the newest event **this actor may see**,
+its author, and a bounded excerpt. `StoreConversationSource` computes it in one query for the
+whole page. The middle pane stops being a column of bare titles, which is what
+`wave-impetus.md` says is the failure — "if Alice changes three paragraphs and Bob adds a
+participant, those are all *new activity*, despite no new 'message' necessarily existing."
+
+**The derivation is behind the seam, for the same reason `unread` is.** ADR 0007's argument
+extends without effort: the consumer asks what the latest change is and does not decide which
+event that is, how long an excerpt of it should be, or which operations count as activity. A
+model that picked the newest event out of a view it was handed would be a widget reading the
+log, and §7.3's "not visible" and "no change" would become the same row. There is a
+`static_assert` on `summaryAt`'s shape for exactly this, and the reason it is about `summaryAt`
+rather than a new member is that the model's whole surface is "forward the source's value".
+
+**The excerpt is bounded in the source and elided in the widget, and the split is not
+arbitrary.** A `block.insert` payload carries a whole paragraph and the middle pane is a list
+of rows, so the source bounds it at 160 characters — shipping every body to a list pane is its
+own kind of waste. The *pixel* cut is the delegate's, because the source does not know how wide
+a row is and must not be told. `simplified()` does the flattening on its own; the explicit
+`\n`/`\r`/`\t` replacements that preceded it were dead weight, and the mutation pass is what
+established that (removing them changed no test).
+
+**The ceiling is per conversation, and one query could not have done it otherwise.** The
+visibility bound arrives as an inlined `VALUES` list because `visibleSeqFor` answers §3.1's
+question per conversation. A scalar subquery would have invited applying one conversation's
+ceiling to another, and at stage 1 every actor has seen everything — so a version that ignored
+the ceiling entirely would pass every test in this repo and describe events a second actor may
+not read. `theDigestIsBoundedByWhatTheSecondActorMaySee` lowers `seq_high_water` directly, which
+is the only way to reach the code that implements it.
+
+A first attempt at that test asserted that two actors saw different ceilings from one
+conversation. They do not, and could not: `seq_high_water` is a fact about the *projection*, and
+an actor's own view is bounded separately by the membership predicate. The test failed for the
+right reason and now asserts the distinction that exists — one ceiling per conversation, two
+conversations at different ceilings — which is the case a shared scalar would actually get wrong.
+
+## 2026-10-05 — T-115: an empty title could not be stored, and the failure said "committed"
+
+`aRenameProducesADigestAndAnEmptyTitleStaysEmpty` failed on `NOT NULL constraint failed:
+conversation_state.title`, and the diagnosis was not what it looked like.
+
+`QString()` is **null**; `QString("")` is **empty**. Qt's `QVariant` driver reports a null
+`QString` as a null `QVariant`, and a null `QVariant` binds as SQL `NULL` — which
+`conversation_state.title`, being `TEXT NOT NULL DEFAULT ''`, rejects. So §4.2's empty title,
+the state T-111 exists so an untitled wave can be named rather than called "Untitled", could not
+be created or renamed into.
+
+The reason it survived T-008 through T-114 is the reason it is worth writing down: **it failed
+silently, and it failed after the log had already accepted the event.** `applyBatch` reported the
+write committed, `lastError()` was empty, and the only sign was a `qWarning` from the projection
+while the read side went on serving the previous title. A projection that cannot apply a
+committed event breaks the invariant the whole design rests on — the log is canonical and replay
+reconstructs everything — and the caller was told it had worked.
+
+Fixed with `bindText` in `Bind.h`, next to `bindSeq` and `bindOptionalSeq` because that is the
+file whose whole job is "binds SQLite or Qt will get wrong". Every text column a projection
+writes goes through it, so the next `TEXT NOT NULL DEFAULT ''` column is covered by
+construction rather than by remembering. `block.body` was the other one, and §4.6 lets a
+paragraph be emptied, so `anEmptyBodyIsStoredRatherThanDropped` covers it too.
+
+Neither defect was found by reading. Both were found by a test written for a different reason
+that happened to ask a question nobody had asked before.
+
+## 2026-10-05 — T-115: `uniformItemSizes` is a coupling, and the row is a value
+
+A digest row is two lines when the title wraps and one when it does not. `uniformItemSizes`
+tells the view every row is the same height so it can measure one and not measure any — so with
+it on, a wrapped title is clipped and an unwrapped one is padded. **No test that counts rows
+notices**, because the rows are all there and all correct. `theRowsAreNotAssumedToBeTheSameHeight`
+asserts the flag *and* that two rows genuinely differ in painted height, and the mutation that
+turns the flag back on is caught by the first assertion alone.
+
+`ConversationRow` exists so the row's content is assertable without pixels, the same reason
+`ConversationBody` exposes `RenderedBlock`. The delegate is a thin painter over it, so
+"is the title bold", "how many lines did it wrap to", "what colour is the digest" are all
+questions about a value rather than about a screenshot.
+
+Which left one hole, and the mutation pass found it: **a test that asserted the row knows the
+actor's colour cannot tell whether the delegate paints it.** Mutating the painted colour to the
+base text colour caught nothing, because `digestColor` is computed in `ConversationRowLayout` and
+the test read the row. `theDigestIsActuallyPaintedInTheActorsColour` paints into an image and
+scans the digest band, which is `ONBOARDING.md` § Traps, first item, one level down: the value
+can be right while nothing is drawn. It needs a tolerance rather than equality — glyphs are
+antialiased, so a stem pixel is a blend and an exact match on a whole word is a rarity — and it
+needs `lastPaintedRow()` rather than the pane's own `renderedRow`, because the delegate painted
+at 260px while the pane measures the real viewport, and the two rows are different rows.
+
+**The screenshot said something no assertion could.** Four waves, four digest kinds, all four
+digests in the same red because one actor wrote them all, row heights 57/42/42/27, the untitled
+wave showing only its digest. All correct. And *unread as bold is very subtle at this font
+size* — I could not tell a bold row from a plain one in the image without the harness output
+beside it. ADR 0008 asks for the flag as weight rather than a second column, and that is what it
+gets, but the gate should look at this with fresh eyes: at this size it may not be enough on its
+own. Recorded rather than changed, because a second unread signal is a design decision and the
+gate is where that call gets made.
+
+## 2026-10-05 — T-115: two more dead-code findings, and one unreachable branch left honestly untested
+
+Removing the redundant whitespace replacements above was the second time this session that the
+mutation pass found code whose comment claimed it was load-bearing and was not — the first being
+T-114's Escape handler. The habit is now: write the comment, then ask whether removing the line
+changes any test, and believe the answer over the comment.
+
+The opposite case is `digestForEvent`'s `else`, for an event type this version does not know.
+It is **unreachable through a store whose projections folded**: `Canonical` resolves the type on
+the way in, so an event this version cannot parse never reaches the projection and never becomes
+the newest event. Reaching it would need a raw row in the `event` table — a log this version
+cannot replay, i.e. a corrupt store rather than a newer feature. So the branch is not tested,
+and the code says so rather than implying coverage. It stays because the failure it avoids is not
+a blank row but a *plausible* one: an unrecognised event falling through to §4.6's payload
+would be rendered as somebody's paragraph. The reachable half of that distinction — `None` versus
+a change with no text — is pinned by `aRowWithNoDigestIsStillARow`.
+
+A fourth finding was mine, not the code's: the harness reported `read_state SELECT failed:
+Driver not loaded` and it looked exactly like a product defect. It was a missing
+`LocalStore::open()` in the throwaway. `ONBOARDING.md` § Traps, item 8, and the reason it is
+worth reading twice.

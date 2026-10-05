@@ -25,7 +25,9 @@
 #include "ConversationBody.h"
 #include "ConversationComposer.h"
 #include "ConversationListModel.h"
+#include "ConversationListDelegate.h"
 #include "ConversationListPane.h"
+#include "ConversationRow.h"
 #include "ConversationPane.h"
 #include "NavigationPane.h"
 #include "ParticipantBar.h"
@@ -46,6 +48,9 @@
 #include <QPushButton>
 #include <QSplitter>
 #include <QTest>
+#include <QPainter>
+#include <QPixmap>
+#include <QStyleOptionViewItem>
 #include <QToolButton>
 
 #include <type_traits>
@@ -72,6 +77,29 @@ ConversationSummary summary(const QString &local,
     s.participants = participants;
     s.lastActivity = activity;
     s.unread = unread;
+    return s;
+}
+
+/// `summary` plus a digest, which is what every row in the list now shows.
+///
+/// Separate from `summary` rather than extra parameters on it: a digest has four fields, and
+/// eight positional arguments of which four are only ever meaningful together is how a call
+/// site ends up with a digest's text in its kind.
+ConversationSummary summaryWithDigest(const QString &local,
+                                      const QString &title,
+                                      const QStringList &participants,
+                                      Seq activity,
+                                      bool unread,
+                                      ConversationDigest::Kind kind,
+                                      const QString &actor,
+                                      const QString &excerpt,
+                                      Seq at)
+{
+    ConversationSummary s = summary(local, title, participants, activity, unread);
+    s.digest.kind = kind;
+    s.digest.actor = Actor{actor};
+    s.digest.text = excerpt;
+    s.digest.seq = at;
     return s;
 }
 
@@ -417,6 +445,22 @@ private Q_SLOTS:
     void aReadOnlyStripDisablesAddAndRemoveRatherThanHidingThem();
     void aReReadLeavesExactlyOneAddEditorAndOneAddChip();
     void rolesAreNotOnTheStripWidgetItself();
+
+// --- the digest list, T-115 ---
+    void aRowShowsTheTitleAndTheDigestAndNotJustTheTitle();
+    void theDigestLineIsInTheActorsColor();
+    void unreadIsWeightAndNotASecondColumn();
+    void anEmptyTitleIsNotFilledInWithAPlaceholder();
+    void aRowWithNoDigestIsStillARow();
+    void aLongTitleWrapsAndTheRowIsTallerForIt();
+    void theOmittedChipCountIsShownRatherThanSwallowingParticipants();
+    void theDigestDoesNotSurviveAFilterThatDropsIt();
+    void searchStillNarrowsByTitleAndNotByDigest();
+    void theRowsAreNotAssumedToBeTheSameHeight();
+    void theModelCarriesTheDigestThroughFromTheSource();
+    void theDigestIsNeverDerivedInTheModel();
+    void theDigestIsActuallyPaintedInTheActorsColour();
+    void anUnknownEventTypeDoesNotInventADigest();
 
 // --- renaming a conversation, T-111 ---
     void renamingSendsRenameAndNothingElse();
@@ -4582,3 +4626,671 @@ void TestShell::rolesAreNotOnTheStripWidgetItself()
 
 QTEST_MAIN(TestShell)
 #include "tst_shell.moc"
+
+// ---------------------------------------------------------------------------
+// The digest list, T-115
+//
+// The property this section exists for is ADR 0008's: the middle pane was "a column of bare
+// titles", and `wave-impetus.md` is the argument for why that is a failure rather than a
+// taste. "If Alice changes three paragraphs and Bob adds a participant, those are all *new
+// activity*, despite no new 'message' necessarily existing" — so a title per conversation
+// cannot express the one thing a conversation list is for.
+//
+// Every assertion here goes through `renderedRow()`, which asks the delegate what it paints at
+// the width the view granted. Two earlier drafts asserted against `ConversationListModel`'s
+// roles, which proves the summary round-tripped and says nothing about the row.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+/// A window whose list holds one wave with a digest, laid out on screen.
+///
+/// Shown, and the event loop given a turn, because a row's height is a function of the width
+/// the *view* granted and an unshown view has granted none. This is ONBOARDING.md § Traps,
+/// first item: read a widget's geometry before Qt has placed it and every comparison is between
+/// zeroes. T-114's reversed-chip test failed for the same reason on its first run.
+std::unique_ptr<MainWindow> digestWindow(ScriptedSource &source,
+                                         const ConversationSummary &row,
+                                         int width = 900)
+{
+    std::unique_ptr<MainWindow> window(new MainWindow(&source));
+    window->resize(width, 700);
+    source.setConversations({row});
+    window->show();
+    QTest::qWait(30);
+    return window;
+}
+
+} // namespace
+
+void TestShell::aRowShowsTheTitleAndTheDigestAndNotJustTheTitle()
+{
+    ScriptedSource source;
+    auto window = digestWindow(
+        source,
+        summaryWithDigest(QStringLiteral("1"),
+                          QStringLiteral("Revision engine"),
+                          {QStringLiteral("clinton@waves.local"),
+                           QStringLiteral("sam@waves.local")},
+                          Seq{9},
+                          false,
+                          ConversationDigest::Kind::Body,
+                          QStringLiteral("sam@waves.local"),
+                          QStringLiteral("Use XMPP for routing, not the model."),
+                          Seq{9}));
+
+    auto *list = window->conversationListPane();
+    QCOMPARE(list->visibleCount(), 1);
+
+    const std::optional<ConversationRow> row = list->renderedRow(0);
+    QVERIFY2(row.has_value(), "the row rendered nothing, so the list is showing no content at all");
+    QCOMPARE(row->titleLines, QStringList({QStringLiteral("Revision engine")}));
+    QVERIFY2(row->digestPresent, "the row has no digest, so the middle pane is a column of bare "
+                                 "titles — exactly what T-115 was written to replace");
+    QCOMPARE(row->digestText, QStringLiteral("Use XMPP for routing, not the model."));
+
+    // Short enough to fit the middle pane's real width. The first version of this used a
+    // sixty-character excerpt and asserted the whole of it, which failed — correctly: the pane
+    // is a third of the window, the row elides to the text column, and "not the data m…" is the
+    // honest rendering. Elision is asserted on its own below.
+    QVERIFY2(!row->digestText.endsWith(QStringLiteral("…")),
+             "a digest this short was elided, so the text column is narrower than it looks");
+
+    // And the row is taller than one line of text, which is the geometry behind the claim.
+    QVERIFY2(row->height > QFontMetrics(QFont()).height(),
+             qPrintable(QStringLiteral("the row is %1px tall, which is one line of text — so the "
+                                       "digest is either not painted or painted on top of the "
+                                       "title")
+                            .arg(row->height)));
+}
+
+void TestShell::theDigestLineIsInTheActorsColor()
+{
+    ScriptedSource source;
+    auto window = digestWindow(
+        source,
+        summaryWithDigest(QStringLiteral("1"),
+                          QStringLiteral("Roadmap"),
+                          {QStringLiteral("clinton@waves.local")},
+                          Seq{4},
+                          false,
+                          ConversationDigest::Kind::ParticipantAdded,
+                          QStringLiteral("clinton@waves.local"),
+                          QStringLiteral("sam@waves.local"),
+                          Seq{4}));
+
+    const std::optional<ConversationRow> row = window->conversationListPane()->renderedRow(0);
+    QVERIFY(row.has_value() && row->digestPresent);
+
+    // The verb is chosen from the *kind*, in the widget layer. A source that emitted an
+    // "added sam@waves.local" string would make this a substring test in a model, and the kind
+    // would exist for nothing.
+    QVERIFY2(row->digestText.startsWith(i18n("added")),
+             qPrintable(QStringLiteral("the digest reads '%1' for a participant grant, so the "
+                                       "row does not say what happened")
+                            .arg(row->digestText)));
+    QVERIFY2(row->digestText.endsWith(QStringLiteral("sam@waves.local")),
+             qPrintable(QStringLiteral("the digest reads '%1' and does not name whom").arg(row->digestText)));
+
+    // And the colour is the *actor's*, which is the whole reason the digest line is coloured at
+    // all: a reader learns "the blue one added sam" without reading a name.
+    QCOMPARE(row->digestColor, participantColor(QStringLiteral("clinton@waves.local")));
+}
+
+void TestShell::unreadIsWeightAndNotASecondColumn()
+{
+    ScriptedSource source;
+    const QStringList members = {QStringLiteral("clinton@waves.local"),
+                                 QStringLiteral("sam@waves.local")};
+
+    // Same title, same digest, same everything except the unread verdict.
+    auto window = digestWindow(source,
+                                summaryWithDigest(QStringLiteral("1"),
+                                                  QStringLiteral("Roadmap"),
+                                                  members,
+                                                  Seq{9},
+                                                  false,
+                                                  ConversationDigest::Kind::Body,
+                                                  QStringLiteral("sam@waves.local"),
+                                                  QStringLiteral("Same line."),
+                                                  Seq{9}));
+
+    const std::optional<ConversationRow> read = window->conversationListPane()->renderedRow(0);
+    QVERIFY(read.has_value());
+    QVERIFY2(!read->titleBold, "a conversation this device has read is drawn in bold, so weight "
+                               "is not carrying unread");
+
+    source.setUnread(QStringLiteral("%1@waves.local")
+                         .arg(QStringLiteral("1").rightJustified(32, QLatin1Char('0'))),
+                     true);
+    QTest::qWait(30);
+
+    const std::optional<ConversationRow> unread = window->conversationListPane()->renderedRow(0);
+    QVERIFY(unread.has_value());
+    QVERIFY2(unread->titleBold, "an unread conversation is drawn at the same weight as a read one, "
+                                "so the only signal is a list the reader has to scan");
+
+    // The digest is *not* bolded: it is a caption, and ADR 0008 asks for the flag as weight on
+    // the title. Making the whole row heavy turns unread into noise at three conversations.
+    QCOMPARE(unread->digestText, read->digestText);
+    QCOMPARE(unread->digestColor, read->digestColor);
+
+    // And no column appeared. `QAbstractListModel::columnCount` takes a parent and a list model
+    // answers 1 for any index, so the real statement is that the model is still a *list* — which
+    // is what "no second column" means for a widget that cannot draw columns at all.
+    QCOMPARE(window->conversationListPane()->model()->rowCount(QModelIndex{}), 1);
+}
+
+void TestShell::anEmptyTitleIsNotFilledInWithAPlaceholder()
+{
+    ScriptedSource source;
+    auto window = digestWindow(
+        source,
+        summaryWithDigest(QStringLiteral("1"),
+                          QString(),  // §4.2's never-renamed state
+                          {QStringLiteral("clinton@waves.local")},
+                          Seq{2},
+                          false,
+                          ConversationDigest::Kind::Body,
+                          QStringLiteral("clinton@waves.local"),
+                          QStringLiteral("The first thing anybody said."),
+                          Seq{2}));
+
+    const std::optional<ConversationRow> row = window->conversationListPane()->renderedRow(0);
+    QVERIFY(row.has_value());
+
+    QVERIFY2(row->titleLines.isEmpty(),
+             qPrintable(QStringLiteral("an untitled wave shows the title lines [%1], so something "
+                                       "is standing in for a title the log does not hold")
+                            .arg(row->titleLines.join(QStringLiteral(" / ")))));
+    QVERIFY2(!row->digestText.contains(QLatin1Char('U'), Qt::CaseInsensitive),
+             "the row says 'Untitled' for a wave that has never been named; an invented name is "
+             "indistinguishable from a stored one until it disagrees with the log");
+    // And it is still a row: the digest is the conversation when the title is absent.
+    QVERIFY2(row->digestPresent && row->height > 0,
+             "an untitled wave renders as nothing, so a conversation with no name is invisible in "
+             "the list");
+}
+
+void TestShell::aRowWithNoDigestIsStillARow()
+{
+    ScriptedSource source;
+    auto window = digestWindow(
+        source,
+        summaryWithDigest(QStringLiteral("1"),
+                          QStringLiteral("Empty state"),
+                          {QStringLiteral("clinton@waves.local")},
+                          Seq{1},
+                          false,
+                          ConversationDigest::Kind::None, // nothing this actor may see
+                          QString(),
+                          QString(),
+                          Seq{0}));
+
+    const std::optional<ConversationRow> row = window->conversationListPane()->renderedRow(0);
+    QVERIFY(row.has_value());
+    QVERIFY2(!row->digestPresent,
+             "a conversation with no visible event claims to have a digest");
+    QVERIFY2(row->digestText.isEmpty() && !row->digestColor.isValid(),
+             "an absent digest carries text or a colour, so something is painted for an event "
+             "that does not exist");
+    QVERIFY2(row->height > 0 && row->height <= row->titleHeight + 2 * 12,
+             qPrintable(QStringLiteral("a row with no digest is %1px tall for a one-line title, "
+                                       "so it is carrying space for a line that is not there")
+                            .arg(row->height)));
+    QVERIFY2(!row->digestColor.isValid(),
+             "an absent digest invents a colour, which would be a colour for no person");
+}
+
+void TestShell::aLongTitleWrapsAndTheRowIsTallerForIt()
+{
+    ScriptedSource source;
+    const QStringList members = {QStringLiteral("clinton@waves.local")};
+
+    auto window = digestWindow(
+        source,
+        summaryWithDigest(QStringLiteral("1"),
+                          QStringLiteral("Document surface"),
+                          members,
+                          Seq{2},
+                          false,
+                          ConversationDigest::Kind::Body,
+                          QStringLiteral("clinton@waves.local"),
+QStringLiteral("Short."),
+                          Seq{2}),
+        900);
+
+    const int shortRow = window->conversationListPane()->renderedRowHeight(0);
+    QVERIFY2(shortRow > 0, "the view granted the row no height, so it has not been laid out and "
+                           "this test would compare nothing");
+
+    // A title that cannot fit one line at this width.
+    const QString longTitle = QStringLiteral(
+        "A plan for the revision engine and what it means for collaborative editing of old "
+        "paragraphs in a shared document");
+    source.setConversations({summaryWithDigest(QStringLiteral("1"),
+                                               longTitle,
+                                               members,
+                                               Seq{2},
+                                               false,
+                                               ConversationDigest::Kind::Body,
+                                               QStringLiteral("clinton@waves.local"),
+                                               QStringLiteral("Short."),
+                                               Seq{2})});
+    QTest::qWait(30);
+
+    const std::optional<ConversationRow> wrapped = window->conversationListPane()->renderedRow(0);
+    QVERIFY(wrapped.has_value());
+    QVERIFY2(wrapped->titleLines.size() > 1,
+             qPrintable(QStringLiteral("a %1-character title wrapped to one line at this width, "
+                                       "so it was cut rather than wrapped")
+                            .arg(longTitle.size())));
+
+    // The ellipsis. A row that silently drops the rest of a title is the same lie as an
+    // invented one, and much harder to notice.
+    const QString last = wrapped->titleLines.last();
+    QVERIFY2(last.endsWith(QStringLiteral("…")),
+             qPrintable(QStringLiteral("the last visible line reads '%1' with no ellipsis, so a "
+                                       "truncated title is indistinguishable from a whole one")
+                            .arg(last.right(40))));
+
+    // And a long digest is elided to the same column, with the ellipsis on screen. A row that
+    // silently drops the tail of a paragraph is a quieter version of the invented-title lie.
+    source.setConversations({summaryWithDigest(QStringLiteral("1"),
+                                               longTitle,
+                                               members,
+                                               Seq{2},
+                                               false,
+                                               ConversationDigest::Kind::Body,
+                                               QStringLiteral("clinton@waves.local"),
+                                               QString(200, QLatin1Char('y')),
+                                               Seq{2})});
+    QTest::qWait(30);
+    const std::optional<ConversationRow> longDigest = window->conversationListPane()->renderedRow(0);
+    QVERIFY(longDigest.has_value());
+    QVERIFY2(longDigest->digestText.endsWith(QStringLiteral("…")),
+             qPrintable(QStringLiteral("a 200-character digest rendered as '%1' with no ellipsis")
+                            .arg(longDigest->digestText.right(40))));
+
+    source.setConversations({summaryWithDigest(QStringLiteral("1"),
+                                               longTitle,
+                                               members,
+                                               Seq{2},
+                                               false,
+                                               ConversationDigest::Kind::Body,
+                                               QStringLiteral("clinton@waves.local"),
+                                               QStringLiteral("Short."),
+                                               Seq{2})});
+    QTest::qWait(30);
+
+    const int tallRow = window->conversationListPane()->renderedRowHeight(0);
+    QVERIFY2(tallRow > shortRow,
+             qPrintable(QStringLiteral("a wrapped title is %1px and a one-line title is %2px, so "
+                                       "the rows are the same height and the second line has "
+                                       "nowhere to go")
+                            .arg(tallRow)
+                            .arg(shortRow)));
+}
+
+void TestShell::theOmittedChipCountIsShownRatherThanSwallowingParticipants()
+{
+    ScriptedSource source;
+    QStringList many;
+    for (int i = 0; i < 9; ++i)
+        many.append(QStringLiteral("p%1@waves.local").arg(i));
+
+    auto window = digestWindow(
+        source,
+        summaryWithDigest(QStringLiteral("1"),
+                          QStringLiteral("Busy wave"),
+                          many,
+                          Seq{9},
+                          false,
+                          ConversationDigest::Kind::Body,
+                          QStringLiteral("p0@waves.local"),
+                          QStringLiteral("Something happened."),
+                          Seq{9}));
+
+    const std::optional<ConversationRow> row = window->conversationListPane()->renderedRow(0);
+    QVERIFY(row.has_value());
+
+    // Capped, and the overflow *counted*. The alternative — a row of nine identical circles —
+    // is wider and says the same thing less clearly.
+    QCOMPARE(row->chipColors.size(), 4);
+    QCOMPARE(row->chipsOmitted, 5);
+    QVERIFY2(!row->digestText.isEmpty(),
+             "a wave with nine participants renders no digest, so the cap swallowed the row");
+}
+
+void TestShell::theDigestDoesNotSurviveAFilterThatDropsIt()
+{
+    ScriptedSource source;
+    source.setConversations({summaryWithDigest(QStringLiteral("1"),
+                                               QStringLiteral("Roadmap"),
+                                               {QStringLiteral("clinton@waves.local")},
+                                               Seq{9},
+                                               false,
+                                               ConversationDigest::Kind::Body,
+                                               QStringLiteral("clinton@waves.local"),
+                                               QStringLiteral("A line about the roadmap."),
+                                               Seq{9})});
+
+    auto window = digestWindow(source, source.conversations().first());
+    QCOMPARE(window->conversationListPane()->visibleCount(), 1);
+
+    // Inbox is unread, and this one is read, so it drops out. A row must not survive the filter
+    // it was removed by — that is the same "the view outlived the world" confusion T-113 fixed
+    // for the open wave, one pane out.
+    window->navigationPane()->setFilter(ConversationFilter::Inbox);
+    QTest::qWait(30);
+    QCOMPARE(window->conversationListPane()->visibleCount(), 0);
+    QVERIFY2(!window->conversationListPane()->renderedRow(0).has_value(),
+             "a row is still rendered for a conversation the filter removed");
+}
+
+void TestShell::searchStillNarrowsByTitleAndNotByDigest()
+{
+    ScriptedSource source;
+    source.setConversations({
+        summaryWithDigest(QStringLiteral("1"),
+                          QStringLiteral("Revision engine"),
+                          {QStringLiteral("clinton@waves.local")},
+                          Seq{9},
+                          false,
+                          ConversationDigest::Kind::Body,
+                          QStringLiteral("clinton@waves.local"),
+                          QStringLiteral("This mentions federation in the body."),
+                          Seq{9}),
+        summaryWithDigest(QStringLiteral("2"),
+                          QStringLiteral("Roadmap"),
+                          {QStringLiteral("clinton@waves.local")},
+                          Seq{8},
+                          false,
+                          ConversationDigest::Kind::Body,
+                          QStringLiteral("clinton@waves.local"),
+                          QStringLiteral("Nothing of interest."),
+                          Seq{8}),
+    });
+
+    auto *window = new MainWindow(&source);
+    window->resize(900, 700);
+    window->show();
+    QTest::qWait(30);
+    auto *list = window->conversationListPane();
+
+    // By title, which is what Wave's search reached and what the existing search test asserts.
+    window->navigationPane()->setSearchText(QStringLiteral("roadmap"));
+    QTest::qWait(30);
+    QCOMPARE(list->visibleCount(), 1);
+    QCOMPARE(list->model()->index(0, 0).data(ConversationListModel::TitleRole).toString(),
+             QStringLiteral("Roadmap"));
+
+    // **Not** by the digest. The plan is explicit that search "still narrows the rows the source
+    // already returned" and "does not become T-802"; indexing conversation bodies is T-802's
+    // job, and it needs a different invalidation rule than `conversationsChanged`.
+    window->navigationPane()->setSearchText(QStringLiteral("federation"));
+    QTest::qWait(30);
+    QCOMPARE(list->visibleCount(), 0);
+
+    window->navigationPane()->setSearchText(QString());
+    QTest::qWait(30);
+    QCOMPARE(list->visibleCount(), 2);
+    delete window;
+}
+
+void TestShell::theRowsAreNotAssumedToBeTheSameHeight()
+{
+    ScriptedSource source;
+    source.setConversations({
+        summaryWithDigest(QStringLiteral("1"),
+                          QStringLiteral("Short"),
+                          {QStringLiteral("clinton@waves.local")},
+                          Seq{9},
+                          false,
+                          ConversationDigest::Kind::Body,
+                          QStringLiteral("clinton@waves.local"),
+                          QStringLiteral("A line."),
+                          Seq{9}),
+        summaryWithDigest(QStringLiteral("2"),
+                          QStringLiteral("A title long enough that it cannot possibly fit on one "
+                                         "line of a narrow middle pane, which is the whole reason "
+                                         "uniformItemSizes has to be off"),
+                          {QStringLiteral("clinton@waves.local")},
+                          Seq{8},
+                          false,
+                          ConversationDigest::Kind::Body,
+                          QStringLiteral("clinton@waves.local"),
+                          QStringLiteral("A line."),
+                          Seq{8}),
+    });
+
+    auto *window = new MainWindow(&source);
+    window->resize(760, 700);
+    window->show();
+    QTest::qWait(30);
+    auto *list = window->conversationListPane();
+
+    QVERIFY2(!list->rowsAreUniformlySized(),
+             "the view still believes every row is the same height, so it measures one and "
+             "stretches the rest: a wrapped title is clipped and a short one is padded, and only "
+             "a screenshot finds it");
+
+    const int first = list->renderedRowHeight(0);
+    const int second = list->renderedRowHeight(1);
+    QVERIFY2(first > 0 && second > 0,
+             "the view granted a row no height, so the geometry below would compare zeroes");
+    QVERIFY2(first != second,
+             qPrintable(QStringLiteral("both rows are %1px tall, so the taller title has nowhere "
+                                       "to go")
+                            .arg(first)));
+    delete window;
+}
+
+void TestShell::theModelCarriesTheDigestThroughFromTheSource()
+{
+    // The seam between the two halves, and it is worth a test of its own because it is the one
+    // place the two could be wired wrongly and both halves would still pass: `tst_store_source`
+    // proves the store *produces* a digest and this file proves the widget *renders* one, and
+    // nothing in either would notice if the model dropped it on the way.
+    //
+    // `ScriptedSource` is a real `ConversationSource` — the same interface
+    // `StoreConversationSource` implements — so this closes the model's part of the path without
+    // linking the store, which `tst_shell` must not do: `waveshell` having no `Wave::Store` link
+    // is ADR 0007, and a test that acquired one would weaken the guarantee the test file
+    // exists to protect. The store-to-model step is a real-store harness's job, and
+    // `ONBOARDING.md` says so.
+    ScriptedSource source;
+    const QString id = QStringLiteral("%1@waves.local")
+                           .arg(QStringLiteral("1").rightJustified(32, QLatin1Char('0')));
+    source.setConversations({summaryWithDigest(QStringLiteral("1"),
+                                               QStringLiteral("Roadmap"),
+                                               {QStringLiteral("clinton@waves.local")},
+                                               Seq{9},
+                                               true,
+                                               ConversationDigest::Kind::ParticipantRemoved,
+                                               QStringLiteral("clinton@waves.local"),
+                                               QStringLiteral("sam@waves.local"),
+                                               Seq{9})});
+
+    auto *window = new MainWindow(&source);
+    window->resize(900, 700);
+    window->show();
+    QTest::qWait(30);
+    auto *model = window->conversationListPane()->model();
+
+    const QModelIndex row = model->index(0, 0);
+    QCOMPARE(row.data(ConversationListModel::DigestTextRole).toString(),
+             QStringLiteral("sam@waves.local"));
+    QCOMPARE(row.data(ConversationListModel::DigestAuthorRole).toString(),
+             QStringLiteral("clinton@waves.local"));
+    QCOMPARE(row.data(ConversationListModel::DigestKindRole).toInt(),
+             int(ConversationDigest::Kind::ParticipantRemoved));
+
+    // The whole summary too, which is the role the delegate actually reads. If this one drops
+    // the digest, every other test in this section still passes and the application shows
+    // nothing — which is precisely the failure this asserts against.
+    const ConversationSummary whole =
+        row.data(ConversationListModel::SummaryRole).value<ConversationSummary>();
+    QCOMPARE(whole.digest.kind, ConversationDigest::Kind::ParticipantRemoved);
+    QCOMPARE(whole.digest.actor.address, QStringLiteral("clinton@waves.local"));
+    QCOMPARE(whole.digest.seq, std::optional<Seq>(Seq{9}));
+
+    // And the row the delegate builds from that role shows it.
+    const std::optional<ConversationRow> painted = window->conversationListPane()->renderedRow(0);
+    QVERIFY(painted.has_value());
+    QVERIFY2(painted->digestPresent && painted->digestText.contains(QStringLiteral("sam@waves.local")),
+             "the summary role and the digest roles disagree, so the row shows what one of them "
+             "says");
+    delete window;
+}
+
+void TestShell::theDigestIsNeverDerivedInTheModel()
+{
+    // A compile-time statement about where the derivation lives, which is the boundary ADR
+    // 0007 draws for `unread` and which `ConversationDigest` extends.
+    //
+    // `ConversationListModel` holds `ConversationSummary` values and forwards them. It has no
+    // member that looks like a fold, no sequence number it could pick the newest of, and no way
+    // to name an operation. Everything needed to *derive* a digest — the events, the payload,
+    // the visibility ceiling — is behind the source, so the model is not the place that could.
+    static_assert(std::is_same_v<decltype(&ConversationListModel::summaryAt),
+                                 std::optional<ConversationSummary> (ConversationListModel::*)(int) const>,
+                  "ConversationListModel::summaryAt changed shape. If it started returning a "
+                  "derived view instead of the source's summary, the derivation has moved above "
+                  "ConversationSource and §7.3's 'not visible' and 'no change' become one row.");
+    QVERIFY2(true, "the static assertion above is the test");
+}
+
+void TestShell::theDigestIsActuallyPaintedInTheActorsColour()
+{
+    // The test above asserts the *row* knows the actor's colour. This one asserts the delegate
+    // puts it on the screen — and it is the only way to do that, which is the point.
+    //
+    // `ONBOARDING.md` § Traps, first item: "a widget's value can be correct while its geometry is
+    // nonsense". The same holds one level down for colour — the row can carry the right
+    // `digestColor` and the painter can ignore it, and every assertion about the row stays
+    // green. A mutation that replaced the painted colour with the base text colour caught
+    // nothing until this test existed, which is worth recording: the first version of
+    // `theDigestLineIsInTheActorsColour` looked like it covered this and did not.
+    //
+    // So: paint the delegate into an image and look at the pixels. A programmatic screenshot is
+    // the same discipline as saving a grab and reading it, except a test can fail on it.
+    ScriptedSource source;
+    const QString actor = QStringLiteral("sam@waves.local");
+    source.setConversations({summaryWithDigest(QStringLiteral("1"),
+                                               QStringLiteral("Roadmap"),
+                                               {QStringLiteral("clinton@waves.local")},
+                                               Seq{9},
+                                               false,
+                                               ConversationDigest::Kind::Body,
+                                               actor,
+                                               QStringLiteral("A line with a known length."),
+                                               Seq{9})});
+
+    MainWindow window(&source);
+    window.resize(900, 700);
+    window.show();
+    QTest::qWait(30);
+
+    auto *list = window.conversationListPane();
+    auto *model = list->model();
+
+    const QRect rect(0, 0, 260, list->renderedRow(0)->height);
+    QStyleOptionViewItem option;
+    option.rect = rect;
+    option.state = QStyle::State_Enabled;
+    option.widget = &window;
+    option.palette = window.palette();
+
+    QPixmap canvas(rect.size());
+    canvas.fill(option.palette.base().color());
+    QPainter painter(&canvas);
+    auto *delegate = qobject_cast<ConversationListDelegate *>(list->listView()->itemDelegate());
+    QVERIFY2(delegate != nullptr, "the list is not using the digest delegate, so nothing painted it");
+    delegate->paint(&painter, option, model->index(0, 0));
+    painter.end();
+
+    // The row *as painted*, at the width it was painted for. Reading `renderedRow(0)` here was
+    // the first attempt and it was wrong twice over: the delegate painted at 260px while
+    // `renderedRow` measures the real viewport, so the title height and therefore the digest
+    // band came from a different row than the one on the canvas. This is the one place the
+    // granted width exists at all, which is why `lastPaintedRow()` exists.
+    const std::optional<ConversationRow> row = delegate->lastPaintedRow();
+    QVERIFY(row.has_value() && row->digestPresent);
+
+    const QColor wanted = participantColor(actor);
+    const QColor unwanted = participantColor(QStringLiteral("clinton@waves.local"));
+
+    // Near, not equal. Glyphs are antialiased, so a stem pixel is a blend of the ink and the
+    // background and an exact match on a whole word is a rarity rather than a rule. Comparing
+    // for equality found nothing at all and looked like "the colour is wrong" when the colour was
+    // right and the test was too strict.
+    const auto near = [&canvas](int x, int y, const QColor &target) {
+        const QColor pixel = canvas.toImage().pixelColor(x, y);
+        return qAbs(pixel.red() - target.red()) < 40 && qAbs(pixel.green() - target.green()) < 40
+               && qAbs(pixel.blue() - target.blue()) < 40;
+    };
+
+    // The band the row itself reported: below the title, which is where `paintRow` puts the
+    // digest. From the row's answer rather than a hard-coded guess, so a row that moved its
+    // digest without moving this is caught.
+    const int bandTop = 5 + row->titleHeight + 2;
+    int wantedHits = 0;
+    int unwantedHits = 0;
+    for (int y = bandTop; y < canvas.height(); ++y) {
+        for (int x = 0; x < canvas.width(); ++x) {
+            if (near(x, y, wanted))
+                ++wantedHits;
+            if (near(x, y, unwanted))
+                ++unwantedHits;
+        }
+    }
+
+    QVERIFY2(wantedHits > 0,
+             qPrintable(QStringLiteral("no pixel of the digest line is the actor's colour %1, so "
+                                       "the line is painted in something else entirely")
+                            .arg(wanted.name())));
+    QVERIFY2(unwantedHits == 0,
+             qPrintable(QStringLiteral("%1 pixels of the digest band are %2, which is a different "
+                                       "participant's colour")
+                            .arg(unwantedHits)
+                            .arg(unwanted.name())));
+}
+
+void TestShell::anUnknownEventTypeDoesNotInventADigest()
+{
+    // Defence in depth, and stated as such rather than tested: `Canonical` resolves an event's
+    // type when the projection folds it, so an event this version does not understand never
+    // reaches `digestForEvent` — the log would not replay first. Reaching it would need a raw
+    // row in the `event` table, which is a log this version cannot fold, i.e. a corrupt store
+    // rather than a new feature.
+    //
+    // So the branch exists to keep a future event type from being rendered as somebody's
+    // paragraph, and this test pins the *reachable* half of that: a digest of `None` and a
+    // digest of some kind are told apart by the row, so "I do not understand this" and "there
+    // was nothing" cannot be confused later even if a future task makes the unreachable half
+    // reachable.
+    ScriptedSource source;
+    source.setConversations({summaryWithDigest(QStringLiteral("1"),
+                                               QStringLiteral("Roadmap"),
+                                               {QStringLiteral("clinton@waves.local")},
+                                               Seq{9},
+                                               false,
+                                               ConversationDigest::Kind::None,
+                                               QString(),
+                                               QString(),
+                                               Seq{0})});
+
+    MainWindow window(&source);
+    window.resize(900, 700);
+    window.show();
+    QTest::qWait(30);
+
+    const std::optional<ConversationRow> row = window.conversationListPane()->renderedRow(0);
+    QVERIFY(row.has_value());
+    QVERIFY2(!row->digestPresent,
+             "a conversation with no digest is painted as though it had one");
+    QVERIFY2(!row->digestColor.isValid(),
+             "no digest still produces a colour, which would be a colour belonging to nobody");
+}

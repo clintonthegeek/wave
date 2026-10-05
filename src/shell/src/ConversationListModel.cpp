@@ -149,8 +149,29 @@ QVariant ConversationListModel::data(const QModelIndex &index, int role) const
         return static_cast<qlonglong>(summary.lastActivity.value);
     case UnreadRole:
         return summary.unread;
-    case Qt::ToolTipRole:
-        return summary.participants.join(QStringLiteral(", "));
+    case SummaryRole:
+        // The whole value, so a delegate needs one role rather than one per field. See the
+        // role's note in the header.
+        return QVariant::fromValue(summary);
+    case DigestTextRole:
+        return summary.digest.text;
+    case DigestAuthorRole:
+        return summary.digest.actor.address;
+    case DigestKindRole:
+        return static_cast<int>(summary.digest.kind);
+    case Qt::ToolTipRole: {
+        // Tooltip: who is in it, and what last happened. A row is one line of title and one of
+        // digest, so a conversation with eight participants or a long excerpt needs somewhere
+        // to be read in full.
+        QStringList lines;
+        if (!summary.participants.isEmpty())
+            lines.append(summary.participants.join(QStringLiteral(", ")));
+        if (!summary.digest.text.isEmpty())
+            lines.append(QStringLiteral("%1: %2").arg(summary.digest.actor.address, summary.digest.text));
+        else if (summary.digest.kind != ConversationDigest::Kind::None)
+            lines.append(summary.digest.actor.address);
+        return lines.join(QLatin1Char('\n'));
+    }
     default:
         return {};
     }
@@ -165,6 +186,10 @@ QHash<int, QByteArray> ConversationListModel::roleNames() const
         {ParticipantsRole, QByteArrayLiteral("participants")},
         {LastActivityRole, QByteArrayLiteral("lastActivity")},
         {UnreadRole, QByteArrayLiteral("unread")},
+        {SummaryRole, QByteArrayLiteral("summary")},
+        {DigestTextRole, QByteArrayLiteral("digestText")},
+        {DigestAuthorRole, QByteArrayLiteral("digestAuthor")},
+        {DigestKindRole, QByteArrayLiteral("digestKind")},
     };
 }
 

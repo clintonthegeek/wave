@@ -8,6 +8,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <cstdint>
 #include <optional>
 
 /// The GUI's read side: what conversations exist, what one of them looks like,
@@ -45,6 +46,12 @@
 ///     seen — an edit to an old block and a participant change both count — and
 ///     T-110 implements it. If the shell computes it, T-110 arrives as a UI bug.
 ///   * **No branch on which source this is**, including `describe()`.
+///   * **No `digest` derivation above this line.** Same argument as `unread`: the
+///     consumer asks for the latest change this actor may see and does not decide
+///     which event that is, how long an excerpt of it should be, or which
+///     operations count as activity at all. A list model that picks the newest event
+///     out of a view it was handed is a widget reading the log, and §7.3's
+///     "not visible" and "no change" would quietly become the same row.
 ///
 /// ## Why the view is a value
 ///
@@ -53,6 +60,79 @@
 /// a mistake available here — the only way to change anything is `WaveTransport`.
 namespace Wave
 {
+
+/// The most recent change a conversation has had, as something a row can show.
+///
+/// ## Why this is a value and not a rendering
+///
+/// `wave-impetus.md` is the argument: "that matters because if Alice changes three
+/// paragraphs and Bob adds a participant, those are all *new activity*, despite no new
+/// 'message' necessarily existing." A list that shows a title per conversation cannot
+/// express that, which is why the middle pane had become a column of bare titles.
+///
+/// The *shape* is here and the *presentation* is not. `text` is a bounded excerpt with
+/// no formatting, and the pane decides how to paint it. The reason it is bounded **here**
+/// is that a `BlockSummary::body` can be arbitrarily long and a list row must not ship a
+/// whole paragraph to the middle pane; the reason it is *not* elided to a pixel width here
+/// is that the source does not know the row's width and must not be told.
+///
+/// ## What "the latest change" means
+///
+/// The highest-`seq` event **this actor may see**. That qualifier is §3.1, not caution:
+/// `visible_seq` is what bounds this actor's view of the conversation, so a digest computed
+/// without it would describe an event the actor has no right to read. At stage 1, where the
+/// only writer is the local actor, the two are always equal, which is exactly why an
+/// implementation that forgot the bound would pass every test here.
+///
+/// A `None` digest means **"nothing this actor may see"**, which is not the same as "nothing
+/// happened". A pane must render those differently: an empty conversation the actor cannot see
+/// is a different thing from a conversation that has never changed.
+struct ConversationDigest
+{
+    /// Which kind of change it was, so a pane can pick a verb without parsing text.
+    ///
+    /// A pane that inferred the verb from `text` would be translating a protocol fact back
+    /// into English with a substring test, and `block.insert` and `block.replace_body` carry
+    /// the same field.
+    enum class Kind : std::uint8_t {
+        /// Nothing this actor may see. See the note above.
+        None,
+        /// §4.1. `text` is the title it was created with, which may legitimately be empty.
+        Created,
+        /// §4.2. `text` is the new title.
+        Renamed,
+        /// §4.3. `text` is the address that was granted, and the granted role.
+        ParticipantAdded,
+        /// §4.4. `text` is the address that was revoked.
+        ParticipantRemoved,
+        /// §4.5, §4.6. `text` is the body's first line.
+        Body,
+        /// §4.8. `text` is empty — the flag is the whole of the operation, and §4.8 is why
+        /// the content is still there.
+        BlockDeleted,
+        /// §4.7. Reserved. Nothing sends it at stage 1, and a `None` must not be used to
+        /// mean "moved", because that would make "invisible" and "moved" the same row.
+        BlockMoved,
+    };
+
+    Kind kind = Kind::None;
+
+    /// Who caused it. The source knows; a pane must not read it out of `text`.
+    Actor actor;
+
+    /// The excerpt, as a bounded single line. Empty when the change had no text to show —
+    /// a deletion, and a creation with an empty title.
+    QString text;
+
+    /// The event this came from.
+    ///
+    /// Present so "the latest change" is checkable rather than asserted about, and so a
+    /// pane can reason about *what it has already shown*. `None` carries a null `seq`,
+    /// because there is no event to point at.
+    std::optional<Seq> seq;
+
+    friend bool operator==(const ConversationDigest &, const ConversationDigest &) = default;
+};
 
 /// One row of the conversation list. Everything the middle pane renders, and
 /// nothing it does not.
@@ -76,6 +156,10 @@ struct ConversationSummary
     /// `lastActivity` past this user's `last_seen_event_seq`, computed by the
     /// source. See the header's "what must not".
     bool unread = false;
+
+    /// The latest change this actor may see. Computed by the source, never by the
+    /// list model: a digest derived in a widget is a widget reading the log.
+    ConversationDigest digest;
 
     friend bool operator==(const ConversationSummary &, const ConversationSummary &) = default;
 };

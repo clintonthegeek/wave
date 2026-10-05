@@ -50,6 +50,22 @@ public:
         /// The source's unread verdict. Carried, never recomputed — see
         /// ConversationSource.h.
         UnreadRole,
+        /// The whole `ConversationSummary`, as a `QVariant`.
+        ///
+        /// So a delegate can paint a whole row without knowing which model it is
+        /// painting. The alternative — a role per field — puts the row's *structure*
+        /// in the model's role list, and then adding a third line to a row is a
+        /// change to the model's public surface rather than to the delegate.
+        SummaryRole,
+        /// The digest's excerpt. For assertions and for anything that wants the text
+        /// without the whole summary.
+        DigestTextRole,
+        /// The address whose colour the digest line is drawn in.
+        DigestAuthorRole,
+        /// Which kind of change the digest describes, as an int. `None` and "a
+        /// change with no text" are different rows, and a test needs to tell them
+        /// apart without re-deriving the verb.
+        DigestKindRole,
     };
 
     /// Takes a source it does not own; `source` must outlive this model. With no

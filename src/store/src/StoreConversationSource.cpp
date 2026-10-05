@@ -64,6 +64,157 @@ const QByteArray kThreadsQuery = QByteArrayLiteral(
     "WHERE conversation_id = ?1\n"
     "ORDER BY thread_id COLLATE BINARY ASC");
 
+/// The newest event in each of a page of conversations, bounded by what *that*
+/// conversation's actor may see.
+///
+/// One query for the whole page, and the bound is per conversation rather than global —
+/// which is the whole point and the reason it is not a simple `ORDER BY seq DESC LIMIT 1`.
+///
+/// The visibility ceiling arrives as an inlined `VALUES` list because it differs per
+/// conversation and is computed in `visibleSeqFor`, which is §3.1's ACL question. Writing
+/// it as a correlated `MAX(seq)` over a joined pair means the ceiling cannot be forgotten for
+/// one conversation and applied to another, which is the failure a scalar subquery would
+/// invite: at stage 1 every actor has seen everything, so a version that ignored `vseq`
+/// entirely would pass every test in this repo and describe events a second actor is not
+/// allowed to read.
+const QByteArray kDigestQuery = QByteArrayLiteral(
+    "WITH vis(conversation_id, vseq) AS (VALUES %1)\n"
+    "SELECT e.conversation_id, e.seq, e.type, e.actor, e.payload\n"
+    "FROM event AS e\n"
+    "JOIN vis ON vis.conversation_id = e.conversation_id\n"
+    "WHERE e.seq = (SELECT MAX(seq) FROM event AS inner_e\n"
+    "                WHERE inner_e.conversation_id = e.conversation_id\n"
+    "                  AND inner_e.seq <= vis.vseq)");
+
+/// How long a digest excerpt may be.
+///
+/// A bound, and it exists for a concrete reason rather than taste: a `block.insert` payload
+/// carries a whole paragraph, and the middle pane is a list of rows. Without this the list
+/// would ship every body in every conversation to a pane that shows one line of each.
+///
+/// 160 is chosen to fit a typical row without eliding and to be obviously long enough that
+/// the common case is untouched. The *pixel* elision is the delegate's — the source does not
+/// know how wide a row is and must not be told.
+constexpr int kDigestExcerptLimit = 160;
+
+/// Trims an excerpt to one line and to `kDigestExcerptLimit`.
+///
+/// Whitespace is collapsed first, because a body may contain newlines and a list row cannot
+/// show them; the collapse has to come before the cut or the cut can land inside a run of
+/// newlines and leave the row blank.
+QString digestExcerpt(const QString &body)
+{
+    // `simplified()` alone, and the explicit `\n`/`\r`/`\t` replacements it used to be preceded
+    // by were dead weight — `simplified()` collapses *every* run of whitespace to one space,
+    // newlines included. Removing them changed no test, which is how that was found; the mutation
+    // pass exists to answer "is this line load-bearing" and the answer here was no.
+    //
+    // The order still matters in one direction: a body with newlines has to be collapsed
+    // *before* the cut, or the cut can land inside a run of line breaks and leave the row blank.
+    QString flat = body.simplified();
+
+    if (flat.size() <= kDigestExcerptLimit)
+        return flat;
+
+    // Cut on a word boundary when there is one near the end, so the excerpt does not end in
+    // half a word. `lastIndexOf` returning -1 means the limit fell inside the first word —
+    // a very long unbroken token — and a hard cut is the only honest answer there.
+    int cut = flat.lastIndexOf(QLatin1Char(' '), kDigestExcerptLimit);
+    if (cut < kDigestExcerptLimit / 2)
+        cut = kDigestExcerptLimit;
+    return flat.left(cut) + QStringLiteral("…");
+}
+
+/// Reads one field out of a canonical JSON payload.
+///
+/// Deliberately not `QJsonDocument`. The payloads are canonical JSON written by
+/// `Canonical.cpp`, and a summary line must not become a second parser for them: an event
+/// whose payload this cannot read is an event whose digest is `None`, and quietly swallowing
+/// a parse failure would report a stale line rather than an absent one.
+///
+/// The scan is a prefix match on `"key":` followed by the value. That is enough for a
+/// top-level field of a payload whose keys are all strings, which every schema in §4 is.
+QString payloadField(const QByteArray &payload, const QByteArray &key)
+{
+    const QByteArray needle = QByteArrayLiteral("\"") + key + QByteArrayLiteral("\":");
+    const qsizetype at = payload.indexOf(needle);
+    if (at < 0)
+        return QString();
+
+    qsizetype i = at + needle.size();
+    while (i < payload.size() && (payload.at(i) == ' '))
+        ++i;
+    if (i >= payload.size() || payload.at(i) != '"')
+        return QString(); // not a string field: absent, not empty
+
+    const qsizetype end = payload.indexOf('"', i + 1);
+    if (end < 0)
+        return QString();
+    return QString::fromUtf8(payload.mid(i + 1, end - i - 1));
+}
+
+/// The digest for one event, by §4's operation set.
+///
+/// Returns `None` for an event whose type is not in the set, which is a real possibility and
+/// not a bug: a log written by a later version carries events this one has never heard of,
+/// and the honest row is "the latest change I understand" rather than a fabricated one.
+ConversationDigest digestForEvent(const QByteArray &type,
+                                  const QByteArray &actor,
+                                  const QByteArray &payload,
+                                  qint64 seq)
+{
+    ConversationDigest digest;
+    digest.actor = Actor{QString::fromUtf8(actor)};
+    digest.seq = Seq{seq};
+
+    const QByteArray kind = type;
+
+    if (kind == QByteArrayLiteral("conversation.create")) {
+        digest.kind = ConversationDigest::Kind::Created;
+        digest.text = digestExcerpt(payloadField(payload, QByteArrayLiteral("title")));
+    } else if (kind == QByteArrayLiteral("conversation.rename")) {
+        digest.kind = ConversationDigest::Kind::Renamed;
+        digest.text = digestExcerpt(payloadField(payload, QByteArrayLiteral("title")));
+    } else if (kind == QByteArrayLiteral("conversation.add_participant")) {
+        digest.kind = ConversationDigest::Kind::ParticipantAdded;
+        digest.text = payloadField(payload, QByteArrayLiteral("participant"));
+    } else if (kind == QByteArrayLiteral("conversation.remove_participant")) {
+        digest.kind = ConversationDigest::Kind::ParticipantRemoved;
+        digest.text = payloadField(payload, QByteArrayLiteral("participant"));
+    } else if (kind == QByteArrayLiteral("block.insert") || kind == QByteArrayLiteral("block.replace_body")) {
+        // §4.5 and §4.6 carry the same field, and a reader cannot tell them apart from the
+        // excerpt alone — so they share a kind. T-115's row does not claim otherwise: what a
+        // reader wants to know is what the conversation now says and who said it, not which
+        // of the two operations moved it there.
+        digest.kind = ConversationDigest::Kind::Body;
+        digest.text = digestExcerpt(payloadField(payload, QByteArrayLiteral("body")));
+    } else if (kind == QByteArrayLiteral("block.set_deleted")) {
+        // No excerpt: §4.8's whole content is the flag, and the text is still in the log.
+        digest.kind = ConversationDigest::Kind::BlockDeleted;
+    } else if (kind == QByteArrayLiteral("block.move")) {
+        digest.kind = ConversationDigest::Kind::BlockMoved;
+    } else {
+        // Defence in depth, and **not** covered by a test, which is worth saying plainly.
+        //
+        // This branch is unreachable through a store whose projections folded: `Canonical`
+        // resolves an event's type on the way in, so an event this version cannot parse never
+        // reaches the projection, never reaches `seq_high_water`, and so never becomes the newest
+        // event here. Reaching it would take a raw row in the `event` table — a log this version
+        // cannot replay, i.e. a corrupt store rather than a newer feature.
+        //
+        // It exists anyway because the failure it avoids is not "a blank row" but "a *plausible*
+        // row": without it an unrecognised event would fall through to whichever branch ran last,
+        // and §4.6's payload would be rendered as somebody's paragraph. `None` says "I do not
+        // understand this", which is the truth. The reachable half of that distinction — `None`
+        // versus a change with no text — is pinned by `aRowWithNoDigestIsStillARow`.
+        digest.kind = ConversationDigest::Kind::None;
+        digest.seq.reset();
+        digest.actor = Actor{};
+    }
+
+    return digest;
+}
+
 /// `read_state` is joined in C++ rather than in SQL.
 ///
 /// Schema §3.1 says the inbox query spans two databases and therefore "CANNOT be a
@@ -267,11 +418,76 @@ QList<ConversationSummary> StoreConversationSource::conversations() const
         }
     }
 
+    // The digest, on the same connection. It reuses the ACL answers
+    // `visibleSeqFor` already gave above rather than re-querying them, because the bound is
+    // per conversation and per actor and must be the *same* number the view was decided by.
+    //
+    // §7.3 is the reason this is here and not in the list model: what an actor may see is an
+    // ACL fact, and an ACL fact computed in a widget is T-206's bug waiting to happen.
+    fillDigests(db, rows);
+
     // Unread last, once per row: §6's comparison against this device's cursor.
     for (ConversationSummary &summary : rows)
         summary.unread = m_local.isUnreadIn(m_actor, summary.id, summary.lastActivity);
 
     return rows;
+}
+
+void StoreConversationSource::fillDigests(const QSqlDatabase &db,
+                                          QList<ConversationSummary> &rows) const
+{
+    if (rows.isEmpty() || !db.isValid())
+        return;
+
+    // One `VALUES` row per conversation: the id, and the highest seq this actor may see in
+    // it. A conversation with no visible event contributes no pair at all — `visibleSeqFor`
+    // answering nullopt is §3.1 saying "not visible", and listing it with a ceiling of zero
+    // would turn "you may not see this" into "you may see nothing yet", which are different
+    // rows with different reasons.
+    //
+    // The ceilings are held rather than re-asked when binding, because `visibleSeqFor` is a
+    // query and the digest must be bounded by *the same answer* the view was decided by. Two
+    // calls means two chances to bound a conversation by a number that is no longer true.
+    QByteArray pairs;
+    QHash<QString, int> indexOfConversation;
+    QHash<QString, Seq> ceilingByConversation;
+    for (int row = 0; row < rows.size(); ++row) {
+        const std::optional<Seq> visible = visibleSeqFor(rows.at(row).id);
+        if (!visible.has_value())
+            continue;
+        pairs += pairs.isEmpty() ? QByteArrayLiteral("(") : QByteArrayLiteral(",(");
+        pairs += QByteArrayLiteral("?,?");
+        pairs += QByteArrayLiteral(")");
+        indexOfConversation.insert(rows.at(row).id.value, row);
+        ceilingByConversation.insert(rows.at(row).id.value, *visible);
+    }
+    if (ceilingByConversation.isEmpty())
+        return;
+
+    QSqlQuery query(db);
+    query.prepare(QString::fromUtf8(kDigestQuery).replace("%1", pairs));
+    for (int row = 0; row < rows.size(); ++row) {
+        const QString id = rows.at(row).id.value;
+        if (!ceilingByConversation.contains(id))
+            continue;
+        query.addBindValue(id);
+        bindSeq(query, ceilingByConversation.value(id));
+    }
+
+    if (!query.exec()) {
+        m_error = QStringLiteral("digest query failed: %1").arg(query.lastError().text());
+        return;
+    }
+
+    while (query.next()) {
+        const int row = indexOfConversation.value(query.value(0).toString(), -1);
+        if (row < 0)
+            continue; // a conversation no longer listed; the rows were rebuilt under us
+        rows[row].digest = digestForEvent(query.value(2).toByteArray(),
+                                          query.value(3).toByteArray(),
+                                          query.value(4).toByteArray(),
+                                          query.value(1).toLongLong());
+    }
 }
 
 std::optional<ConversationView> StoreConversationSource::conversation(const ConversationId &id) const

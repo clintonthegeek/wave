@@ -14,7 +14,11 @@ class QListView;
 namespace Wave
 {
 
+class ConversationListDelegate;
 class ConversationListModel;
+
+/// One row of the list, as painted.
+struct ConversationRow;
 
 /// The middle pane: the conversation list and the inbox.
 ///
@@ -67,6 +71,37 @@ public:
     /// this is what a user sees; a test asserts the second.
     QString renderedHeading() const;
 
+    /// The row at `row`, as painted, at the width the view actually granted.
+    ///
+    /// "As painted" is the whole claim, and it is why this asks the *delegate* rather than
+    /// building a `ConversationRow` itself: a test that built its own would be testing
+    /// `ConversationRowLayout` and never the widget. Empty when `row` is out of range or when
+    /// the view has not been laid out — the second case is why a caller that means to read what
+    /// is on screen has to show the window and give the event loop a turn first, which is
+    /// `ONBOARDING.md` § Traps, first item, exactly.
+    std::optional<ConversationRow> renderedRow(int row) const;
+
+    /// The height the view granted `row`, which is the height it is drawn at.
+    ///
+    /// From the view rather than from the delegate's `sizeHint`, because the question is what
+    /// is on screen and the view is what puts it there. `-1` for a row that is not there.
+    int renderedRowHeight(int row) const;
+
+    /// The list view itself.
+    ///
+    /// Exposed for one reason: a test that wants to paint through the delegate needs the widget
+    /// the delegate is installed on, and reaching it through `findChild` by object name would be
+    /// the widget-tree-by-string approach `ONBOARDING.md` § Traps warns about. Read-only use —
+    /// a test that selected or scrolled from here would be testing Qt.
+    QListView *listView() const { return m_view; }
+
+    /// Whether the view believes every row is the same height.
+    ///
+    /// Exposed because it is a load-bearing coupling rather than a preference, and a flag is
+    /// not visible in a screenshot: `uniformItemSizes` on makes a two-line title clipped and a
+    /// one-line title padded, and every test that counts rows stays green.
+    bool rowsAreUniformlySized() const;
+
 Q_SIGNALS:
     /// A row was activated by the user. Empty id when the open conversation is no
     /// longer in the list and the pane cleared itself, which the right pane must
@@ -96,6 +131,9 @@ private:
 
     QLabel *m_heading = nullptr;
     QListView *m_view = nullptr;
+    /// The delegate that paints each row. Held so the pane can answer "what does this row show"
+    /// by asking the thing that draws it.
+    ConversationListDelegate *m_delegate = nullptr;
     ConversationListModel *m_model = nullptr;
     std::optional<ConversationId> m_current;
     /// Whether the pane is reacting to its own `setCurrentConversation`. Without

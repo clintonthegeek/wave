@@ -5,6 +5,7 @@
 #include "wave/LocalStore.h"
 
 #include <QObject>
+#include <QSqlDatabase>
 #include <QString>
 
 namespace Wave
@@ -107,6 +108,15 @@ private:
     /// non-participant, and it is what keeps a conversation out of the list entirely
     /// rather than present and greyed.
     std::optional<Seq> visibleSeqFor(const ConversationId &conversation) const;
+
+    /// Fills each row's digest: the newest event in each conversation, bounded by what this
+    /// actor may see in *that* conversation.
+    ///
+    /// Out of line and named because it is the one piece of `conversations()` that has a rule
+    /// rather than a query: the bound is per conversation, it comes from `visibleSeqFor`, and
+    /// a version that applied one conversation's ceiling to another would describe events this
+    /// actor has no right to read. §7.3 is why it is here rather than in the list model.
+    void fillDigests(const QSqlDatabase &db, QList<ConversationSummary> &rows) const;
 
     EventStore &m_store;
     LocalTransport *m_transport;

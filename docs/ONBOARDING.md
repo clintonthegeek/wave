@@ -38,8 +38,8 @@ The three things a newcomer most often gets wrong:
 
 **Stage 0 complete. Stage 1 in progress.** The open wave is a document (ADR 0008):
 paragraphs, hover chrome, insert-below, replies that collapse, a quiet line at the
-end of the thread, and a participant header that is a face strip. **Next: T-115**, the
-digest list.
+end of the thread, a participant header that is a face strip, and a wave list that is a
+digest of the newest change each actor may see. **Next: T-116**, Done and archive.
 
 ```bash
 cmake --preset dev
@@ -47,7 +47,7 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-9/9 targets pass; shell 139 + store-source 35 + event-log 40 + foundation 31 + seams 13 +
+9/9 targets pass; shell 153 + store-source 45 + event-log 40 + foundation 31 + seams 13 +
 mainwindow 6 QtTest results, none skipped. Dev and release both build.
 
 ## Reading order

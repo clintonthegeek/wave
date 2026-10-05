@@ -25,6 +25,8 @@ set(waveshell_PRIVATE_HEADERS
     src/NavigationSectionsModel.h
     src/ConversationListPane.h
     src/ConversationListModel.h
+    src/ConversationListDelegate.h
+    src/ConversationRow.h
     src/ConversationPane.h
     src/ConversationBody.h
     src/ParticipantIdentity.h
@@ -46,6 +48,8 @@ add_library(waveshell STATIC
     src/NavigationSectionsModel.cpp
     src/ConversationListPane.cpp
     src/ConversationListModel.cpp
+    src/ConversationListDelegate.cpp
+    src/ConversationRow.cpp
     src/ConversationPane.cpp
     src/ConversationBody.cpp
     src/ConversationComposer.cpp
