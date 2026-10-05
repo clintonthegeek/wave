@@ -76,10 +76,16 @@ struct Rejected
         ConversationExists,   // §4.1 precondition
         BlockAlreadyExists,   // §4.0 precondition, `insert` only
         BlockMissing,         // §4.6, §4.7, §4.8 precondition
-        BlockDeleted,         // §4.6, §4.7 precondition
+        BlockDeleted,         // §4.6, §4.7 precondition, and §4.5's new-anchor rule
         ThreadMissing,        // §4.5 precondition, `parent_thread_id` given
         NamedBlockMissing,    // §4.5.2, the neighbour a position intent names
         StaleRevision,        // §4.6, `expected_revision` no longer current
+        MalformedIdentifier,  // §7.1, an identifier that is not the §1.1 shape
+        MalformedPayload,     // §4.0, an unknown or missing field, or a bad one-of
+        AmbiguousTarget,      // §4.5, not exactly one of parent_thread_id/anchor_block_id
+        UnregisteredFormat,   // §4.5.3, a `body_format` outside the closed registry
+        DuplicateEvent,       // §7.1, `event_by_id` already holds these exact bytes
+        NotAMember,           // §4.4, removing somebody who is not a current member
     };
 
     Reason reason = Reason::StaleRevision;

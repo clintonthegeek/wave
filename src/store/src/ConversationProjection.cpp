@@ -1,0 +1,552 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "wave/Bind.h"
+#include "wave/ConversationProjection.h"
+
+#include "wave/Canonical.h"
+#include "wave/OrderKeys.h"
+#include "wave/Schema.h"
+
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QStringList>
+#include <QVariant>
+
+#include <algorithm>
+#include <variant>
+
+namespace Wave
+{
+
+namespace
+{
+
+constexpr auto kRootThread = "root";
+
+/// The row every conversation has, spelled once. §4.5.1 and §1.1 both call it
+/// `root` and both mean it literally.
+ThreadId rootThread()
+{
+    return ThreadId{QString::fromLatin1(kRootThread)};
+}
+
+Seq higher(Seq a, Seq b)
+{
+    return a.value >= b.value ? a : b;
+}
+
+/// Writes only the rows a fold actually changed.
+///
+/// The alternative — rewriting a whole thread's blocks after every event — is
+/// quadratic in the length of the log, and this store's whole reason for existing
+/// is that the log can be long. Rows are only ever inserted or updated and never
+/// removed: a tombstone is a row with `deleted = 1` (§4.8), and nothing else
+/// disappears from a projection.
+template<typename T, typename Binder>
+void syncRows(QSqlDatabase &db,
+              const QByteArray &table,
+              const QByteArray &columns,
+              const QHash<QString, T> &before,
+              const QHash<QString, T> &after,
+              Binder bind)
+{
+    for (auto it = after.cbegin(); it != after.cend(); ++it) {
+        if (before.value(it.key()) == it.value()) {
+            continue;
+        }
+        const int fieldCount = int(std::count(columns.cbegin(), columns.cend(), ',')) + 1;
+        QStringList placeholders;
+        placeholders.reserve(fieldCount);
+        for (int i = 0; i < fieldCount; ++i) {
+            placeholders.append(QStringLiteral("?"));
+        }
+        QSqlQuery query(db);
+        query.prepare(QStringLiteral("INSERT OR REPLACE INTO %1 (%2) VALUES (%3)")
+                          .arg(QString::fromUtf8(table),
+                               QString::fromUtf8(columns),
+                               placeholders.join(QLatin1Char(','))));
+        bind(query, it.key(), it.value());
+        query.exec();
+    }
+}
+
+/// `block_contributor` is keyed by (block_id, actor), so a contributor whose
+/// `last_seq` moved is an update rather than a second row. Replacing one block's
+/// rows is the simple correct thing, and a projection table is allowed to be
+/// rewritten.
+void syncContributors(QSqlDatabase &db,
+                      const QHash<QString, QList<ContributorProjection>> &before,
+                      const QHash<QString, QList<ContributorProjection>> &after)
+{
+    QSqlQuery query(db);
+    for (auto it = after.cbegin(); it != after.cend(); ++it) {
+        if (before.value(it.key()) == it.value()) {
+            continue;
+        }
+        query.prepare(QStringLiteral("DELETE FROM block_contributor WHERE block_id = ?"));
+        query.addBindValue(it.key());
+        query.exec();
+        for (const auto &row : it.value()) {
+            query.prepare(QStringLiteral(
+                "INSERT INTO block_contributor (block_id, actor, first_seq, last_seq)"
+                " VALUES (?, ?, ?, ?)"));
+            query.addBindValue(it.key());
+            query.addBindValue(row.actor.address);
+            query.addBindValue(static_cast<qlonglong>(row.firstSeq.value));
+            query.addBindValue(static_cast<qlonglong>(row.lastSeq.value));
+            query.exec();
+        }
+    }
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// ProjectionState
+// ---------------------------------------------------------------------------
+
+const ThreadProjection *ProjectionState::thread(const ThreadId &id) const
+{
+    const auto it = threads.constFind(id.value);
+    return it == threads.cend() ? nullptr : &it.value();
+}
+
+const BlockProjection *ProjectionState::block(const BlockId &id) const
+{
+    const auto it = blocks.constFind(id.value);
+    return it == blocks.cend() ? nullptr : &it.value();
+}
+
+const ParticipantProjection *ProjectionState::participant(const Actor &actor) const
+{
+    const auto it = participants.constFind(actor.address);
+    return it == participants.cend() ? nullptr : &it.value();
+}
+
+ThreadId ProjectionState::threadIdFor(const std::optional<ThreadId> &parent,
+                                      const std::optional<BlockId> &anchor)
+{
+    // §4.5.1: an anchor names the thread, derived from the block id so replicas
+    // agree without coordinating and a reply thread outlives its anchor. Exactly
+    // one of the two is non-null (HostValidator enforces §4.5's precondition), so
+    // the fallback is a malformed operation rather than a case with a meaning.
+    if (anchor) {
+        return Canonical::threadIdForAnchor(*anchor);
+    }
+    if (parent) {
+        return *parent;
+    }
+    return rootThread();
+}
+
+QList<BlockId> ProjectionState::threadOrder(const ThreadId &id) const
+{
+    QList<BlockId> ordered;
+    for (auto it = blocks.cbegin(); it != blocks.cend(); ++it) {
+        if (it.value().thread == id) {
+            ordered.append(BlockId{it.key()});
+        }
+    }
+    // Schema §1.5: `ORDER BY sort_key, block_id COLLATE BINARY`. The tiebreak is not
+    // decoration — §1.2 requires `(sort_key, block_id)` to be a total order so two
+    // replicas cannot disagree about where equal keys put a block.
+    std::sort(ordered.begin(), ordered.end(), [this](const BlockId &a, const BlockId &b) {
+        const auto &lhs = blocks.value(a.value);
+        const auto &rhs = blocks.value(b.value);
+        if (lhs.sortKey != rhs.sortKey) {
+            return lhs.sortKey < rhs.sortKey;
+        }
+        return a.value < b.value;
+    });
+    return ordered;
+}
+
+QList<ThreadId> ProjectionState::visibleThreads() const
+{
+    QList<ThreadId> ids;
+    ids.reserve(threads.size());
+    for (auto it = threads.cbegin(); it != threads.cend(); ++it) {
+        ids.append(it.value().id);
+    }
+    // §4.8: an emptied thread is discarded by the read model. The row survives,
+    // because a live anchor may still name it and §1.4's tombstone policy exists
+    // so anchored things keep resolving.
+    std::sort(ids.begin(), ids.end(), [](const ThreadId &a, const ThreadId &b) {
+        return a.value < b.value;
+    });
+    ids.erase(std::remove_if(ids.begin(), ids.end(), [this](const ThreadId &id) {
+                  return threadOrder(id).isEmpty();
+              }),
+              ids.end());
+    return ids;
+}
+
+bool ProjectionState::wouldCycle(const BlockId &moved, const ThreadId &target) const
+{
+    const BlockProjection *row = block(moved);
+    if (row == nullptr) {
+        return false;
+    }
+    // §4.7: "A block being moved may not be an ancestor of its new parent thread."
+    // The block's own thread is its anchor block's thread, so walking up from the
+    // target thread answers exactly that question.
+    ThreadId at = target;
+    int guard = 0;
+    while (!at.isNull() && guard++ <= threads.size() + 1) {
+        if (at == row->thread) {
+            return true;
+        }
+        const ThreadProjection *parentThread = thread(at);
+        if (parentThread == nullptr || !parentThread->anchorBlock) {
+            return false;
+        }
+        const BlockProjection *anchor = block(*parentThread->anchorBlock);
+        if (anchor == nullptr) {
+            return false;
+        }
+        at = anchor->thread;
+    }
+    return false;
+}
+
+QByteArray ProjectionState::resolveIntent(const ThreadId &thread,
+                                          const std::optional<InsertIntent> &intent) const
+{
+    const QList<BlockId> ordered = threadOrder(thread);
+    if (ordered.isEmpty()) {
+        return OrderKeys::first();
+    }
+    const auto keyOf = [this, &ordered](qsizetype at) { return blocks.value(ordered.at(at).value).sortKey.bytes(); };
+
+    // §4.5.2 and CE-1 rule 6a: an absent intent means the end of the thread, which
+    // is what a plain "say something" submission is.
+    if (!intent || intent->kind() == InsertIntent::Kind::End) {
+        return OrderKeys::between(keyOf(ordered.size() - 1), QByteArray());
+    }
+
+    const qsizetype at = ordered.indexOf(intent->neighbour());
+    // §4.5.2 requires the named block to exist in the same thread and not be
+    // deleted; HostValidator rejects it at admission. The fallbacks here exist so
+    // that the fold stays total on a state built by something other than the
+    // store, and they are deterministic, which is all purity requires.
+    const BlockProjection *named = at >= 0 ? block(intent->neighbour()) : nullptr;
+    if (named == nullptr || named->deleted || named->thread != thread) {
+        return OrderKeys::between(keyOf(ordered.size() - 1), QByteArray());
+    }
+    if (intent->kind() == InsertIntent::Kind::After) {
+        return OrderKeys::between(keyOf(at), at + 1 < ordered.size() ? keyOf(at + 1) : QByteArray());
+    }
+    return OrderKeys::between(at > 0 ? keyOf(at - 1) : QByteArray(), keyOf(at));
+}
+
+// ---------------------------------------------------------------------------
+// The fold
+// ---------------------------------------------------------------------------
+
+ProjectionState fold(const ProjectionState &before, const Event &event)
+{
+    ProjectionState after = before;
+    const Seq seq = event.seq;
+    // §5: the high-water mark is the highest applied seq, not an independent field.
+    after.seqHighWater = higher(after.seqHighWater, seq);
+    after.committedSeq = higher(after.committedSeq, seq);
+
+    std::visit(
+        [&after, &event, seq](const auto &payload) {
+            using T = std::decay_t<decltype(payload)>;
+            if constexpr (std::is_same_v<T, CreateConversation>) {
+                // §4.1: identity is created here and never changed again (schema §0
+                // rule 2). `recorded_at` is the host clock, which §2 makes the
+                // authoritative one — a creation time from a client clock would put
+                // a conversation in the wrong order in any list sorted by date.
+                after.conversation = payload.conversation;
+                after.host = payload.host;
+                after.creator = event.actor;
+                after.createdAt = event.recordedAt;
+                after.title = payload.title;
+                after.threads.insert(rootThread().value,
+                                     ThreadProjection{rootThread(), std::nullopt, seq});
+                after.participants.insert(
+                    event.actor.address,
+                    ParticipantProjection{event.actor, Role::Owner, seq, std::nullopt});
+            } else if constexpr (std::is_same_v<T, RenameConversation>) {
+                // §4.2: last write wins by seq. Renaming is not concurrently
+                // editable and does not pretend to be.
+                after.title = payload.title;
+            } else if constexpr (std::is_same_v<T, AddParticipant>) {
+                // §4.3 replay is "idempotent by (participant): re-adding sets the role
+                // again". `joined_seq` therefore tracks the *latest* join, and a
+                // re-add revives the row by clearing `left_seq` — the schema keeps
+                // one row per (conversation, actor), so the history of leaving is
+                // overwritten by the fact of returning, which is what a member means.
+                after.participants.insert(payload.participant.address,
+                                          ParticipantProjection{payload.participant,
+                                                               payload.role,
+                                                               seq,
+                                                               std::nullopt});
+            } else if constexpr (std::is_same_v<T, RemoveParticipant>) {
+                auto it = after.participants.find(payload.participant.address);
+                if (it == after.participants.end()) {
+                    // §4.4 requires a current member, so the store never admits this.
+                    // Recording it anyway keeps the fold total; the role is a
+                    // placeholder for a membership that never existed.
+                    after.participants.insert(payload.participant.address,
+                                              ParticipantProjection{payload.participant,
+                                                                   Role::Participant,
+                                                                   seq,
+                                                                   Seq{seq.value}});
+                } else {
+                    it->leftSeq = seq;
+                }
+            } else if constexpr (std::is_same_v<T, InsertBlock>) {
+                const ThreadId threadId =
+                    ProjectionState::threadIdFor(payload.parentThread, payload.anchorBlock);
+                if (!after.threads.contains(threadId.value)) {
+                    // §4.5.1: the reply thread for an anchor is created implicitly.
+                    after.threads.insert(threadId.value,
+                                         ThreadProjection{threadId, payload.anchorBlock, seq});
+                }
+                BlockProjection row;
+                row.id = payload.block;
+                row.thread = threadId;
+                row.sortKey = SortKey::adoptAsHostGenerated(
+                    after.resolveIntent(threadId, payload.positionIntent));
+                row.body = payload.body;
+                row.bodyFormat = payload.bodyFormat;
+                row.attrsJson = Canonical::attrsJson(payload.attrs);
+                // §4.5: "Authors come from the log, not from the block."
+                row.author = event.actor;
+                row.revision = FirstRevision;
+                row.deleted = false;
+                row.createdSeq = seq;
+                row.lastChangedSeq = seq;
+                after.blocks.insert(payload.block.value, row);
+                after.contributors.insert(payload.block.value,
+                                          QList<ContributorProjection>{
+                                              ContributorProjection{event.actor, seq, seq}});
+            } else if constexpr (std::is_same_v<T, ReplaceBody>) {
+                auto it = after.blocks.find(payload.block.value);
+                if (it != after.blocks.end()) {
+                    it->body = payload.body;
+                    it->bodyFormat = payload.bodyFormat;
+                    // §4.6: increments revision, updates last_changed_seq, folds the
+                    // actor into the contributor set. Nothing else moves: a body is
+                    // not a place in a thread.
+                    it->revision = Revision{it->revision.value + 1};
+                    it->lastChangedSeq = seq;
+                }
+                auto &list = after.contributors[payload.block.value];
+                auto existing =
+                    std::find_if(list.begin(), list.end(), [&event](const ContributorProjection &row) {
+                        return row.actor == event.actor;
+                    });
+                if (existing == list.cend()) {
+                    list.append(ContributorProjection{event.actor, seq, seq});
+                } else {
+                    existing->lastSeq = seq;
+                }
+            } else if constexpr (std::is_same_v<T, MoveBlock>) {
+                const ThreadId threadId =
+                    ProjectionState::threadIdFor(payload.parentThread, payload.anchorBlock);
+                if (!after.threads.contains(threadId.value)) {
+                    after.threads.insert(threadId.value,
+                                         ThreadProjection{threadId, payload.anchorBlock, seq});
+                }
+                auto it = after.blocks.find(payload.block.value);
+                if (it != after.blocks.end()) {
+                    it->thread = threadId;
+                    it->sortKey =
+                        SortKey::adoptAsHostGenerated(after.resolveIntent(threadId, payload.positionIntent));
+                    // §4.7: revision is deliberately NOT incremented. A move changes
+                    // structure, and conflating the two would make an unrelated
+                    // concurrent body edit collide with a move. Author, body and
+                    // contributors are untouched for the same reason.
+                    it->lastChangedSeq = seq;
+                }
+            } else if constexpr (std::is_same_v<T, SetDeleted>) {
+                auto it = after.blocks.find(payload.block.value);
+                if (it != after.blocks.end()) {
+                    it->deleted = payload.deleted;
+                    // §4.8: content is retained, not erased. That is what lets anything
+                    // anchored to the block keep resolving, and it is what makes the
+                    // inverse a flag flip.
+                    it->lastChangedSeq = seq;
+                }
+            }
+        },
+        event.operation);
+
+    return after;
+}
+
+// ---------------------------------------------------------------------------
+// ConversationProjection
+// ---------------------------------------------------------------------------
+
+QList<QByteArray> ConversationProjection::projectionTables()
+{
+    // Schema §1.4's five projection tables. `conversation` is absent because it is
+    // identity, not a projection; `event` is absent because it is canonical.
+    return {QByteArrayLiteral("conversation_state"),
+            QByteArrayLiteral("thread"),
+            QByteArrayLiteral("block"),
+            QByteArrayLiteral("block_contributor"),
+            QByteArrayLiteral("participant")};
+}
+
+ConversationProjection::ConversationProjection(QSqlDatabase database, ProjectionState state)
+    : m_database(std::move(database))
+    , m_live(m_database.isValid())
+    , m_state(std::move(state))
+{
+}
+
+ConversationProjection ConversationProjection::throwaway(ProjectionState state)
+{
+    return ConversationProjection(QSqlDatabase(), std::move(state));
+}
+
+ProjectionState ConversationProjection::replayTo(const EventStore &store,
+                                                const ConversationId &conversation,
+                                                Seq toSeq)
+{
+    // §9.2: the projection as of any seq, without touching the live one. There is
+    // no connection, no transaction and no statement here that writes anything —
+    // the live projection is unharmed because there is nothing here that could
+    // reach it.
+    ProjectionState state;
+    for (const auto &event : store.eventsAfter(conversation, NoSeq)) {
+        if (event.seq.value > toSeq.value) {
+            break;
+        }
+        state = fold(state, event);
+    }
+    return state;
+}
+
+ProjectionState ConversationProjection::apply(const Event &event)
+{
+    const ProjectionState before = m_state;
+    m_state = fold(before, event);
+    if (!m_live) {
+        return m_state;
+    }
+
+    auto &db = m_database;
+    syncRows(db,
+             QByteArrayLiteral("thread"),
+             QByteArrayLiteral("thread_id, conversation_id, anchor_block_id, created_seq"),
+             before.threads,
+             m_state.threads,
+             [this](QSqlQuery &query, const QString &, const ThreadProjection &row) {
+                 query.addBindValue(row.id.value);
+                 query.addBindValue(m_state.conversation.value);
+                 if (row.anchorBlock) {
+                     query.addBindValue(row.anchorBlock->value);
+                 } else {
+                     query.addBindValue(QVariant());
+                 }
+                 query.addBindValue(static_cast<qlonglong>(row.createdSeq.value));
+             });
+
+    syncRows(db,
+             QByteArrayLiteral("block"),
+             QByteArrayLiteral("block_id, conversation_id, thread_id, sort_key, body, body_format,"
+                               " attrs, author, revision, deleted, created_seq, last_changed_seq"),
+             before.blocks,
+             m_state.blocks,
+             [this](QSqlQuery &query, const QString &, const BlockProjection &row) {
+                 query.addBindValue(row.id.value);
+                 query.addBindValue(m_state.conversation.value);
+                 query.addBindValue(row.thread.value);
+                 query.addBindValue(QString::fromUtf8(row.sortKey.bytes()));
+                 query.addBindValue(row.body);
+                 query.addBindValue(row.bodyFormat.id());
+                 query.addBindValue(QString::fromUtf8(row.attrsJson));
+                 query.addBindValue(row.author.address);
+                 query.addBindValue(static_cast<qlonglong>(row.revision.value));
+                 query.addBindValue(row.deleted ? 1 : 0);
+                 query.addBindValue(static_cast<qlonglong>(row.createdSeq.value));
+                 query.addBindValue(static_cast<qlonglong>(row.lastChangedSeq.value));
+             });
+
+    syncContributors(db, before.contributors, m_state.contributors);
+
+    syncRows(db,
+             QByteArrayLiteral("participant"),
+             QByteArrayLiteral("conversation_id, actor, role, joined_seq, left_seq"),
+             before.participants,
+             m_state.participants,
+             [this](QSqlQuery &query, const QString &, const ParticipantProjection &row) {
+                 query.addBindValue(m_state.conversation.value);
+                 query.addBindValue(row.actor.address);
+                 query.addBindValue(roleId(row.role));
+                 query.addBindValue(static_cast<qlonglong>(row.joinedSeq.value));
+                 if (row.leftSeq) {
+                     bindOptionalSeq(query, row.leftSeq);
+                 } else {
+                     query.addBindValue(QVariant());
+                 }
+             });
+
+    writeConversationState();
+    return m_state;
+}
+
+ProjectionState ConversationProjection::applyAll(const QList<Event> &events)
+{
+    for (const auto &event : events) {
+        apply(event);
+    }
+    return m_state;
+}
+
+bool ConversationProjection::rebuild(const EventStore &store, const ConversationId &conversation)
+{
+    if (!m_live) {
+        return false;
+    }
+    auto &db = m_database;
+
+    // The view references `block`, and a dropped table leaves a view that cannot be
+    // used. Dropping and recreating both is the only ordering SQLite accepts.
+    QSqlQuery query(db);
+    query.exec(QStringLiteral("DROP VIEW IF EXISTS thread_order"));
+    for (const auto &table : projectionTables()) {
+        if (!query.exec(QStringLiteral("DROP TABLE IF EXISTS %1").arg(QString::fromUtf8(table)))) {
+            return false;
+        }
+    }
+    // Through `Schema::applyDdl`, because these are multi-statement scripts and a
+    // query object will only run one statement at a time.
+    if (!Schema::applyDdl(query, Schema::waveDbDdl())) {
+        return false;
+    }
+    if (!Schema::applyDdl(query, Schema::threadOrderViewDdl())) {
+        return false;
+    }
+
+    // Replay from seq 1 (§5). The `conversation` row is untouched, so the foreign
+    // keys from the projection tables have something to point at.
+    m_state = ProjectionState();
+    for (const auto &event : store.eventsAfter(conversation, NoSeq)) {
+        apply(event);
+    }
+    return true;
+}
+
+void ConversationProjection::writeConversationState()
+{
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral(
+        "INSERT INTO conversation_state (conversation_id, title, seq_high_water, committed_seq)"
+        " VALUES (?, ?, ?, ?)"
+        " ON CONFLICT(conversation_id) DO UPDATE SET title = excluded.title,"
+        " seq_high_water = excluded.seq_high_water, committed_seq = excluded.committed_seq"));
+    query.addBindValue(m_state.conversation.value);
+    query.addBindValue(m_state.title);
+    query.addBindValue(static_cast<qlonglong>(m_state.seqHighWater.value));
+    query.addBindValue(static_cast<qlonglong>(m_state.committedSeq.value));
+    query.exec();
+}
+
+} // namespace Wave

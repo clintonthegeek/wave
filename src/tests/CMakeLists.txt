@@ -31,3 +31,11 @@ endif()
 target_include_directories(tst_mainwindow PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 add_test(NAME tst_mainwindow COMMAND tst_mainwindow)
 set_tests_properties(tst_mainwindow PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# The protocol conformance suite (spec §11). Needs the store, since that is
+# where the event log and the reducer live.
+add_executable(tst_eventlog tst_eventlog.cpp)
+target_link_libraries(tst_eventlog PRIVATE Wave::Store Qt6::Sql Qt6::Test)
+target_sources(tst_eventlog PRIVATE ${CMAKE_SOURCE_DIR}/src/store/src/OrderKeys.cpp)
+add_test(NAME tst_eventlog COMMAND tst_eventlog)
+set_tests_properties(tst_eventlog PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

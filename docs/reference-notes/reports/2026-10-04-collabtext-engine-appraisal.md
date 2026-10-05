@@ -307,6 +307,16 @@ Release → `Built target collabtext`. **Qt 6.11 compatibility confirmed.**
 
 ## 9. The `roadmap/reliability-v2` branch
 
+> **Corrected 2026-10-04, after the maintainers replied.** The table below
+> overstates what the branch delivers. Their words: *"V03 contains unsafe GC by
+> making it inert; P03 adds the correct coverage intersection; P04/P05 provide
+> strict-reader and semantic-validation **foundations**. These tasks do not yet
+> amount to a complete codec, save, or reclamation guarantee."* So "complete" below
+> means "this specific defect is addressed", not "this area is finished". They also
+> added `IdList::try_anchor_of` with a typed miss and made the assertion path
+> checked under P05 — the UB I flagged in §4 is fixed on the branch. Read the
+> statuses as narrow, not as green.
+
 An initial read suggested findings F1–F7 were unfixed. **That was incomplete.**
 `roadmap/reliability-v2` is **34 commits ahead of `master`, 0 behind**, based
 exactly on `046d375` — our HEAD. Cross-checking

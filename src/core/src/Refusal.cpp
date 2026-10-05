@@ -41,6 +41,18 @@ QString rejectionReasonId(Rejected::Reason reason)
         return QStringLiteral("named-block-missing");
     case Rejected::Reason::StaleRevision:
         return QStringLiteral("stale-revision");
+    case Rejected::Reason::MalformedIdentifier:
+        return QStringLiteral("malformed-identifier");
+    case Rejected::Reason::MalformedPayload:
+        return QStringLiteral("malformed-payload");
+    case Rejected::Reason::AmbiguousTarget:
+        return QStringLiteral("ambiguous-target");
+    case Rejected::Reason::UnregisteredFormat:
+        return QStringLiteral("unregistered-format");
+    case Rejected::Reason::DuplicateEvent:
+        return QStringLiteral("duplicate-event");
+    case Rejected::Reason::NotAMember:
+        return QStringLiteral("not-a-member");
     }
     return QStringLiteral("rejected");
 }

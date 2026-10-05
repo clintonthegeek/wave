@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <QByteArray>
+
+#include <QSqlQuery>
+
+/// The DDL of docs/specs/0002-wave-0.1-sqlite-schema.md, transcribed.
+///
+/// This header exists so that "the schema is binding and verified against real
+/// SQLite" stays true: the statements below are the spec's statements, in the
+/// spec's order, with the spec's column names, and nothing here is a
+/// convenience rewrite of them. A schema change is a spec amendment
+/// (schema §4), not an edit to a string.
+///
+/// Two things deliberately do **not** appear, because the spec says so:
+///
+///   * No `sequence` table. `(conversation_id, seq)` is the primary key of
+///     `event`, so seq uniqueness *is* the constraint, and a sequence table
+///     would be a second source of truth for a number the log already
+///     determines (schema §1.2).
+///   * No index on `occurred_at`. Ordering is by `seq`, never by time
+///     (protocol §2); an index here would invite the wrong query.
+///
+/// `block_span` (§1.6) and the `local.db` tables (§2) are transcribed too, so
+/// that the database this code opens *is* the schema document rather than a
+/// subset of it. Nothing in the reducer writes `block_span`: no operation
+/// carries inline spans at stage 1, and schema §1.6 is explicit that it is a
+/// known, named contradiction of protocol §0 rule 2 until stage 4.
+namespace Wave
+{
+namespace Schema
+{
+
+/// Every CREATE statement for `wave.db`, in dependency order. Idempotent in the
+/// sense that it may be run against an existing database: each statement is
+/// `CREATE ... IF NOT EXISTS` so opening a store never destroys data.
+QByteArray waveDbDdl();
+
+/// The single view `wave.db` needs, verbatim from schema §3.2.
+QByteArray threadOrderViewDdl();
+
+/// Every CREATE statement for `local.db` (§2). Transcribed for the same reason
+/// and for the same fidelity; T-006 opens `wave.db` only, and `local.db` is
+/// read state and the snapshot cache — the non-canonical half.
+QByteArray localDbDdl();
+
+/// Executes a multi-statement DDL script.
+///
+/// `QSqlQuery::exec` refuses more than one statement at a time ("Unable to execute
+/// multiple statements at a time"), and every DDL this module produces is a script.
+/// So the script is split here, by a splitter that tracks single-quoted strings and
+/// `--` line comments — the schema contains both, and `CHECK (instr(id, '@') > 1)`
+/// has an apostrophe that must not open a string.
+///
+/// Returns false and leaves the failing statement's error on `query`.
+bool applyDdl(QSqlQuery &query, const QByteArray &ddl);
+
+} // namespace Schema
+} // namespace Wave

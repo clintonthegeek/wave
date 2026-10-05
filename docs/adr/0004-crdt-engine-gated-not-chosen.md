@@ -1,7 +1,12 @@
 # ADR 0004 — CRDT engine is gated, not chosen; collabtext pending named fixes
 
-**Status:** accepted · **Date:** 2026-10-04 · **Supersedes:**
+**Status:** superseded by [ADR 0005](0005-crdt-alternatives-rejected.md) · **Date:** 2026-10-04 · **Supersedes:**
 [ADR 0003](0003-crdt-not-ot.md) · **Affects:** stage 4, T-304, T-401
+
+> Its **integration rules and the CRDT-not-OT decision are retained** by ADR 0005.
+> What changed: Automerge, yrs and Loro were evaluated and rejected, and one claim
+> here was wrong — **Yjs was never available to us at all** (no C/C++/FFI path), so
+> the fallback has always been stage 2's `ReplaceBody`, not a different engine.
 
 ## What ADR 0003 got right and what it got wrong
 

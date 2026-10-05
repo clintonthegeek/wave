@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "wave/LocalTransport.h"
+
+#include "wave/Canonical.h"
+#include "wave/HostValidator.h"
+
+#include <QLoggingCategory>
+#include <QSqlDatabase>
+
+namespace Wave
+{
+
+namespace
+{
+Q_LOGGING_CATEGORY(lcLocalTransport, "wave.transport.local")
+}
+
+/// Deliberately a fixed clock until a caller sets one. A log assembled from a
+/// wall clock cannot be reproduced byte-for-byte, and §9.1's hash chain means a
+/// test that varies by a millisecond per run cannot assert on history hashes at
+/// all. A host that has no opinion about time yet (stage 1 has exactly one
+/// process and one user) says so rather than inventing an answer.
+static constexpr qint64 kUnsetHostClock = 0;
+
+LocalTransport::LocalTransport(EventStore &store, QObject *parent)
+    : WaveTransport(parent)
+    , m_store(store)
+    , m_connectionName(QStringLiteral("wave.localtransport.%1")
+                           .arg(reinterpret_cast<quintptr>(this), 0, 16))
+    , m_hostClock(kUnsetHostClock)
+{
+}
+
+LocalTransport::~LocalTransport()
+{
+    // Drop the projection cache before closing the connection Qt would otherwise
+    // warn about on teardown.
+    m_projections.clear();
+    if (QSqlDatabase::contains(m_connectionName)) {
+        {
+            QSqlDatabase db = QSqlDatabase::database(m_connectionName, /*open=*/false);
+            if (db.isOpen()) {
+                db.close();
+            }
+        }
+        QSqlDatabase::removeDatabase(m_connectionName);
+    }
+}
+
+QString LocalTransport::describe() const
+{
+    // Diagnostics only. Conversation-model code that branches on this has
+    // hard-coded a transport, which is the thing the seam exists to prevent.
+    return QStringLiteral("LocalTransport(%1)").arg(m_store.path());
+}
+
+QSqlDatabase LocalTransport::connection() const
+{
+    // Its own connection to the same file, deliberately. The store does not
+    // expose its handle, and that is right: §0 rule 1 says the log has one
+    // writer, and a second handle to it is a second writer waiting to happen. A
+    // projection is a cache over that log and gets its own connection to say so.
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, /*open=*/false);
+    if (!db.isOpen()) {
+        db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
+        db.setDatabaseName(m_store.path());
+        db.open();
+    }
+    return db;
+}
+
+ProjectionState LocalTransport::stateFor(const ConversationId &conversation)
+{
+    const auto it = m_projections.find(conversation.value);
+    if (it != m_projections.end()) {
+        return it->second->state();
+    }
+    // First sight of this conversation: build from the log rather than assume
+    // anything. A partially-applied projection would be worse than none, and §5
+    // makes replay the authority over anything cached.
+    return ConversationProjection::replayTo(m_store, conversation, m_store.lastSeq(conversation));
+}
+
+ConversationProjection &LocalTransport::projectionFor(const ConversationId &conversation)
+{
+    auto it = m_projections.find(conversation.value);
+    if (it == m_projections.end()) {
+        ProjectionState state =
+            ConversationProjection::replayTo(m_store, conversation, m_store.lastSeq(conversation));
+        it = m_projections.emplace(conversation.value,
+                                   std::make_unique<ConversationProjection>(connection(), std::move(state)))
+                 .first;
+    }
+    return *it->second;
+}
+
+QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const Actor &actor)
+{
+    QList<OperationOutcome> outcomes;
+    outcomes.reserve(batch.operations.size());
+
+    // Validate against a *working* state so that the third operation in a batch
+    // sees the first two's effects. §7.1 makes validation per-operation and
+    // commit all-or-nothing, and folding as we go is what lets a batch of three
+    // inserts be checked against a conversation that now contains two of them.
+    ProjectionState working = stateFor(batch.conversation);
+    QList<Event> staged;
+    staged.reserve(batch.operations.size());
+
+    for (const Operation &operation : batch.operations) {
+        const OperationOutcome outcome = HostValidator::validate(operation, actor, working);
+        outcomes.append(outcome);
+
+        if (const auto *rejected = std::get_if<Rejected>(&outcome)) {
+            // A rejection stops validation of the rest, because §7.1 commits
+            // all-or-nothing: there is nothing to be gained from diagnosing
+            // operation four when operation two has already lost the batch. The
+            // remaining operations still get an outcome, because the transport
+            // contract is one outcome per submitted operation, in order.
+            qCDebug(lcLocalTransport) << "batch halted at operation" << staged.size() << "reason" << rejected->detail;
+            break;
+        }
+
+        if (!std::holds_alternative<Applied>(outcome)) {
+            break;
+        }
+
+        Event event;
+        event.conversation = batch.conversation;
+        event.actor = actor;
+        event.operation = operation;
+        // `occurred_at` is a client clock and informational only (§2); the host
+        // stamps its own into `recorded_at` at append.
+
+        staged.append(event);
+        working = ConversationProjection::throwaway(working).apply(event);
+    }
+
+    // §7.1: commit all-or-nothing. Anything short of every-operation-applied
+    // commits nothing, and the batch is recorded so a retry gets this same
+    // answer rather than a fresh evaluation against a world that has moved.
+    if (!HostValidator::commits(outcomes) || staged.isEmpty()) {
+        return outcomes;
+    }
+
+    const BatchAppend appended = m_store.appendBatch(batch.batchId, actor, staged, m_hostClock);
+
+    if (!appended.appended) {
+        // The store refused. That is a host failure, not a client conflict: the
+        // operations were valid and the client may retry unchanged.
+        outcomes.clear();
+        for (int i = 0; i < batch.operations.size(); ++i) {
+            outcomes.append(Failed{QStringLiteral("appendBatch did not commit")});
+        }
+        return outcomes;
+    }
+
+    // Replace the provisional `Applied`s with the sequence numbers the store
+    // actually assigned. A repeat batch (§7.1) hands back the original
+    // assignments rather than re-evaluating, so this is the same either way.
+    for (int i = 0; i < appended.assignments.size() && i < outcomes.size(); ++i) {
+        outcomes[i] = appended.assignments.at(i);
+    }
+
+    // Only now does the live projection move. The store committed first, so a
+    // crash between the two loses a cache update rather than a log write.
+    projectionFor(batch.conversation).applyAll(staged);
+
+    announceAppended(batch.conversation, appended.firstSeq, appended.lastSeq);
+    return outcomes;
+}
+
+void LocalTransport::announceAppended(const ConversationId &conversation, Seq firstSeq, Seq lastSeq)
+{
+    if (m_subscriptions.isEmpty()) {
+        return;
+    }
+    const auto index = m_subscriptions.indexOf(conversation);
+    if (index < 0) {
+        return;
+    }
+
+    // Only tell a subscriber about what it has not already been told. A
+    // subscriber that received everything from seq 1 has no use for a second
+    // copy, and re-sending would make stage 5's reconnect sweep ambiguous.
+    const Seq alreadyDelivered = m_delivered.value(conversation.value, NoSeq);
+    if (lastSeq <= alreadyDelivered) {
+        return;
+    }
+
+    const Seq fromSeq = alreadyDelivered == NoSeq ? Seq(1) : Seq(alreadyDelivered.value + 1);
+    if (fromSeq > lastSeq) {
+        return;
+    }
+
+    const QList<Event> events = m_store.eventsAfter(conversation, Seq(fromSeq.value - 1));
+    const std::optional<HistoryHash> hash = m_store.historyHashAt(conversation, lastSeq);
+
+    m_delivered[conversation.value] = lastSeq;
+    Q_EMIT operationsDelivered(conversation, fromSeq, lastSeq, events, hash.value_or(HistoryHash{}));
+}
+
+void LocalTransport::submit(const OperationBatch &batch)
+{
+    if (!m_store.isOpen()) {
+        Q_EMIT batchResolved(batch.conversation,
+                             batch.batchId,
+                             QList<OperationOutcome>{Failed{QStringLiteral("store is not open")}});
+        return;
+    }
+
+    const QList<OperationOutcome> outcomes = admit(batch, m_actor);
+    Q_EMIT batchResolved(batch.conversation, batch.batchId, outcomes);
+}
+
+void LocalTransport::requestOperations(const ConversationId &conversation,
+                                       Seq afterSeq,
+                                       const HistoryExpectation &history)
+{
+    if (!m_store.isOpen()) {
+        return;
+    }
+
+    // §9.1: verify before delivering, and do not deliver at all if the caller's
+    // belief about the past disagrees with ours. A client that has lost its place
+    // must resynchronise from a snapshot or from zero — never by patching over
+    // the divergence.
+    if (history.verify) {
+        const std::optional<HistoryHash> served = m_store.historyHashAt(conversation, afterSeq);
+        const HistoryHash ours = served.value_or(HistoryHash{});
+        if (ours != history.expected) {
+            Q_EMIT historyMismatch(conversation, afterSeq, history.expected, ours);
+            return;
+        }
+    }
+
+    const Seq committed = m_store.committedSeq(conversation);
+    if (afterSeq >= committed) {
+        // Nothing new. Still emit, so a caller polling for "am I caught up" gets
+        // an answer rather than silence.
+        Q_EMIT operationsDelivered(conversation,
+                                   afterSeq,
+                                   afterSeq,
+                                   QList<Event>{},
+                                   m_store.historyHashAt(conversation, afterSeq).value_or(HistoryHash{}));
+        return;
+    }
+
+    const QList<Event> events = m_store.eventsAfter(conversation, afterSeq);
+    const Seq throughSeq = committed;
+    const HistoryHash hash = m_store.historyHashAt(conversation, throughSeq).value_or(HistoryHash{});
+
+    m_delivered[conversation.value] = throughSeq;
+    Q_EMIT operationsDelivered(conversation, afterSeq, throughSeq, events, hash);
+}
+
+void LocalTransport::subscribe(const ConversationId &conversation)
+{
+    // Idempotent, as the seam requires: subscribing twice must not produce two
+    // delivery streams.
+    if (m_subscriptions.contains(conversation)) {
+        return;
+    }
+    m_subscriptions.append(conversation);
+    m_delivered.insert(conversation.value, NoSeq);
+}
+
+void LocalTransport::unsubscribe(const ConversationId &conversation)
+{
+    m_subscriptions.removeAll(conversation);
+    m_delivered.remove(conversation.value);
+}
+
+} // namespace Wave

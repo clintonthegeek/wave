@@ -96,7 +96,11 @@ enum class AnchorAffinity : std::uint8_t {
 struct Anchor
 {
     BlockId block;
-    Position position;
+    /// Defaults to `Position::null()`, which §1 defines as "the whole block". A
+    /// member has to be default-initialisable for `Anchor` to be an aggregate at
+    /// all, and defaulting to the spec's own null case is the only value that is
+    /// correct here.
+    Position position = Position::null();
 
     friend bool operator==(const Anchor &, const Anchor &) = default;
 };

@@ -142,7 +142,10 @@ struct InsertBlock
     std::optional<BlockId> anchorBlock;
     std::optional<InsertIntent> positionIntent;
     QString body;
-    BodyFormat bodyFormat;
+    /// §4.5.3 registers `text/plain` as the plain-text format and `attrs` carries
+    /// block-level attributes for it, so it is the correct default for a member
+    /// that has to be default-initialisable.
+    BodyFormat bodyFormat = BodyFormat::textPlain();
     BlockAttrs attrs;
 };
 
@@ -158,7 +161,10 @@ struct ReplaceBody
     BlockId block;
     Revision expectedRevision;
     QString body;
-    BodyFormat bodyFormat;
+    /// §4.5.3 registers `text/plain` as the plain-text format and `attrs` carries
+    /// block-level attributes for it, so it is the correct default for a member
+    /// that has to be default-initialisable.
+    BodyFormat bodyFormat = BodyFormat::textPlain();
 };
 
 /// `block.move` (§4.7). Re-parents and/or re-orders. Structure, not content:

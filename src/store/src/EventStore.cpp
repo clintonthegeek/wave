@@ -1,0 +1,539 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "wave/EventStore.h"
+
+#include "wave/Schema.h"
+
+#include <QDateTime>
+#include <QSqlError>
+#include <QSqlQuery>
+
+#include <atomic>
+
+namespace Wave
+{
+
+namespace
+{
+
+QString uniqueConnectionName()
+{
+    // SQLite connections are a process-global namespace in Qt, and a test suite
+    // opens several stores at once. A name collision here would silently point
+    // two stores at one database, which is precisely the "two event logs" bug the
+    // design exists to prevent.
+    static std::atomic_uint counter{0};
+    return QStringLiteral("wave-store-%1").arg(counter.fetch_add(1));
+}
+
+} // namespace
+
+EventStore::EventStore(QString databasePath)
+    : m_path(std::move(databasePath))
+    , m_connectionName(uniqueConnectionName())
+{
+}
+
+EventStore::~EventStore()
+{
+    if (m_open) {
+        QSqlDatabase::database(m_connectionName, false).close();
+        m_open = false;
+    }
+    QSqlDatabase::removeDatabase(m_connectionName);
+}
+
+bool EventStore::exec(QSqlQuery &query, const QByteArray &sql)
+{
+    // The splitter lives with the DDL it exists for, so there is one implementation
+    // rather than two that can drift.
+    return Schema::applyDdl(query, sql);
+}
+
+std::optional<Failed> EventStore::open()
+{
+    if (m_open) {
+        return std::nullopt;
+    }
+
+    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
+    db.setDatabaseName(m_path);
+    if (!db.open()) {
+        return Failed{QStringLiteral("cannot open %1: %2").arg(m_path, db.lastError().text()), true};
+    }
+
+    QSqlQuery query(db);
+    // Foreign keys are off by default in SQLite, and the schema's foreign keys —
+    // including the deferred one from `event` onto `conversation`, which only
+    // means anything if something enforces it — would otherwise be decoration.
+    query.exec(QStringLiteral("PRAGMA foreign_keys = ON"));
+    query.exec(QStringLiteral("PRAGMA busy_timeout = 5000"));
+    query.exec(QStringLiteral("PRAGMA journal_mode = WAL"));
+
+    const QByteArray ddl =
+        Schema::waveDbDdl() + QByteArrayLiteral("\n") + Schema::threadOrderViewDdl();
+    // Not `query.exec(ddl)`: a query object refuses more than one statement at a
+    // time, and the schema is a script. `EventStore::exec` splits it.
+    if (!exec(query, ddl)) {
+        const QString detail = query.lastError().text();
+        db.close();
+        QSqlDatabase::removeDatabase(m_connectionName);
+        return Failed{QStringLiteral("cannot apply schema to %1: %2").arg(m_path, detail), false};
+    }
+
+    m_open = true;
+    return std::nullopt;
+}
+
+bool EventStore::isOpen() const
+{
+    return m_open;
+}
+
+// ---------------------------------------------------------------------------
+// Writes
+// ---------------------------------------------------------------------------
+
+StoreResult EventStore::append(Event event)
+{
+    if (!m_open) {
+        return Failed{QStringLiteral("store is not open"), true};
+    }
+    // §7.1 splits malformed from unauthorised: a malformed identifier is a
+    // rejection (the actor was entitled, the operation was simply wrong) and the
+    // actor is *not* checked for entitlement here — that is HostValidator's job
+    // and misreporting it as a rejection here would disclose that the conversation
+    // exists to someone who is not in it.
+    if (!Canonical::isWellFormed(event.conversation)) {
+        return Rejected{Rejected::Reason::MalformedIdentifier,
+                        QStringLiteral("conversation_id is not <32 lowercase hex>@<host>")};
+    }
+    if (!event.actor.isNull() && !Canonical::isWellFormed(event.actor)) {
+        return Rejected{Rejected::Reason::MalformedIdentifier,
+                        QStringLiteral("actor is not <username>@<host>")};
+    }
+
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.transaction()) {
+        return Failed{QStringLiteral("cannot begin: %1").arg(db.lastError().text()), true};
+    }
+
+    QSqlQuery query(db);
+    const Seq seq = Seq{lastSeq(event.conversation).value + 1};
+    event.seq = seq;
+    if (event.recordedAt == 0) {
+        event.recordedAt = QDateTime::currentMSecsSinceEpoch();
+    }
+    event.id = Canonical::eventId(event);
+
+    if (std::holds_alternative<CreateConversation>(event.operation)) {
+        if (!ensureIdentity(query, event)) {
+            const QString detail = query.lastError().text();
+            db.rollback();
+            return Failed{QStringLiteral("cannot record conversation identity: %1").arg(detail), false};
+        }
+    }
+
+    // The chain is computed from the row's own canonical bytes rather than from a
+    // second rendering of the event, so the hash and the stored bytes cannot
+    // disagree even in principle.
+    const HistoryHash previous =
+        seq.value == 1 ? Canonical::genesisHash()
+                       : historyHashAt(event.conversation, Seq{seq.value - 1})
+                             .value_or(Canonical::genesisHash());
+    const HistoryHash chain = Canonical::chainHash(previous, Canonical::eventBytes(event));
+
+    query.prepare(QStringLiteral(
+        "INSERT INTO event (conversation_id, seq, event_id, type, actor, occurred_at, recorded_at,"
+        " payload, prev_hash, history_hash, origin_host)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+    query.addBindValue(event.conversation.value);
+    query.addBindValue(static_cast<qlonglong>(seq.value));
+    query.addBindValue(event.id.value);
+    query.addBindValue(Canonical::operationTypeId(event.type()));
+    query.addBindValue(event.actor.address);
+    query.addBindValue(event.occurredAt);
+    query.addBindValue(event.recordedAt);
+    query.addBindValue(QString::fromUtf8(Canonical::payloadBytes(event.operation)));
+    query.addBindValue(previous.bytes());
+    query.addBindValue(chain.bytes());
+    query.addBindValue(event.conversation.hostSuffix());
+    if (!query.exec()) {
+        const QString detail = query.lastError().text();
+        db.rollback();
+        // A unique-index violation on event_by_id is not a host error and retrying
+        // it will not help: the log already holds these exact bytes. §7.1 makes it
+        // a rejection, and it is the constraint that makes idempotency a database
+        // decision rather than a check-then-act one.
+        if (detail.contains(QStringLiteral("event_by_id"), Qt::CaseInsensitive)
+            || detail.contains(QStringLiteral("event_id"), Qt::CaseInsensitive)
+            || detail.contains(QStringLiteral("UNIQUE"), Qt::CaseInsensitive)) {
+            return Rejected{Rejected::Reason::DuplicateEvent,
+                            QStringLiteral("an event with this event_id is already in the log")};
+        }
+        return Failed{QStringLiteral("cannot append event: %1").arg(detail), true};
+    }
+
+    QSqlQuery frontier(db);
+    // `conversation_state` is a projection table, but `committed_seq` is the one
+    // column in it that describes durability rather than derived state, and the
+    // schema puts it there. The reducer writes this table's other columns; the two
+    // writers touch disjoint columns of one row, which is the same arrangement the
+    // schema's own §1.4 note implies.
+    frontier.prepare(QStringLiteral(
+        "INSERT INTO conversation_state (conversation_id, committed_seq) VALUES (?, ?)"
+        " ON CONFLICT(conversation_id) DO UPDATE SET"
+        " committed_seq = MAX(committed_seq, excluded.committed_seq)"));
+    frontier.addBindValue(event.conversation.value);
+    frontier.addBindValue(static_cast<qlonglong>(seq.value));
+    if (!frontier.exec()) {
+        const QString detail = frontier.lastError().text();
+        db.rollback();
+        return Failed{QStringLiteral("cannot advance committed_seq: %1").arg(detail), false};
+    }
+
+    if (!db.commit()) {
+        const QString detail = db.lastError().text();
+        db.rollback();
+        return Failed{QStringLiteral("cannot commit: %1").arg(detail), true};
+    }
+    return Applied{seq};
+}
+
+BatchAppend EventStore::appendBatch(const QString &batchId,
+                                    const Actor &actor,
+                                    const QList<Event> &events,
+                                    qint64 receivedAt)
+{
+    BatchAppend result;
+    if (!m_open || events.isEmpty()) {
+        return result;
+    }
+    const ConversationId conversation = events.first().conversation;
+    for (const auto &event : events) {
+        if (event.conversation != conversation) {
+            return result;
+        }
+    }
+
+    // §7.1 first, before anything else: a repeated batch_id is success, returns
+    // the original result and applies nothing. The store's own uniqueness
+    // constraint on applied_batch makes this a database decision rather than a
+    // check-then-act one in application logic.
+    if (const auto existing = batchRecord(batchId)) {
+        if (existing->committed()) {
+            for (qsizetype seq = existing->firstSeq.value; seq <= existing->lastSeq.value; ++seq) {
+                result.assignments.append(Applied{Seq{seq}});
+            }
+            result.firstSeq = existing->firstSeq;
+            result.lastSeq = existing->lastSeq;
+        }
+        return result;
+    }
+
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.transaction()) {
+        return result;
+    }
+
+    QSqlQuery query(db);
+    const Seq firstSeq = Seq{lastSeq(conversation).value + 1};
+    Seq seq = firstSeq;
+    for (auto event : events) {
+        event.seq = seq;
+        if (event.recordedAt == 0) {
+            event.recordedAt = receivedAt != 0 ? receivedAt : QDateTime::currentMSecsSinceEpoch();
+        }
+        event.id = Canonical::eventId(event);
+
+        if (std::holds_alternative<CreateConversation>(event.operation)) {
+            if (!ensureIdentity(query, event)) {
+                db.rollback();
+                return result;
+            }
+        }
+
+        const HistoryHash previous =
+            seq.value == 1 ? Canonical::genesisHash()
+                           : historyHashAt(conversation, Seq{seq.value - 1})
+                                 .value_or(Canonical::genesisHash());
+        const HistoryHash chain = Canonical::chainHash(previous, Canonical::eventBytes(event));
+
+        query.prepare(QStringLiteral(
+            "INSERT INTO event (conversation_id, seq, event_id, type, actor, occurred_at,"
+            " recorded_at, payload, prev_hash, history_hash, origin_host)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        query.addBindValue(conversation.value);
+        query.addBindValue(static_cast<qlonglong>(seq.value));
+        query.addBindValue(event.id.value);
+        query.addBindValue(Canonical::operationTypeId(event.type()));
+        query.addBindValue(event.actor.address);
+        query.addBindValue(event.occurredAt);
+        query.addBindValue(event.recordedAt);
+        query.addBindValue(QString::fromUtf8(Canonical::payloadBytes(event.operation)));
+        query.addBindValue(previous.bytes());
+        query.addBindValue(chain.bytes());
+        query.addBindValue(conversation.hostSuffix());
+        if (!query.exec()) {
+            db.rollback();
+            result.assignments.clear();
+            return result;
+        }
+        result.assignments.append(Applied{seq});
+        seq = Seq{seq.value + 1};
+    }
+
+    const Seq lastSeq = Seq{seq.value - 1};
+    query.prepare(QStringLiteral(
+        "INSERT INTO applied_batch (batch_id, actor, received_at, first_seq, last_seq, outcome)"
+        " VALUES (?, ?, ?, ?, ?, 'applied')"));
+    query.addBindValue(batchId);
+    query.addBindValue(actor.address);
+    query.addBindValue(receivedAt);
+    query.addBindValue(static_cast<qlonglong>(firstSeq.value));
+    query.addBindValue(static_cast<qlonglong>(lastSeq.value));
+    if (!query.exec()) {
+        db.rollback();
+        result.assignments.clear();
+        return result;
+    }
+
+    QSqlQuery frontier(db);
+    frontier.prepare(QStringLiteral(
+        "INSERT INTO conversation_state (conversation_id, committed_seq) VALUES (?, ?)"
+        " ON CONFLICT(conversation_id) DO UPDATE SET"
+        " committed_seq = MAX(committed_seq, excluded.committed_seq)"));
+    frontier.addBindValue(conversation.value);
+    frontier.addBindValue(static_cast<qlonglong>(lastSeq.value));
+    if (!frontier.exec() || !db.commit()) {
+        db.rollback();
+        result.assignments.clear();
+        return result;
+    }
+
+    result.appended = true;
+    result.firstSeq = firstSeq;
+    result.lastSeq = lastSeq;
+    return result;
+}
+
+void EventStore::recordBatchOutcome(const QString &batchId,
+                                    const Actor &actor,
+                                    qint64 receivedAt,
+                                    const QString &outcome,
+                                    Seq firstSeq,
+                                    Seq lastSeq)
+{
+    if (!m_open) {
+        return;
+    }
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "INSERT INTO applied_batch (batch_id, actor, received_at, first_seq, last_seq, outcome)"
+        " VALUES (?, ?, ?, ?, ?, ?)"
+        " ON CONFLICT(batch_id) DO NOTHING"));
+    query.addBindValue(batchId);
+    query.addBindValue(actor.address);
+    query.addBindValue(receivedAt);
+    query.addBindValue(static_cast<qlonglong>(firstSeq.value));
+    query.addBindValue(static_cast<qlonglong>(lastSeq.value));
+    query.addBindValue(outcome);
+    query.exec();
+}
+
+std::optional<BatchRecord> EventStore::batchRecord(const QString &batchId) const
+{
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "SELECT batch_id, actor, received_at, first_seq, last_seq, outcome"
+        " FROM applied_batch WHERE batch_id = ?"));
+    query.addBindValue(batchId);
+    if (!query.exec() || !query.next()) {
+        return std::nullopt;
+    }
+    BatchRecord record;
+    record.batchId = query.value(0).toString();
+    record.actor = Actor{query.value(1).toString()};
+    record.receivedAt = query.value(2).toLongLong();
+    record.firstSeq = Seq{query.value(3).toLongLong()};
+    record.lastSeq = Seq{query.value(4).toLongLong()};
+    record.outcome = query.value(5).toString();
+    return record;
+}
+
+// ---------------------------------------------------------------------------
+// Reads
+// ---------------------------------------------------------------------------
+
+QList<Event> EventStore::readRange(const ConversationId &conversation, Seq afterSeq, bool inclusive) const
+{
+    QList<Event> events;
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+                       "SELECT seq, event_id, type, actor, occurred_at, recorded_at, payload,"
+                       " prev_hash, history_hash FROM event"
+                       " WHERE conversation_id = ? AND seq %1 ? ORDER BY seq")
+                      .arg(inclusive ? QStringLiteral(">=") : QStringLiteral(">")));
+    query.addBindValue(conversation.value);
+    query.addBindValue(static_cast<qlonglong>(afterSeq.value));
+    if (!query.exec()) {
+        return events;
+    }
+    while (query.next()) {
+        Event event;
+        event.seq = Seq{query.value(0).toLongLong()};
+        event.conversation = conversation;
+        event.id = EventId{query.value(1).toString()};
+        OperationType type = OperationType::CreateConversation;
+        if (!Canonical::operationTypeFromId(query.value(2).toString(), &type)) {
+            continue;
+        }
+        const auto payload = Canonical::decodePayload(type, query.value(6).toString().toUtf8());
+        if (!payload) {
+            // Deliberately dropped rather than replaced with a placeholder. A
+            // payload this build cannot decode is one the canonical encoding does
+            // not admit, so the event is not part of a log it can reason about —
+            // and returning a `block.insert` with an empty body instead would put
+            // content in the conversation that nobody ever wrote. `historyBreakpoint`
+            // is where this shows up as a failure, which is the honest place.
+            continue;
+        }
+        event.operation = *payload;
+        event.actor = Actor{query.value(3).toString()};
+        event.occurredAt = query.value(4).toLongLong();
+        event.recordedAt = query.value(5).toLongLong();
+        const QByteArray prev = query.value(7).toByteArray();
+        if (!prev.isEmpty()) {
+            event.prevHash = HistoryHash{prev};
+        }
+        event.historyHash = HistoryHash{query.value(8).toByteArray()};
+        events.append(event);
+    }
+    return events;
+}
+
+QList<Event> EventStore::eventsAfter(const ConversationId &conversation, Seq afterSeq) const
+{
+    return readRange(conversation, afterSeq, false);
+}
+
+std::optional<Event> EventStore::eventAt(const ConversationId &conversation, Seq seq) const
+{
+    const auto events = readRange(conversation, seq, true);
+    if (events.isEmpty() || events.first().seq != seq) {
+        return std::nullopt;
+    }
+    return events.first();
+}
+
+std::optional<HistoryHash> EventStore::historyHashAt(const ConversationId &conversation, Seq seq) const
+{
+    if (seq.value == 0) {
+        return Canonical::genesisHash();
+    }
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral("SELECT history_hash FROM event WHERE conversation_id = ? AND seq = ?"));
+    query.addBindValue(conversation.value);
+    query.addBindValue(static_cast<qlonglong>(seq.value));
+    if (!query.exec() || !query.next()) {
+        return std::nullopt;
+    }
+    return HistoryHash{query.value(0).toByteArray()};
+}
+
+Seq EventStore::lastSeq(const ConversationId &conversation) const
+{
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral("SELECT MAX(seq) FROM event WHERE conversation_id = ?"));
+    query.addBindValue(conversation.value);
+    if (!query.exec() || !query.next() || query.value(0).isNull()) {
+        return NoSeq;
+    }
+    return Seq{query.value(0).toLongLong()};
+}
+
+Seq EventStore::committedSeq(const ConversationId &conversation) const
+{
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral("SELECT committed_seq FROM conversation_state WHERE conversation_id = ?"));
+    query.addBindValue(conversation.value);
+    if (!query.exec() || !query.next() || query.value(0).isNull()) {
+        return NoSeq;
+    }
+    return Seq{query.value(0).toLongLong()};
+}
+
+QList<ConversationId> EventStore::conversations() const
+{
+    QList<ConversationId> ids;
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    if (!query.exec(QStringLiteral("SELECT id FROM conversation ORDER BY id"))) {
+        return ids;
+    }
+    while (query.next()) {
+        ids.append(ConversationId{query.value(0).toString()});
+    }
+    return ids;
+}
+
+std::optional<Seq> EventStore::historyBreakpoint(const ConversationId &conversation) const
+{
+    // §9.1. Walk the chain from H(0) and recompute. The first seq whose stored
+    // `prev_hash` or `history_hash` disagrees with the recomputation is where two
+    // ends of a history request would start disagreeing about the past.
+    //
+    // A gap is *not* patched over. §2 says a gap is legal and is what an
+    // ACL-filtered event looks like from outside, so the verifier cannot
+    // recompute across one — the event it is missing is exactly the event it is
+    // not allowed to see. What it can still do is check every link that is
+    // actually present: an event's stored `prev_hash` must equal the stored
+    // `history_hash` of the last event before the gap, and its own
+    // `history_hash` must equal the hash of its own canonical bytes chained onto
+    // that. Both checks are independent of the events nobody was shown, so a
+    // tampered payload, actor, timestamp, type or origin breaks verification at
+    // exactly the right `seq`, and a rewritten `prev_hash` cannot hide either.
+    //
+    // Resuming from the last *stored* hash rather than a recomputation is what
+    // makes that work: after a gap the chain is unverifiable through the gap and
+    // verifiable again from its far side.
+    HistoryHash running = Canonical::genesisHash();
+    Seq previousSeq = NoSeq;
+    for (const auto &event : readRange(conversation, NoSeq, false)) {
+        const bool contiguous = previousSeq.value != 0 && event.seq.value == previousSeq.value + 1;
+        if (contiguous && event.prevHash.isValid() && event.prevHash != running) {
+            return event.seq;
+        }
+        const HistoryHash seed = event.prevHash.isValid() && !contiguous ? event.prevHash : running;
+        const HistoryHash computed = Canonical::chainHash(seed, Canonical::eventBytes(event));
+        if (computed != event.historyHash) {
+            return event.seq;
+        }
+        running = computed;
+        previousSeq = event.seq;
+    }
+    return std::nullopt;
+}
+
+// ---------------------------------------------------------------------------
+// Identity
+// ---------------------------------------------------------------------------
+
+bool EventStore::ensureIdentity(QSqlQuery &query, const Event &createEvent)
+{
+    const auto *create = std::get_if<CreateConversation>(&createEvent.operation);
+    if (!create) {
+        return true;
+    }
+    if (!Canonical::isWellFormed(create->conversation)) {
+        return false;
+    }
+    query.prepare(QStringLiteral(
+        "INSERT INTO conversation (id, host, creator, created_at) VALUES (?, ?, ?, ?)"
+        " ON CONFLICT(id) DO NOTHING"));
+    query.addBindValue(create->conversation.value);
+    query.addBindValue(create->host.domain);
+    query.addBindValue(createEvent.actor.address);
+    query.addBindValue(createEvent.recordedAt != 0 ? createEvent.recordedAt : createEvent.occurredAt);
+    return query.exec();
+}
+
+} // namespace Wave
