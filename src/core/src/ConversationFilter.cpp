@@ -57,7 +57,17 @@ QList<ConversationSummary> applyConversationFilter(const QList<ConversationSumma
         case ConversationFilter::AllConversations:
             break;
         case ConversationFilter::Inbox:
-            if (!summary.unread)
+            // **Not `unread`.** ADR 0008 and T-116: Inbox membership is Done, and unread is
+            // paint on the digest line. The old rule was `if (!summary.unread) continue;`, and
+            // because opening a wave marked it read, that meant *looking at* a wave took it out
+            // of the Inbox — the list you were scanning changed under you as you read it.
+            //
+            // The two are independent, and the difference is visible rather than academic: a wave
+            // filed away and then edited by somebody else is archived *and* unread, and it
+            // belongs in All with a bold digest; a wave that is read and never filed is
+            // unarchived and not unread, and it belongs in the Inbox because the user has not
+            // filed it. Filtering on `unread` got both wrong.
+            if (summary.archived)
                 continue;
             break;
         case ConversationFilter::CreatedByMe:

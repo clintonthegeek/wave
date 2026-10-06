@@ -164,6 +164,7 @@ CREATE TABLE IF NOT EXISTS read_state (
     actor            TEXT    NOT NULL,
     conversation_id  TEXT    NOT NULL,
     last_seen_seq    INTEGER NOT NULL,
+    archived         INTEGER NOT NULL DEFAULT 0,   -- T-116, ADR 0008: Inbox membership
     PRIMARY KEY (actor, conversation_id)
 ) STRICT;
 

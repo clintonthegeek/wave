@@ -157,6 +157,15 @@ struct ConversationSummary
     /// source. See the header's "what must not".
     bool unread = false;
 
+    /// Filed away with Done: **this is what the Inbox filter is.** Not `unread`.
+    ///
+    /// The two are independent, and ADR 0008 is why that matters. Unread means activity past
+    /// `last_seen_seq`; archived means the user pressed Done. A wave can be archived and still
+    /// unread — somebody edits it afterwards — and a wave can be unarchived and read. The filter
+    /// used to be `unread`, which meant *looking at* a wave took it out of the Inbox, because
+    /// opening a wave marked it read. That is a filter answering a question nobody asked.
+    bool archived = false;
+
     /// The latest change this actor may see. Computed by the source, never by the
     /// list model: a digest derived in a widget is a widget reading the log.
     ConversationDigest digest;
@@ -217,6 +226,14 @@ struct ConversationView
 
     Seq lastActivity;
 
+    /// Whether this conversation has been filed away with Done, so the pane can say so.
+    ///
+    /// On the view as well as the summary because the *header* is where Done lives, and a
+    /// button that must guess whether the wave is already filed is a button that guesses.
+    /// `ConversationSummary::archived` is the same fact for the list; this is the same fact for
+    /// the open wave.
+    bool archived = false;
+
     /// Root thread first, then reply threads (§4.5.1's derived ids). Ordered
     /// here, not by the widget.
     QList<ThreadSummary> threads;
@@ -271,6 +288,31 @@ public:
     /// Returns false when the cursor could not be advanced. Read state is local and
     /// disposable, so a failure here is reported and never fatal.
     virtual bool markRead(const ConversationId &conversation)
+    {
+        Q_UNUSED(conversation)
+        return true;
+    }
+
+    /// T-116, ADR 0008: files `conversation` away — `archived` set **and** the cursor advanced
+    /// to the visible high-water mark.
+    ///
+    /// This is what the Inbox filter reads, and the reason it exists as a verb rather than as
+    /// `markRead` plus a flag is that the two halves must land together. "Filed away but still
+    /// unread" hides a wave the user wants; "caught up but still in the Inbox" nags them about
+    /// a wave they filed.
+    ///
+    /// **Opening a wave does not call this, and does not call `markRead` either.** Read state is
+    /// paint; Done is the action. The old product rule was "opening advances the cursor", and it
+    /// meant the wave you had just chosen to read dropped out of the Inbox in the same gesture —
+    /// so the list you were scanning changed under you as you read it.
+    ///
+    /// §3.1 first: a conversation this actor may not see must answer false, because recording a
+    /// cursor or an archive flag for content this client was never sent is the state §6
+    /// describes as arising from an ACL change and must not be manufactured.
+    ///
+    /// Like `markRead`, the default is a no-op returning true so a source with no durable read
+    /// state behaves rather than refusing, and a failure is reported and never fatal.
+    virtual bool markDone(const ConversationId &conversation)
     {
         Q_UNUSED(conversation)
         return true;

@@ -1391,3 +1391,114 @@ A fourth finding was mine, not the code's: the harness reported `read_state SELE
 Driver not loaded` and it looked exactly like a product defect. It was a missing
 `LocalStore::open()` in the throwaway. `ONBOARDING.md` § Traps, item 8, and the reason it is
 worth reading twice.
+
+## 2026-10-05 — T-116: the schema was amended before the string, and `CREATE TABLE IF NOT EXISTS` is not a migration
+
+The schema spec says "a schema change is a spec amendment (schema §4), not an edit to a
+string", and §2 already carried a note scheduling this column for T-116 without it being in
+the DDL. So §2's DDL, its prose, and §3.3's inbox query were amended first, and only then
+was `Schema::localDbDdl()` changed. §3.3 had asserted `unread_events` as the ordering key
+with no claim it was the Inbox predicate; it now says explicitly that it is not any more,
+because that sentence would otherwise have been the kind of thing that is true when written
+and quietly relied on afterwards.
+
+**The amended DDL alone would have broken every existing device.** `CREATE TABLE IF NOT
+EXISTS` does not add a column to a table that already exists — checked against SQLite 3.53
+rather than reasoned about, because that is what T-002 did and it found three errors reading
+had not. A `local.db` written by T-008 through T-114, opened with only the new string
+applied, still has a three-column `read_state`, and every query naming `archived` fails with
+"no such column". So `LocalStore::open` now *gates* on `PRAGMA user_version` where it used to
+*stamp* it: version 1 is migrated with `ALTER TABLE ... ADD COLUMN`, the current version is
+opened, and a newer one is refused — schema §7's rule for `wave.db`, applied to `local.db`
+because the same reasoning holds and harder, since a cursor cannot be un-moved.
+
+The column is added only when `PRAGMA table_info` says it is absent, rather than because the
+version implies it. The two can disagree — a file this build created is already at the v2
+shape while still stamped 1 until `open` finishes — and inferring from the version is how a
+migration runs `ADD COLUMN` on a column that exists and fails.
+
+## 2026-10-05 — T-116: a stale Done silently dropped the archive
+
+`LocalStore::markDone` writes both facts in one statement, because "filed away but still
+unread" and "caught up but still in the Inbox" are both states a user cannot act with.
+
+The first version guarded the cursor the way `markSeen` does — `DO UPDATE SET ... WHERE
+excluded.last_seen_seq > read_state.last_seen_seq` — and **copied the guard over the whole
+update**. SQLite's `ON CONFLICT ... WHERE` filters the update, not individual assignments, so
+a Done pressed against a stale view of a conversation whose cursor had already moved on was
+discarded entirely: no archive, no cursor move, no error. The wave stayed in the Inbox and
+nothing said so.
+
+The comment above that SQL claimed the archive was set unconditionally, which was the belief
+the test then checked and found false — so the comment was the reason the test existed. The
+fix moves the condition into the assignment: `MAX(read_state.last_seen_seq, excluded...)` for
+the cursor, unconditional for the flag, verified against real SQLite in all four cases (stale
+Done, fresh Done, and the `INSERT` path for a wave with no row at all).
+
+This is also where the `?4`-twice binding in `markSeen` matters to a reader of `markDone`:
+there, the value is bound twice because Qt counts *occurrences* of a numbered parameter. Here
+`MAX` reads the excluded value from the row being upserted, so a second bind is a
+parameter-count mismatch rather than a redundancy.
+
+## 2026-10-05 — T-116: the tests that had to move, and the one that was backwards
+
+ADR 0008 predicted this cost exactly: "the tests that expect `markRead` on open, get rewritten
+with the surface they described. That is the cost of having tested the chat form thoroughly."
+Eleven tests moved. The interesting ones are not the ones that merely changed a seeded flag.
+
+`openingAWaveFromTheInboxDoesNotCloseIt` used to assert the harder thing — that opening an
+unread wave, which marked it read and so dropped it out of the filtered list, must not close
+it. The defect was real, the `stillExists` fix is real, and the test's *premise* is gone:
+opening writes nothing now, so there is nothing to survive. The replacement asserts the
+stronger property — the list does not move under the reader at all — which removes the hazard
+rather than surviving it. `aWaveThatLeavesTheInboxByFilingIsStillOpenAndStillReadable` brings
+the hazard back by the one route that still exists, deliberately, so the fix stays tested
+against something.
+
+`openingAConversationMarksItRead` becomes `openingAConversationWritesNoReadState`, and its
+sign flipped. The old version asserted `readMarks.size() == 1`; the new one asserts *empty*,
+and that negative is the whole task: it is the assertion that stops a future agent
+"restoring" mark-read-on-open as a bug fix, because it would look like one.
+
+**One assertion was written backwards and it is worth recording.** `openingAConversationWritesNoReadState`
+in the store suite asserted `lastSeen(...).has_value()` with the diagnosis "reading a
+conversation recorded a cursor". Those contradict each other: the claim under test is that
+reading writes *nothing*, so the row must **not** exist. As written the test passed the moment
+something *did* write read state — it rewarded the exact defect the task exists to prevent. A
+test that rewards the bug it is meant to catch is worse than no test, because it is green.
+
+## 2026-10-05 — T-116: three mutation results that were about the harness, and one that was not
+
+The first pass reported three "nothing failed" results and two of them were my own mistakes,
+which is the reason the pass asserts a mutation applied before believing the result.
+
+- Two mutations of `applyConversationFilter` were run against `tst_store_source`, which never
+  calls the filter. Run against `tst_shell`, both are caught by six tests each.
+- One mutation tried to edit mark-read-on-open, which no longer exists. The faithful mutation
+  is to *add it back* — the rule a future agent would reintroduce as a fix — and that is
+  caught by six tests including the two rewritten above.
+- One was real: disabling `markDone`'s unset-actor guard changed nothing. `conversations()` has
+  the same guard and is covered; the write path was not, and a write is the worse of the two to
+  get wrong. `doneRefusesWithoutALocalActor` now covers it.
+
+One gap is left standing and documented rather than papered over. Deleting `markDone`'s
+`if (!visible.has_value())` early return leaves `*visible` dereferencing an empty
+`std::optional` — undefined behaviour rather than a wrong answer, so a suite watching for the
+wrong answer sees nothing happen and passes. Threading a `NoSeq` sentinel through would make
+it catchable and is the one thing `Types.h` says not to do for absent values.
+
+## 2026-10-05 — T-116: the screenshot found an 830-pixel-wide button
+
+Done was added to the header with `addStretch(1)` and then `addWidget(m_done)`, which gave the
+button every remaining pixel of the pane. Its text was right, its enabled state was right, its
+effect was right, and every assertion passed on geometry that is nonsense — `ONBOARDING.md` §
+Traps, first item, the sixth time this project has paid it.
+
+Fixed with three words: the stretch goes before the widget and the widget gets
+`Qt::AlignRight`. The harness now prints the button's geometry beside the pane's, so the next
+one of these is a number rather than a picture.
+
+The same grab also confirmed the product rule from the outside: after Done, the filed wave was
+absent from the Inbox, the **read-but-never-filed** wave was still in it, and the filed wave
+stayed open in the right pane with its button reading "Filed" and disabled. That second case is
+the one the old `unread` filter hid entirely.

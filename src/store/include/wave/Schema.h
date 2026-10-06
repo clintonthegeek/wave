@@ -43,7 +43,24 @@ QByteArray threadOrderViewDdl();
 /// Every CREATE statement for `local.db` (§2). Transcribed for the same reason
 /// and for the same fidelity; T-006 opens `wave.db` only, and `local.db` is
 /// read state and the snapshot cache — the non-canonical half.
+///
+/// **This DDL is not a migration.** `CREATE TABLE IF NOT EXISTS` does not add a
+/// column to a table that already exists, which was verified against real SQLite
+/// rather than reasoned about: a `local.db` written by T-008 and then opened with
+/// only this string applied still had a three-column `read_state`, and every query
+/// naming `read_state.archived` failed with "no such column". `LocalStore::open`
+/// owns the `user_version` gate and the `ALTER TABLE`; this string only describes
+/// the shape a *fresh* file is created with.
 QByteArray localDbDdl();
+
+/// The `local.db` `user_version` this build writes and the newest it can open.
+///
+/// Version 1 was the original three-column `read_state`. Version 2 added
+/// `archived` (T-116). A file stamped higher is refused rather than downgraded,
+/// which is schema §7's rule for `wave.db` applied to `local.db` too: misreading a
+/// newer read state is worse than refusing to open it, because the cursors in it
+/// are the only record of what an actor has read.
+constexpr int kLocalDbVersion = 2;
 
 /// Executes a multi-statement DDL script.
 ///

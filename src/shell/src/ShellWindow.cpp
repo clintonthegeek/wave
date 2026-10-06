@@ -83,6 +83,10 @@ void MainWindow::buildUi()
     m_conversation = new ConversationPane(m_splitter);
     m_conversation->setWriter(m_writer);
 
+    // Done is the one gesture that writes read state, and it travels as a signal rather than as
+    // a source handed to the pane. See `onDoneRequested`.
+    connect(m_conversation, &ConversationPane::doneRequested, this, &MainWindow::onDoneRequested);
+
     m_navigation->setMinimumWidth(NavigationMinWidth);
     m_list->setMinimumWidth(ListMinWidth);
     m_splitter->addWidget(m_navigation);
@@ -133,6 +137,35 @@ void MainWindow::buildUi()
     onSourceChanged();
 }
 
+void MainWindow::onDoneRequested(const ConversationId &conversation)
+{
+    if (!m_source || conversation.isNull())
+        return;
+
+    // The window is where this goes, not the pane. Filing a wave away is a fact about *this
+    // device* and this actor — schema §2 says read state is strictly local and never in the log —
+    // so it belongs to the source, and ADR 0007 keeps the source out of the widget layer. The
+    // pane emits the gesture; the window performs it.
+    //
+    // A failure is local and disposable. The seam offers `describe()` and not `lastError()` —
+    // deliberately, since a diagnostic string is for logs and nothing above the seam may branch
+    // on it — so this logs what the source says about itself and moves on. It does not fall back
+    // to `markRead`, which would half-do it: an archive flag without the cursor is a wave that
+    // has left the Inbox and still nags.
+    //
+    // The wave stays open afterwards. Done files it away; it does not close it, and closing is
+    // what a user does by selecting something else.
+    if (!m_source->markDone(conversation))
+        qWarning().noquote() << QStringLiteral("wave: could not file '%1' away: %2")
+                                    .arg(conversation.value, m_source->describe());
+
+    // Re-read the open wave so the header stops offering Done on a wave that is already filed.
+    // The list rebuilds itself through `conversationsChanged`; the header has no such signal, and
+    // asking the source again is cheaper than inventing one.
+    if (m_open && *m_open == conversation)
+        m_conversation->setConversation(m_source->conversation(conversation));
+}
+
 void MainWindow::onConversationActivated(const ConversationId &conversation)
 {
     // A null id is how the middle pane says "nothing is open", not a conversation
@@ -170,23 +203,19 @@ void MainWindow::openConversationIn(const std::optional<ConversationId> &convers
     m_conversation->setConversation(m_source ? m_source->conversation(*m_open)
                                              : std::nullopt);
 
-    // Read state advances on *opening*, and only when the conversation was actually
-    // visible. Marking a conversation that came back as not-visible would record a
-    // cursor for content this client was never sent, which is precisely the state
-    // §6 describes as arising from an ACL change and must not be manufactured.
-    if (m_conversation->hasConversation())
-        markCurrentConversationRead();
-}
-
-void MainWindow::markCurrentConversationRead()
-{
-    if (!m_source || !m_open)
-        return;
-
-    // A failure here is local, disposable and reported by the source's own
-    // `lastError()`; the window does not treat it as fatal and does not pretend it
-    // succeeded. Nothing else in the shell depends on the cursor having advanced.
-    m_source->markRead(*m_open);
+    // **Nothing is written here.** No `markRead`, no `markDone`.
+    //
+    // The old line was `markCurrentConversationRead()`, and it was defensible at the time: §6
+    // defines unread against a cursor, and advancing it on open is what "I have read this"
+    // means. What it also meant, combined with the Inbox filter being `unread`, was that
+    // **reading a wave removed it from the Inbox** — the list changed under you as you scanned
+    // it, and a wave you had just opened took two clicks to reopen. ADR 0008 splits the two
+    // facts: Done files a wave away and advances the cursor, and opening does neither. Read
+    // state is paint on a digest line; the Inbox is a list you curate.
+    //
+    // §3.1's rule still holds and is now the only reason this function needs no guard: the view
+    // above came back empty for a conversation this actor may not see, and the pane shows its
+    // empty state. Nothing was recorded either way.
 }
 
 void MainWindow::onSourceChanged()

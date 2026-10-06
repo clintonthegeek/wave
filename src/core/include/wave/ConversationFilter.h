@@ -21,9 +21,13 @@ namespace Wave
 /// choice:
 ///
 ///   * `AllConversations` — everything the source reports.
-///   * `Inbox` — `unread`, and unread means activity past `last_seen_event_seq`
-///     (§ the protocol's read-state rule). It is not "unread messages" and it is
-///     not something the pane computes: the source answers it.
+///   * `Inbox` — **not archived**, per ADR 0008 and T-116. Not "unread", and the
+///     distinction is the task: unread means activity past `last_seen_event_seq`
+///     and is *paint* on a digest line, while Inbox membership is the flag Done
+///     sets. The filter used to be `unread`, which combined with mark-read-on-open
+///     to remove a wave from the Inbox the moment you read it — a filter answering
+///     a question nobody asked, so you had to click a wave twice to open it.
+///     Both facts come from the source and neither is compared here.
 ///   * `CreatedByMe` — this client is the creator (§4.1).
 ///
 /// A free-text filter identifier would let the navigation list grow entries whose

@@ -313,6 +313,38 @@ bool StoreConversationSource::markRead(const ConversationId &conversation)
     return markConversationRead(conversation);
 }
 
+bool StoreConversationSource::markDone(const ConversationId &conversation)
+{
+    if (m_actor.isNull()) {
+        m_error = QStringLiteral("cannot file a conversation away without a local actor");
+        return false;
+    }
+
+    const std::optional<Seq> visible = visibleSeqFor(conversation);
+    if (!visible.has_value()) {
+        // §3.1 again, and the same reasoning as `markRead` — with more at stake. An archive flag
+        // is a statement the user made about a conversation, and manufacturing one for a
+        // conversation this actor cannot see would put a fact about content that was never sent
+        // into a table keyed by this actor. Return true: "not visible" is the same answer
+        // everywhere on this interface, and a refusal here would be the one place it differs.
+        m_error.clear();
+        return true;
+    }
+
+    if (!m_local.markDone(m_actor, conversation, *visible)) {
+        m_error = m_local.lastError();
+        return false;
+    }
+
+    m_error.clear();
+    Q_EMIT readStateChanged(conversation);
+    // Two things changed and the list cares about both: the wave leaves the Inbox because
+    // `archived` is the filter, and its digest stops being bold because the cursor moved. One
+    // signal covers both — it is the coarse "re-read the list" the header already documents.
+    Q_EMIT conversationsChanged();
+    return true;
+}
+
 bool StoreConversationSource::markConversationRead(const ConversationId &conversation)
 {
     if (m_actor.isNull()) {
@@ -426,9 +458,14 @@ QList<ConversationSummary> StoreConversationSource::conversations() const
     // ACL fact, and an ACL fact computed in a widget is T-206's bug waiting to happen.
     fillDigests(db, rows);
 
-    // Unread last, once per row: §6's comparison against this device's cursor.
-    for (ConversationSummary &summary : rows)
+    // Unread last, once per row: §6's comparison against this device's cursor. Then
+    // the archive flag, which is the Inbox's predicate and is a different question — a wave can
+    // be filed away and still unread. Both are per row and both are one query each; §3.3's N+1
+    // warning is about per-*event* work, and neither is that.
+    for (ConversationSummary &summary : rows) {
         summary.unread = m_local.isUnreadIn(m_actor, summary.id, summary.lastActivity);
+        summary.archived = m_local.isArchivedIn(m_actor, summary.id);
+    }
 
     return rows;
 }
@@ -525,6 +562,11 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
     view.title = state.title;
     view.creator = state.creator;
     view.lastActivity = state.seqHighWater;
+    // The header's Done needs to know whether the wave is already filed, and §3.1's visibility
+    // has already been established above — so this is the same predicate `markDone` guards
+    // with, and asking it here means the button and the write can never disagree about who may
+    // act.
+    view.archived = m_local.isArchivedIn(m_actor, state.conversation);
 
     // Membership, in **join order**. Sorted rather than taken as the hash map iterates, and
     // the sort is load-bearing rather than cosmetic.

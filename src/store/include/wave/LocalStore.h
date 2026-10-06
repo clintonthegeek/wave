@@ -48,8 +48,22 @@ public:
     LocalStore(const LocalStore &) = delete;
     LocalStore &operator=(const LocalStore &) = delete;
 
-    /// Opens/creates `local.db` and applies §2's DDL. Empty on success, and the
-    /// reason is a diagnosis rather than "failed".
+    /// Opens/creates `local.db`, applies §2's DDL and migrates it.
+    ///
+    /// Empty on success, and the reason is a diagnosis rather than "failed".
+    ///
+    /// ## The version gate, which used to be a stamp
+    ///
+    /// This stamped `PRAGMA user_version = 1` on **every** open and said read state was
+    /// disposable so it needed no migration. Both halves of that are now false, and the second
+    /// half was the dangerous one: the *table* is disposable but the cursor inside it is the
+    /// only record of what an actor has read, so adding a column by recreating the table would
+    /// silently mark every conversation unread for everyone, with no error anywhere.
+    ///
+    /// So the stamp became a gate. A file at the current version is opened; an older one is
+    /// migrated with `ALTER TABLE ... ADD COLUMN`, which keeps every cursor; a **newer** one is
+    /// refused rather than downgraded, because a cursor cannot be un-moved once this build has
+    /// written it. See schema §2's migration note and §7's refusal rule.
     std::optional<Failed> open();
 
     bool isOpen() const;
@@ -94,6 +108,33 @@ public:
     /// opened a conversation with a non-zero `visible` finds it unread — which is
     /// the definition, not a default.
     bool isUnreadIn(const Actor &actor, const ConversationId &conversation, Seq visible) const;
+
+    /// Whether `(actor, conversation)` has been filed away with Done.
+    ///
+    /// **Independent of `isUnreadIn`, and the two are not the same question.** Inbox membership
+    /// is this; unread is the comparison above. A wave can be archived and still unread — an
+    /// edit arrives after you filed it — and a wave can be unarchived and read. Conflating them
+    /// is what ADR 0008 replaced: it is why looking at a wave used to take it out of the Inbox,
+    /// which is a filter answering a question nobody asked.
+    ///
+    /// No row means not archived, which is the definition rather than a default: an actor who
+    /// has never pressed Done has not filed anything away.
+    bool isArchivedIn(const Actor &actor, const ConversationId &conversation) const;
+
+    /// Files `conversation` away for `actor`: sets `archived` **and** advances the cursor to
+    /// `visible`, in one statement and one transaction.
+    ///
+    /// Both facts together, and the reason is a pair of unusable states. "Filed away but still
+    /// unread" hides a wave the user wants; "caught up but still in the Inbox" nags them about a
+    /// wave they filed. Either alone is a bug a user cannot act on.
+    ///
+    /// The cursor part is monotonic, exactly as `markSeen`'s is: a Done against a stale view
+    /// must not un-read what a later read already covered. `visible` is supplied by the caller
+    /// for the same reason `isUnreadIn` takes it — what an actor may see is an ACL fact and not
+    /// something `local.db` can look up.
+    ///
+    /// Returns false and leaves the stored values untouched on a SQL failure.
+    bool markDone(const Actor &actor, const ConversationId &conversation, Seq visible);
 
     /// The empty statement of why the last operation failed, or empty if none has.
     /// An empty string is not a diagnosis, so this is only ever set with text.

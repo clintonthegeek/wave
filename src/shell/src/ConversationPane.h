@@ -10,6 +10,7 @@
 
 class QLabel;
 class QLineEdit;
+class QPushButton;
 class QStackedWidget;
 
 namespace Wave
@@ -82,6 +83,19 @@ public:
 
     /// Membership, and the two operations that change it. T-108.
     ParticipantBar *participantBar() const { return m_participants; }
+
+    /// The Done button — T-116, and the only control in this pane that writes read state.
+    ///
+    /// Enabled by a conversation being open, not by the pane having a writer: filing a wave away
+    /// is a fact about this device and not a privilege, so a read-only content client can still
+    /// curate its own Inbox.
+    ///
+    /// Exposed so a test presses *this* rather than calling something more private. Pressing
+    /// it emits `doneRequested`; the pane does not perform the write itself, because filing a
+    /// wave away is a fact about this actor's device and the source is what owns that. A pane
+    /// holding a `ConversationSource` to do it would be the dependency ADR 0007 exists to keep
+    /// out of the widget layer.
+    QPushButton *doneButton() const { return m_done; }
 
     /// §4.3: grants `participant` `role` in the open conversation.
     ///
@@ -255,6 +269,14 @@ public:
     /// The text shown for `block`, or nothing if it is not on screen.
     QString displayedBody(const BlockId &block) const;
 
+Q_SIGNALS:
+    /// The user pressed Done on the open conversation.
+    ///
+    /// Carries the id rather than being read off the pane, so the receiver cannot act on a
+    /// different conversation than the one the user was looking at — the same rule as every
+    /// other id-carrying signal in this file.
+    void doneRequested(const Wave::ConversationId &conversation);
+
 private:
     ConversationWriter *m_writer = nullptr;
 
@@ -320,6 +342,10 @@ private:
     /// could describe who is in a conversation but not change it. Kept the name so the existing
     /// object name in the tests still means the same thing.
     ParticipantBar *m_participants = nullptr;
+    /// Files the open conversation away. T-116; enabled by a conversation being open and
+    /// labelled from `ConversationView::archived`. Deliberately *not* gated on `m_writer`: it
+    /// does not write through the writer, it asks the source to change local read state.
+    QPushButton *m_done = nullptr;
     QLabel *m_creator = nullptr;
     ConversationBody *m_body = nullptr;
     ConversationComposer *m_composer = nullptr;

@@ -12,6 +12,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
+#include <QPushButton>
 #include <QScrollArea>
 #include <QStackedWidget>
 #include <QVBoxLayout>
@@ -123,8 +124,48 @@ void ConversationPane::buildUi()
     m_creator->setObjectName(QStringLiteral("conversationCreator"));
     m_creator->hide();
 
+    // Done, per ADR 0008 and T-116: the action that files a wave away, and the only one that
+    // writes read state.
+    //
+    // Deliberately *not* in the docked composer and not in the document flow: Done is a
+    // statement about the whole conversation, not about a paragraph, so it belongs with the
+    // title and the face strip. And deliberately not automatic — the old rule was "opening
+    // advances the cursor", which meant reading a wave removed it from the Inbox.
+    //
+    // Enabled by a conversation simply being open — **not** by `m_writer`. That was the first
+    // gate written and it was wrong: Done does not write through the writer at all, it asks the
+    // *source* to change read state on this device, so a writer says nothing about whether it can
+    // work. Filing a wave away is a local fact (schema §2) and not a privilege, which means a
+    // read-only *content* client should still be able to curate its own Inbox.
+    //
+    // Its label follows `ConversationView::archived`, because a button that has to guess whether
+    // a wave is already filed is a button that guesses.
+    m_done = new QPushButton(m_openPage);
+    m_done->setObjectName(QStringLiteral("conversationDoneButton"));
+    m_done->setText(i18n("Done"));
+    m_done->setToolTip(i18n("File this wave away. It leaves the Inbox and stays in All waves. "
+                            "It does not remove it for anybody else, and it does not recall "
+                            "anything they have already been sent."));
+    m_done->setFocusPolicy(Qt::NoFocus);
+    m_done->setCursor(Qt::PointingHandCursor);
+    connect(m_done, &QPushButton::clicked, this, [this] {
+        if (m_view.has_value())
+            Q_EMIT doneRequested(m_view->id);
+    });
+
     openLayout->addWidget(m_title);
     openLayout->addWidget(m_participants);
+    openLayout->addStretch(1);
+    // `Qt::AlignRight` and no horizontal stretch, and the stretch is *before* it.
+    //
+    // The first version added the button plainly after the stretch and it came out 830 pixels
+    // wide — a "Filed" button the width of the pane, which reads as a banner rather than a
+    // control. Only the screenshot found it: the button's *text*, *enabled* state and *effect*
+    // were all correct, and every assertion here passes on geometry that is nonsense. The layout
+    // is three words — stretch first, alignment on the widget — and this is the same trap
+    // `ONBOARDING.md` lists first, one widget out.
+    openLayout->addWidget(m_done, 0, Qt::AlignRight);
+    m_done->show();
     openLayout->addSpacing(8);
 
     // --- the body -------------------------------------------------------------
@@ -235,6 +276,19 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
     m_participants->setWritable(m_writer != nullptr);
     m_membershipError.clear();
     m_creator->clear();
+
+    // Done follows `archived`, from the view rather than from a remembered flag: a button that
+    // has to guess whether the wave is already filed is a button that guesses, and the guess
+    // would be about read state — which ADR 0007 puts behind the source for the same reason it
+    // puts `unread` there.
+    //
+    // A filed wave says so and stops being pressable, rather than disappearing. Hiding it would
+    // move the header's layout around under the user, and a control that vanishes once its job
+    // is done cannot answer "is this filed?" at all.
+    if (m_done) {
+        m_done->setText(m_view->archived ? i18n("Filed") : i18n("Done"));
+        m_done->setEnabled(!m_view->archived);
+    }
 
     // The blocks, in the manifest's order, with nesting as indentation. Re-rendered
     // whole on every change: the list is small and a diff would be a second thing to
@@ -1003,6 +1057,12 @@ void ConversationPane::showNothing()
     m_participants->setParticipants({}, {});
     m_participants->clearPending();
     m_creator->clear();
+    // Done has nothing to file with nothing open. Disabled rather than hidden, so the header
+    // keeps one shape and a test can assert on one widget's state rather than on a layout.
+    if (m_done) {
+        m_done->setText(i18n("Done"));
+        m_done->setEnabled(false);
+    }
     // Cleared, not merely hidden. A stale body behind the empty page would be
     // reachable by scrolling, and "nothing is open" with the last conversation's
     // blocks still in the widget tree is a bug waiting to be seen.

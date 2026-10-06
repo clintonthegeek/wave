@@ -278,6 +278,17 @@ private Q_SLOTS:
     void anAnchoredTombstoneIsStillReturnedWithItsReply();
     void aTombstoneWithNothingAnchoredToItIsStillDropped();
 
+    // --- Done and archive, T-116 ---
+    void anUntitledDeviceMigratesFromStorageVersionOne();
+    void aNewerLocalDbIsRefusedRatherThanDowngraded();
+    void doneFilesAWaveAwayAndAdvancesTheCursor();
+    void aFiledWaveIsStillUnreadWhenSomebodyEditsIt();
+    void doneIsMonotonicAndIdempotent();
+    void doneDoesNotFileAConversationThisActorCannotSee();
+    void doneRefusesWithoutALocalActor();
+    void archivedAndUnreadAreIndependentInTheSummary();
+    void openingAConversationWritesNoReadState();
+
     // --- the invalidation rule ---
     void announcesAChangeWhenSomethingIsWritten();
     void doesNotAnnounceAChangeForARejectedWrite();
@@ -1562,3 +1573,358 @@ void tst_store_source::isUnaffectedByADroppedProjectionCache()
 
 QTEST_MAIN(tst_store_source)
 #include "tst_store_source.moc"
+// ---------------------------------------------------------------------------
+// Done and archive, T-116
+//
+// The product rule: Inbox membership is Done, unread is paint. The two are a column apart and
+// independent, and the migration matters more than either — a store that shipped the amended DDL
+// without the `ALTER TABLE` would leave every existing device with a three-column `read_state`
+// and every query naming `archived` failing.
+// ---------------------------------------------------------------------------
+
+void tst_store_source::anUntitledDeviceMigratesFromStorageVersionOne()
+{
+    // A `local.db` exactly as T-008 through T-114 left it: three columns, stamped version 1, and
+    // **two cursors that must survive**. Written with raw SQL rather than through a
+    // `LocalStore`, because the point is to open a file this build's own DDL did not create.
+    const QString dir = QDir(QDir::tempPath())
+                            .filePath(QStringLiteral("wave-t116-%1")
+                                          .arg(reinterpret_cast<quintptr>(this), 0, 16));
+    QVERIFY2(QDir(dir).mkpath(QStringLiteral(".")), "cannot create the fixture directory");
+    const QString path = QDir(dir).filePath(QStringLiteral("local.db"));
+
+    {
+        QSqlDatabase legacy = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                       QStringLiteral("t116-legacy"));
+        legacy.setDatabaseName(path);
+        QVERIFY2(legacy.open(), qPrintable(legacy.lastError().text()));
+        QSqlQuery q(legacy);
+        QVERIFY(q.exec(QStringLiteral("PRAGMA user_version = 1")));
+        QVERIFY(q.exec(QStringLiteral(
+            "CREATE TABLE read_state (actor TEXT NOT NULL, conversation_id TEXT NOT NULL, "
+            "last_seen_seq INTEGER NOT NULL, PRIMARY KEY (actor, conversation_id)) STRICT")));
+        // Two cursors at different values, so a migration that reset them to 0 or that kept only
+        // the first row would be visible.
+        QVERIFY(q.exec(QStringLiteral(
+            "INSERT INTO read_state VALUES ('clinton@example.net','a@example.net',7),"
+            "('clinton@example.net','b@example.net',3)")));
+        legacy.close();
+    }
+    // `removeDatabase` returns void — it is a cleanup call, not a predicate. Wrapping it in a
+    // QVERIFY looks like an assertion and asserts nothing, which is the same class of thing as a
+    // test that cannot fail.
+    QSqlDatabase::removeDatabase(QStringLiteral("t116-legacy"));
+
+    LocalStore store(dir);
+    const auto opened = store.open();
+    QVERIFY2(!opened.has_value(), qPrintable(QStringLiteral("a version-1 local.db would not open: %1")
+                                                 .arg(opened.has_value() ? opened->reason : QString())));
+    QVERIFY2(store.isOpen(), "the store reports closed after a successful open");
+
+    // Stamped forward, so a newer build refuses it rather than misreading it.
+    QSqlDatabase checkDb = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                    QStringLiteral("t116-check"));
+    checkDb.setDatabaseName(path);
+    QVERIFY2(checkDb.open(), qPrintable(checkDb.lastError().text()));
+    QSqlQuery check(checkDb);
+    QVERIFY(check.exec(QStringLiteral("PRAGMA user_version")));
+    QVERIFY(check.next());
+    QCOMPARE(check.value(0).toInt(), 2);
+
+    // **The cursors survived.** This is the assertion that matters: the migration adds a column
+    // and does not recreate the table, because the table is disposable but a cursor is the only
+    // record of what an actor has read. Recreating it would silently mark every conversation
+    // unread for everyone, with no error anywhere.
+    QCOMPARE(store.lastSeen(actorFor(QStringLiteral("clinton")),
+                            ConversationId{QStringLiteral("a@example.net")}),
+             std::optional<Seq>(Seq{7}));
+    QCOMPARE(store.lastSeen(actorFor(QStringLiteral("clinton")),
+                            ConversationId{QStringLiteral("b@example.net")}),
+             std::optional<Seq>(Seq{3}));
+
+    // And the column exists, with the value a device that has never had a Done button should have.
+    QVERIFY(check.exec(QStringLiteral("PRAGMA table_info(read_state)")));
+    bool foundArchived = false;
+    while (check.next()) {
+        if (check.value(1).toString() == QLatin1String("archived"))
+            foundArchived = true;
+    }
+    QVERIFY2(foundArchived,
+             "read_state has no archived column after migration, so every query naming it fails "
+             "with 'no such column' — CREATE TABLE IF NOT EXISTS does not add one");
+    QVERIFY2(!store.isArchivedIn(actorFor(QStringLiteral("clinton")),
+                                 ConversationId{QStringLiteral("a@example.net")}),
+             "a migrated row is filed away, so every wave left the Inbox the moment it was upgraded");
+
+    // A second open is a no-op rather than a second migration — the gate must be idempotent, or
+    // every launch would run an `ALTER TABLE` against a column that already exists.
+    LocalStore again(dir);
+    const auto reopened = again.open();
+    QVERIFY2(!reopened.has_value(),
+             qPrintable(QStringLiteral("re-opening a migrated store failed: %1")
+                            .arg(reopened.has_value() ? reopened->reason : QString())));
+    QCOMPARE(again.lastSeen(actorFor(QStringLiteral("clinton")),
+                             ConversationId{QStringLiteral("a@example.net")}),
+             std::optional<Seq>(Seq{7}));
+}
+
+void tst_store_source::aNewerLocalDbIsRefusedRatherThanDowngraded()
+{
+    // §7's rule for `wave.db`, applied to `local.db` because the same reasoning holds and harder:
+    // misreading a newer read state means moving a cursor this build does not understand, and a
+    // cursor cannot be un-moved. The failure is at construction time rather than at first write,
+    // which is the only point at which refusing is still cheap.
+    const QString dir = QDir(QDir::tempPath())
+                            .filePath(QStringLiteral("wave-t116b-%1")
+                                          .arg(reinterpret_cast<quintptr>(this), 0, 16));
+    QVERIFY(QDir(dir).mkpath(QStringLiteral(".")));
+    const QString path = QDir(dir).filePath(QStringLiteral("local.db"));
+
+    {
+        QSqlDatabase future = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                        QStringLiteral("t116-future"));
+        future.setDatabaseName(path);
+        QVERIFY(future.open());
+        QSqlQuery q(future);
+        QVERIFY(q.exec(QStringLiteral("PRAGMA user_version = 99")));
+        QVERIFY(q.exec(QStringLiteral(
+            "CREATE TABLE read_state (actor TEXT NOT NULL, conversation_id TEXT NOT NULL, "
+            "last_seen_seq INTEGER NOT NULL, PRIMARY KEY (actor, conversation_id)) STRICT")));
+        future.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("t116-future"));
+
+    LocalStore store(dir);
+    const auto opened = store.open();
+    QVERIFY2(opened.has_value(),
+             "a local.db from a newer build was opened, so this build will write read state it "
+             "cannot read back");
+    QVERIFY2(!store.isOpen(), "the store reports open after refusing the file");
+    QVERIFY2(opened->reason.contains(QLatin1String("99")),
+             qPrintable(QStringLiteral("the refusal does not name the version it found: '%1'")
+                            .arg(opened->reason)));
+}
+
+void tst_store_source::doneFilesAWaveAwayAndAdvancesTheCursor()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 2));
+    const ConversationId id = conversationId(QStringLiteral("a"));
+    const Actor clinton = actorFor(QStringLiteral("clinton"));
+
+    QVERIFY(fixture.conversationSource().conversations().first().unread);
+
+    QVERIFY2(fixture.conversationSource().markDone(id),
+             qPrintable(QStringLiteral("markDone failed: %1").arg(fixture.conversationSource().lastError())));
+
+    // Both facts, and they are the *point* of one call: filed away and caught up. Either alone is
+    // a state a user cannot act on — one hides a wave they want, the other nags them about a wave
+    // they filed.
+    QVERIFY2(fixture.localStore().isArchivedIn(clinton, id), "Done did not file the wave away");
+    QVERIFY2(!fixture.conversationSource().conversations().first().unread,
+             "Done advanced no cursor, so the wave left the Inbox and is still bold — the user "
+             "filed it and it still nags them");
+
+    // And the summary says so, which is what the Inbox filter reads.
+    QVERIFY(fixture.conversationSource().conversations().first().archived);
+}
+
+void tst_store_source::aFiledWaveIsStillUnreadWhenSomebodyEditsIt()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+    const ConversationId id = conversationId(QStringLiteral("a"));
+    const Actor clinton = actorFor(QStringLiteral("clinton"));
+
+    QVERIFY(fixture.conversationSource().markDone(id));
+    QVERIFY(fixture.localStore().isArchivedIn(clinton, id));
+
+    // Somebody edits it afterwards. Unread is a *comparison*, so it comes back — and that is
+    // correct: there is activity this actor has not seen. Archived is a *flag*, so it stays: the
+    // user filed this away and nobody else's edit puts it back in their Inbox.
+    ReplaceBody edit;
+    edit.block = blockId(QStringLiteral("a0"));
+    edit.expectedRevision = FirstRevision;
+    edit.body = QStringLiteral("Edited after filing.");
+    edit.bodyFormat = BodyFormat::textPlain();
+    QVERIFY(applyBatch(fixture.localTransport(), id, {edit}));
+
+    const ConversationSummary row = fixture.conversationSource().conversations().first();
+    QVERIFY2(row.unread,
+             "an edit after Done left the wave read, so an actor who has not caught up is told "
+             "nothing happened");
+    QVERIFY2(row.archived,
+             "an edit after Done put the wave back in the Inbox, so somebody else's keystroke "
+             "re-litigated this reader's filing");
+
+    // The two together are the whole of the rule, and neither is derived from the other.
+    QVERIFY2(row.unread && row.archived,
+             qPrintable(QStringLiteral("expected archived and unread; got unread=%1 archived=%2")
+                            .arg(row.unread)
+                            .arg(row.archived)));
+}
+
+void tst_store_source::doneIsMonotonicAndIdempotent()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 2));
+    const ConversationId id = conversationId(QStringLiteral("a"));
+    const Actor clinton = actorFor(QStringLiteral("clinton"));
+
+    // Read up to the head first, so the cursor is ahead of what Done will be given.
+    QVERIFY(fixture.localStore().markSeen(clinton, id, Seq{3}));
+
+    // Done against a *stale* view — a lower sequence than the cursor already holds. §6's
+    // monotonic rule applies to Done exactly as it does to `markSeen`: a cursor that moved
+    // backwards would mark everything already read as unread again. So the archive lands and the
+    // cursor does not move.
+    QVERIFY(fixture.localStore().markDone(clinton, id, Seq{2}));
+    QVERIFY2(fixture.localStore().isArchivedIn(clinton, id), "a stale Done did not file the wave away");
+    QCOMPARE(fixture.localStore().lastSeen(clinton, id), std::optional<Seq>(Seq{3}));
+
+    // And pressing it twice is not an error.
+    QVERIFY(fixture.conversationSource().markDone(id));
+    QVERIFY(fixture.conversationSource().markDone(id));
+    QCOMPARE(fixture.localStore().lastSeen(clinton, id), std::optional<Seq>(Seq{3}));
+    QVERIFY(fixture.localStore().isArchivedIn(clinton, id));
+}
+
+void tst_store_source::doneDoesNotFileAConversationThisActorCannotSee()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+    const ConversationId id = conversationId(QStringLiteral("a"));
+
+    // Sam was never in it. §3.1's answer is "not visible", and it must be the *same* answer here:
+    // an archive flag is a statement the user made about a conversation, and manufacturing one for
+    // content this client was never sent would put a fact about unsent content into a table keyed
+    // by this actor. Returning true rather than false keeps "not visible" identical everywhere on
+    // the interface, which is the property that matters.
+    fixture.conversationSource().setActor(actorFor(QStringLiteral("sam")));
+    QVERIFY2(fixture.conversationSource().markDone(id),
+             "filing a wave away failed for an actor who cannot see it, so §3.1's answer differs "
+             "depending on which verb was used");
+    QVERIFY2(!fixture.localStore().isArchivedIn(actorFor(QStringLiteral("sam")), id),
+             "an archive flag was written for a conversation this actor was never sent");
+    QVERIFY2(!fixture.localStore().isArchivedIn(actorFor(QStringLiteral("clinton")), id),
+             "filing an invisible conversation filed it away for its owner as well");
+
+    // **The guard's presence is not covered by a mutation, and cannot be.** Deleting the
+    // `if (!visible.has_value())` early return leaves `*visible` dereferencing an empty
+    // `std::optional`, which is undefined behaviour rather than a wrong answer — so a suite
+    // watching for the wrong answer sees nothing happen and passes. That is not a gap in the
+    // test, it is a property of what removing the line does.
+    //
+    // The shape is instead pinned by agreement with `markConversationRead`, which has the same
+    // guard in the same place with the same reasoning, and the assertions above cover the half
+    // that *is* observable: nothing is written for an invisible conversation, and it is written
+    // for the owner by neither. The alternative — threading a `NoSeq` sentinel through so that
+    // removing the guard produces a catchable wrong answer — is the one thing `Types.h` says not
+    // to do for absent values, and it is a worse trade than an honest untested guard.
+}
+
+void tst_store_source::doneRefusesWithoutALocalActor()
+{
+    // Found by the mutation pass: disabling `markDone`'s unset-actor guard changed no test.
+    //
+    // That guard is the same one `conversations()` has — an invented actor would attribute an
+    // archive flag, a cursor and therefore a user's filing decision to somebody who does not
+    // exist. `conversations()` is covered by `withholdsEverythingUntilAnActorIsSet`; the write
+    // path was not, and a write is the worse of the two to get wrong.
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+    const ConversationId id = conversationId(QStringLiteral("a"));
+
+    fixture.conversationSource().setActor(Actor{});
+    QVERIFY(fixture.conversationSource().actorIsNull());
+
+    QVERIFY2(!fixture.conversationSource().markDone(id),
+             "filing a wave away succeeded with no local actor, so the flag was written against an "
+             "identity that does not exist");
+    QVERIFY2(!fixture.localStore().lastSeen(Actor{}, id).has_value(),
+             "a cursor was recorded for the empty actor");
+    QVERIFY2(!fixture.conversationSource().lastError().isEmpty(),
+             "the refusal carries no diagnosis, so nothing can say why it was refused");
+}
+
+void tst_store_source::archivedAndUnreadAreIndependentInTheSummary()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+    const ConversationId id = conversationId(QStringLiteral("a"));
+    const Actor clinton = actorFor(QStringLiteral("clinton"));
+
+    // Three states the old `unread`-only filter could not tell apart, in one table.
+    auto summaryFor = [&fixture] { return fixture.conversationSource().conversations().first(); };
+
+    QVERIFY(summaryFor().unread);
+    QVERIFY(!summaryFor().archived);
+
+    QVERIFY(fixture.conversationSource().markDone(id));
+    QVERIFY(!summaryFor().unread);
+    QVERIFY(summaryFor().archived);
+
+    // Read but never filed: the case the old filter hid, because it was "not unread".
+    QVERIFY(seedConversation(fixture, QStringLiteral("b"), QStringLiteral("Second"), 1));
+    const ConversationId second = conversationId(QStringLiteral("b"));
+    QVERIFY(fixture.localStore().markSeen(clinton, second, Seq{2}));
+
+    bool sawReadAndUnfiled = false;
+    for (const ConversationSummary &row : fixture.conversationSource().conversations()) {
+        if (row.id == second) {
+            sawReadAndUnfiled = !row.unread && !row.archived;
+            QVERIFY2(!row.archived,
+                     "a wave that has merely been read is filed away, so reading a wave is still "
+                     "filing it");
+        }
+    }
+    QVERIFY2(sawReadAndUnfiled,
+             "no summary reported the read-but-unfiled state, which is the one the old filter "
+             "treated as absent from the Inbox");
+}
+
+void tst_store_source::openingAConversationWritesNoReadState()
+{
+    // The property the whole task turns on, pinned on the *store* side as well as in the shell:
+    // reading a wave is not a write. §2 says read state is strictly local and never in the log,
+    // which is why nothing below appears in the event log either — and `openConversationIn` is
+    // what the window calls when a row is clicked.
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+    const ConversationId id = conversationId(QStringLiteral("a"));
+    const Actor clinton = actorFor(QStringLiteral("clinton"));
+
+    // Read it the way the GUI does: fetch the view, then fetch the list.
+    QVERIFY(fixture.conversationSource().conversation(id).has_value());
+    QVERIFY(fixture.conversationSource().conversations().first().unread);
+    QVERIFY(!fixture.conversationSource().conversations().first().archived);
+
+    // No row at all, so no cursor. Written the wrong way round the first time — asserting
+    // `has_value()` here passes the moment something *does* write read state, which is the defect
+    // this task exists to prevent. A test that rewards the bug it is meant to catch is worse
+    // than no test, because it looks green.
+    QVERIFY2(!fixture.localStore().lastSeen(clinton, id).has_value(),
+             "reading a conversation recorded a cursor, so opening is a write");
+    QVERIFY2(!fixture.localStore().isArchivedIn(clinton, id),
+             "reading a conversation filed it away, so opening is Done");
+
+    // And the log is untouched by any of it, which is the structural half of §2: read state is
+    // strictly local and never in the log, so *no* gesture here can add an event.
+    //
+    // Bound, not inlined. An unbound `?1` in a query with no bind values is a syntax-level
+    // parameter error rather than an empty result, which is how this first asserted nothing at
+    // all and reported a bare failure.
+    QSqlQuery q(fixture.localTransport().connection());
+    q.prepare(QStringLiteral("SELECT COUNT(*) FROM event WHERE conversation_id = ?1"));
+    q.addBindValue(id.value);
+    QVERIFY2(q.exec(), qPrintable(q.lastError().text()));
+    QVERIFY(q.next());
+    QCOMPARE(q.value(0).toInt(), 2); // the create and one insert, from the seed
+}

@@ -286,13 +286,26 @@ later stage may and may not change.
   *Found by the tests:* §4.2's empty title could not be stored at all — see the archive.
   *Found by the screenshot:* bold-only unread is very subtle at this font size. Look at
   it again when the gate is run.
-- [ ] **T-116 — Done archives; unread is paint.**
-  Replaces T-110. `read_state.archived` in `local.db`, migrated without dropping
-  cursors. `LocalStore::open` must stop restamping `user_version = 1` as if this
-  table had no migration. Opening a wave writes nothing. Done archives and advances
-  the cursor. A later edit sets unread again and does not un-archive.
+- [x] **T-116 — Done archives; unread is paint.** **Done 2026-10-05.** Replaces T-110.
+  Schema §2 amended first: `read_state.archived INTEGER NOT NULL DEFAULT 0`, and §3.3's
+  inbox query no longer filters on unread. `LocalStore::open` now *gates* on
+  `user_version` instead of stamping it — version 1 is migrated with `ALTER TABLE ADD
+  COLUMN` (cursors kept), a newer version is refused rather than downgraded.
+  `ConversationSource::markDone` files a wave away and advances the cursor in one
+  statement; the Inbox filter is `!archived`; **opening writes nothing**. A Done button in
+  the wave header travels as a signal to `MainWindow`, so the pane still holds no source.
   *Done when:* two actors, one log, and the real window's Done button is what
   removed the wave from the Inbox.
+  *Evidence:* `anUntitledDeviceMigratesFromStorageVersionOne` writes a v1 `local.db` with
+  two cursors by raw SQL and reads them back after the migration;
+  `aFiledWaveIsStillUnreadWhenSomebodyEditsIt` is the independence claim in one test;
+  `doneIsMonotonicAndIdempotent`; `openingAConversationWritesNoReadState`.
+  `aWaveThatLeavesTheInboxByFilingIsStillOpenAndStillReadable` presses the real button.
+  Shell 155 + store-source 54, none skipped; 9/9 ctest; dev/release builds.
+  A throwaway harness opened a real `wave.db` beside a real **v1** `local.db` carrying a
+  cursor at 5: `user_version` went 1 → 2, the cursor survived, Done wrote one row with
+  `archived=1, cursor=4`, and the log gained no event. Opening added no row at all.
+  *Found by the tests:* a stale Done silently dropped the archive — see the archive.
 - [ ] **T-117 — Playback through the source.**
   Replaces T-109. `ConversationSource::conversation(id, upTo)` returns the same
   view cut at a sequence. Header play, pause, and scrub. Off the head the document

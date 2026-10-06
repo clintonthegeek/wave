@@ -25,6 +25,33 @@ namespace
 /// read another's rows.
 std::atomic<int> connectionCounter{0};
 
+/// This file's `PRAGMA user_version`, or -1 when it cannot be read.
+int userVersion(QSqlQuery &query)
+{
+    if (!query.exec(QStringLiteral("PRAGMA user_version")) || !query.next())
+        return -1;
+    return query.value(0).toInt();
+}
+
+/// Whether `read_state` already has `column`.
+///
+/// Asked rather than inferred from `user_version`, because the two can disagree
+/// and only one of them is the truth about the file: a database created by this
+/// build is already at the v2 shape while still stamped 1 until `open` finishes,
+/// and a file stamped 2 whose table was never migrated would be the opposite.
+/// Inferring from the version is how a migration runs `ALTER TABLE ADD COLUMN` on a
+/// column that exists and fails.
+bool hasColumn(QSqlQuery &query, const QString &table, const QString &column)
+{
+    if (!query.exec(QStringLiteral("PRAGMA table_info(%1)").arg(table)))
+        return false;
+    while (query.next()) {
+        if (query.value(1).toString() == column)
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 LocalStore::LocalStore(QString directory)
@@ -66,17 +93,65 @@ std::optional<Failed> LocalStore::open()
 
     // §2's DDL, applied by the same splitter `EventStore` uses so there is one
     // multi-statement implementation rather than two that can drift.
+    //
+    // Applied *before* the version gate, and that order is deliberate. A fresh file has
+    // `user_version = 0` and no tables, so a gate that ran first would see version 0 and
+    // have to decide what version 0 means; applying the DDL first means a fresh file is
+    // created already at the current shape and the gate below only ever has to reason about
+    // files somebody else wrote.
     if (!Schema::applyDdl(query, Schema::localDbDdl())) {
         return Failed{QStringLiteral("cannot apply local.db schema to %1: %2")
                           .arg(m_path, query.lastError().text()),
                       false};
     }
 
-    // Read state is disposable, so there is no migration to preserve and no
-    // `user_version` gate: a future version of this file either understands the
-    // rows or recreates the table. Recording the version anyway, so a *newer* build's
-    // file is refused rather than silently misread.
-    if (!query.exec(QStringLiteral("PRAGMA user_version = 1"))) {
+    // The version gate, replacing the stamp that used to run on every open.
+    //
+    // The old code wrote `PRAGMA user_version = 1` unconditionally and said read state was
+    // disposable so it needed no migration. Both halves of that sentence have now stopped
+    // being true: `read_state` has a column T-116 needs, and while the *table* is disposable
+    // the cursor inside it is the only record of what an actor has read — recreating the table
+    // to add a column would silently mark every conversation unread for everyone.
+    //
+    // The migration is `ALTER TABLE ... ADD COLUMN`, not a recreate, and the column is added
+    // **only if it is absent**, which is verified against real SQLite rather than reasoned
+    // about: `CREATE TABLE IF NOT EXISTS` does not add a column to a table that already
+    // exists, so a store that only shipped the amended DDL would leave every pre-existing
+    // `local.db` with a three-column `read_state` and every query naming `archived` failing
+    // with "no such column".
+    const int version = userVersion(query);
+    if (version < 0) {
+        return Failed{QStringLiteral("cannot read local.db version from %1: %2")
+                          .arg(m_path, query.lastError().text()),
+                      false};
+    }
+    if (version > Schema::kLocalDbVersion) {
+        // Refused, never downgraded. Schema §7's rule for `wave.db`, applied here because the
+        // same reasoning holds and harder: misreading a newer read state would move a cursor
+        // this build does not understand, and a cursor cannot be un-moved.
+        return Failed{QStringLiteral("local.db at %1 is version %2; this build understands at "
+                                     "most %3, and will not downgrade it")
+                          .arg(m_path)
+                          .arg(version)
+                          .arg(Schema::kLocalDbVersion),
+                      false};
+    }
+
+    if (!hasColumn(query, QStringLiteral("read_state"), QStringLiteral("archived"))) {
+        // A `NOT NULL` added column is legal in SQLite when it carries a `DEFAULT`, so the
+        // constraint is kept rather than relaxed to a nullable flag nobody would remember to
+        // check. `DEFAULT 0` is also what makes every existing row *not archived*, which is
+        // the correct answer for a device that has never had a Done button.
+        if (!query.exec(QStringLiteral(
+                "ALTER TABLE read_state ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"))) {
+            return Failed{QStringLiteral("cannot add read_state.archived to %1: %2")
+                              .arg(m_path, query.lastError().text()),
+                          false};
+        }
+    }
+
+    if (version != Schema::kLocalDbVersion
+        && !query.exec(QStringLiteral("PRAGMA user_version = %1").arg(Schema::kLocalDbVersion))) {
         return Failed{QStringLiteral("cannot stamp local.db version: %1").arg(query.lastError().text()), false};
     }
 
@@ -164,6 +239,83 @@ bool LocalStore::markSeen(const Actor &actor, const ConversationId &conversation
 
     if (!write.exec()) {
         m_error = QStringLiteral("read_state UPSERT failed: %1").arg(write.lastError().text());
+        db.rollback();
+        return false;
+    }
+    if (!db.commit()) {
+        m_error = QStringLiteral("read_state commit failed: %1").arg(db.lastError().text());
+        db.rollback();
+        return false;
+    }
+
+    m_error.clear();
+    return true;
+}
+
+bool LocalStore::isArchivedIn(const Actor &actor, const ConversationId &conversation) const
+{
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "SELECT archived FROM read_state WHERE actor = ?1 AND conversation_id = ?2"));
+    query.addBindValue(actor.address);
+    query.addBindValue(conversation.value);
+
+    if (!query.exec()) {
+        m_error = QStringLiteral("read_state archived SELECT failed: %1").arg(query.lastError().text());
+        return false;
+    }
+    // No row means not archived, which is the definition rather than a default: an actor who has
+    // never pressed Done has not filed anything away. The failure case is the one that reports
+    // itself, through `m_error`, because returning `false` for "could not ask" and "not
+    // archived" are the same answer and only one of them is true.
+    if (!query.next())
+        return false;
+
+    return query.value(0).toLongLong() != 0;
+}
+
+bool LocalStore::markDone(const Actor &actor, const ConversationId &conversation, Seq visible)
+{
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+
+    if (!db.transaction()) {
+        m_error = QStringLiteral("read_state transaction failed: %1").arg(db.lastError().text());
+        return false;
+    }
+
+    // One statement, both facts. `archived` and the cursor are written together or not at all,
+    // because "filed away but still showing as unread" and "caught up but still in the Inbox"
+    // are both states a user cannot act on: one hides a wave they want, the other nags them
+    // about a wave they filed.
+    //
+    // The cursor advances monotonically exactly as `markSeen` does, and the way that is written
+    // took two attempts and a look at real SQLite. `markSeen` uses
+    // `DO UPDATE SET last_seen_seq = ?4 WHERE excluded.last_seen_seq > read_state.last_seen_seq`,
+    // and copying that here **silently dropped the archive**: SQLite's `ON CONFLICT ... WHERE`
+    // filters the whole update, not individual assignments, so a Done issued against a stale view
+    // of a conversation whose cursor had already moved on was discarded entirely. The wave stayed
+    // in the Inbox and nothing said so. `doneIsMonotonicAndIdempotent` caught it by asserting
+    // both halves of the outcome.
+    //
+    // So the conditional moved into the assignment: `MAX(current, excluded)` for the cursor,
+    // unconditional for the flag. Verified against real SQLite in all four cases — stale Done,
+    // fresh Done, and the INSERT path for a conversation with no row at all.
+    QSqlQuery write(db);
+    write.prepare(QStringLiteral(
+        "INSERT INTO read_state (actor, conversation_id, last_seen_seq, archived)\n"
+        "VALUES (?1, ?2, ?3, 1)\n"
+        "ON CONFLICT (actor, conversation_id) DO UPDATE SET\n"
+        "    last_seen_seq = MAX(read_state.last_seen_seq, excluded.last_seen_seq),\n"
+        "    archived = 1"));
+    // One bind per placeholder. `markSeen` needs two because it reuses the value on both sides
+    // of a `WHERE`; here `MAX` reads the excluded value from the row being upserted, so a second
+    // bind would be a parameter-count mismatch rather than a redundancy.
+    write.addBindValue(actor.address);
+    write.addBindValue(conversation.value);
+    bindSeq(write, visible);
+
+    if (!write.exec()) {
+        m_error = QStringLiteral("read_state done UPSERT failed: %1").arg(write.lastError().text());
         db.rollback();
         return false;
     }

@@ -90,6 +90,17 @@ public:
     /// cursor untouched.
     bool markRead(const ConversationId &conversation) override;
 
+    /// `ConversationSource::markDone`: §2's `archived` flag set **and** the cursor advanced to
+    /// the conversation's visible high-water mark, in one transaction.
+    ///
+    /// The same guard as `markConversationRead` — §3.1 first, and "not visible" is `true` rather
+    /// than a failure so this stays the one answer everywhere on the interface. The difference
+    /// is that this writes a *statement the user made*, so manufacturing one for a conversation
+    /// this client was never sent would be worse than the missing cursor would have been.
+    ///
+    /// A SQL failure returns false and leaves both stored values untouched.
+    bool markDone(const ConversationId &conversation) override;
+
     QString describe() const override;
 
     /// The last SQL or diagnostic failure, or empty. Empty is not a diagnosis, so
@@ -97,9 +108,10 @@ public:
     QString lastError() const { return m_error; }
 
 Q_SIGNALS:
-    /// `markConversationRead` advanced the cursor, so the list's unread column
-    /// changed. Emitted in addition to `conversationsChanged`, never instead of it:
-    /// unread is visible in the wave list, and the list has to re-read it.
+    /// `markConversationRead` or `markDone` changed read state, so the list's unread
+    /// column and its Inbox membership changed. Emitted in addition to
+    /// `conversationsChanged`, never instead of it: both are visible in the wave list,
+    /// and the list has to re-read them.
     void readStateChanged(const Wave::ConversationId &conversation);
 
 private:

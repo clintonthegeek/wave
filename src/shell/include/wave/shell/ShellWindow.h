@@ -86,15 +86,10 @@ public:
 
     /// Opens `conversation`, updating both panes. The one place the selection and
     /// the right pane are set together, so they cannot disagree.
-    void openConversationIn(const std::optional<ConversationId> &conversation);
-
-    /// §6: records that the open conversation has been read, by asking the source.
     ///
-    /// Called when a conversation is *opened* — not when it is closed, and not when
-    /// the window loses focus. Marking on close would leave a conversation unread for
-    /// as long as it stayed open, which is the opposite of what the cursor means;
-    /// marking on focus-loss would mark conversations the user only glanced past.
-    void markCurrentConversationRead();
+    /// **Writes nothing.** Read state is not touched by opening: Done files a wave away and
+    /// advances the cursor, and neither is this. See `onDoneRequested`.
+    void openConversationIn(const std::optional<ConversationId> &conversation);
 
     ConversationSource *source() const { return m_source; }
 
@@ -105,6 +100,16 @@ public:
 
 private:
     void buildUi();
+
+    /// T-116: the user pressed Done on the open conversation.
+    ///
+    /// The window, not the pane, because read state is strictly local (schema §2) and so is the
+    /// source's to keep — ADR 0007 keeps the source out of the widget layer, so the pane emits the
+    /// gesture rather than performing it.
+    ///
+    /// The wave stays open. Done files it away; closing it is what selecting something else does.
+    void onDoneRequested(const ConversationId &conversation);
+
     void onConversationActivated(const ConversationId &conversation);
     void onSourceChanged();
 

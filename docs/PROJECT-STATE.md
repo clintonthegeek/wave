@@ -6,11 +6,11 @@ New here: [ONBOARDING.md](ONBOARDING.md).
 ## Current focus
 
 **Stage 1, held.** ADR 0008 makes the open wave a document; the gate is the script
-in `ROADMAP.md`. T-115 is done: the middle pane is a digest of the newest change
-each actor may see. **Next: T-116**, Done archives and unread is paint. Plan:
-`docs/plans/2026-10-05-stage1-document-surface.md`.
+in `ROADMAP.md`. T-116 is done: Inbox is Done, unread is paint, opening writes nothing.
+**Next: T-117**, playback through the source — the last task before the gate script.
+Plan: `docs/plans/2026-10-05-stage1-document-surface.md`.
 
-**All 9/9 ctest targets pass.** shell 153, store-source 45, event-log 40, foundation 31,
+**All 9/9 ctest targets pass.** shell 155, store-source 54, event-log 40, foundation 31,
 seams 13, mainwindow 6 — none skipped. Dev and release both build.
 
 ## Decisions in force
@@ -21,6 +21,8 @@ seams 13, mainwindow 6 — none skipped. Dev and release both build.
 - ADR 0007 the GUI reads through `ConversationSource`, never storage; `unread` and
   `markRead` live behind that interface.
 - ADR 0008 the open wave is a document. Inbox is archive. Playback is a source read.
+- **Inbox is `archived`, unread is a comparison.** Independent: a filed wave can be unread
+  again, a read wave need not be filed. Opening writes nothing; only Done writes read state.
 - **`participants` is membership, not roles.** `ParticipantBar` is handed addresses and a
   client-side capability list, never a role. So it offers Remove on the last owner on purpose,
   §3.1 refuses, and the pane reports it — a widget that knows who is an owner would start
@@ -38,16 +40,21 @@ seams 13, mainwindow 6 — none skipped. Dev and release both build.
   seed Qt randomises per process. No suite checks that on itself. Traps are in
   [ONBOARDING.md](ONBOARDING.md) § Traps — read that section before touching a layout.
 - **A value being right is not the same as it being drawn.** A test asserting a row *knows* the
-  actor's colour cannot see a delegate that paints the base text colour. Likewise an unshown
-  window puts every child at (0, 0), so measuring before the event loop has run compares zeroes.
-  When the claim is about the screen, paint into an image and scan the pixels.
+  actor's colour cannot see a delegate that paints the base text colour; an unshown window puts
+  every child at (0, 0), so measuring early compares zeroes. When the claim is about the screen,
+  paint into an image and scan the pixels.
 - **Reproduce a defect before reporting it, and check a new test fails without the fix** —
-  asserting the mutation *applied* first, because twice a `sed` that matched nothing reported
-  itself as a test that could not detect the defect. It also found two pieces of dead code whose
-  comments claimed they were load-bearing.
+  asserting the mutation *applied* first, because several times a `sed` that matched nothing, or a
+  mutation aimed at the wrong binary, reported itself as a test that could not detect the defect.
+  It also keeps finding dead code whose comments claim it is load-bearing.
 - **`QString()` is null and `QString("")` is empty; Qt binds the first as SQL NULL.** Two
   `TEXT NOT NULL DEFAULT ''` columns dropped their writes for eight tasks, *after* the log had
   accepted the event, so the caller was told it had committed. Use `Bind.h::bindText`.
+- **`CREATE TABLE IF NOT EXISTS` is not a migration.** It does not add a column to an existing
+  table — verified, not assumed. `LocalStore::open` gates on `user_version` and `ALTER`s; a
+  newer `local.db` is refused, never downgraded, because a cursor cannot be un-moved.
+- **SQLite's `ON CONFLICT ... WHERE` filters the whole update, not one assignment.** Copying
+  `markSeen`'s monotonic guard into `markDone` silently discarded the archive too.
 - **A test that counts widgets by object name is vacuous once one is renamed.** A T-108 test
   counted `participantRemoveButton` children and found zero — also what it finds when the
   affordance is gone. Assert through the widget's own answer.

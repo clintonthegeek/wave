@@ -65,7 +65,8 @@ ConversationSummary summary(const QString &local,
                             const QString &title,
                             const QStringList &participants,
                             Seq activity,
-                            bool unread)
+                            bool unread,
+                            bool archived = false)
 {
     ConversationSummary s;
     // §4.1's id shape, `<32 hex>@<host>`. Used literally rather than generated so
@@ -77,6 +78,7 @@ ConversationSummary summary(const QString &local,
     s.participants = participants;
     s.lastActivity = activity;
     s.unread = unread;
+    s.archived = archived;
     return s;
 }
 
@@ -213,6 +215,18 @@ public:
         }
     }
 
+    /// Files `id` away, or un-files it. The Inbox predicate, as T-116 moved it.
+    void setArchived(const QString &id, bool archived)
+    {
+        for (ConversationSummary &s : m_conversations) {
+            if (s.id.value == id) {
+                s.archived = archived;
+                Q_EMIT conversationsChanged();
+                return;
+            }
+        }
+    }
+
     void remove(const QString &id)
     {
         const qsizetype before = m_conversations.size();
@@ -247,6 +261,14 @@ public:
     /// wave never left the filtered list, so the path was never exercised at all.
     bool markReadClearsUnread = false;
 
+    /// Every Done this source was asked for, in order. The window must reach here rather than
+    /// reaching for `markRead`, so a test can tell the two gestures apart.
+    QList<ConversationId> dones;
+
+    /// Whether `markDone` succeeds. False exercises the window's failure path, which must report
+    /// rather than half-do it.
+    bool doneSucceeds = true;
+
     bool markRead(const ConversationId &conversation) override
     {
         readMarks.append(conversation);
@@ -260,6 +282,27 @@ public:
             Q_EMIT conversationsChanged();
         }
         return readSucceeds;
+    }
+
+    bool markDone(const ConversationId &conversation) override
+    {
+        dones.append(conversation);
+        if (!doneSucceeds)
+            return false;
+
+        // Both facts, as `LocalStore::markDone` writes them: the flag and the cursor. Doing only
+        // the flag here would let a test pass against a source that had half implemented it.
+        for (ConversationSummary &s : m_conversations) {
+            if (s.id != conversation)
+                continue;
+            s.archived = true;
+            s.unread = false;
+        }
+        const auto view = m_views.find(conversation.value);
+        if (view != m_views.end())
+            view->archived = true;
+        Q_EMIT conversationsChanged();
+        return true;
     }
 
     /// Gives `id` real content: one thread with one block. A conversation with no
@@ -521,13 +564,14 @@ private Q_SLOTS:
     void aReplyThreadCollapsesToACountAndExpandsAgain();
 
     // --- read state, protocol §6 ---
-    void openingAConversationMarksItRead();
+    void openingAConversationWritesNoReadState();
     void openingAConversationWithNoContentDoesNotMarkItRead();
     void closingAConversationDoesNotUnreadIt();
     void contentArrivingForAnOpenConversationLeavesItUnread();
 
     // --- the two filters ---
-    void inboxShowsOnlyUnread();
+    void inboxShowsOnlyUnfiled();
+    void theInboxIsNotTheUnreadFilter();
     void inboxHeadingNamesTheFilter();
     void searchNarrowsByTitle();
     void searchNarrowsByParticipant();
@@ -535,12 +579,13 @@ private Q_SLOTS:
 
     // --- the things that would be quietly wrong ---
     void aDisappearingRowDoesNotSilentlyBecomeAnotherConversation();
-    void openingAnUnreadWaveFromTheInboxDoesNotCloseIt();
-    void clickingAnUnreadRowInTheInboxKeepsTheWaveOpen();
-    void aWaveThatLeavesTheInboxIsStillOpenAndStillReadable();
+    void openingAWaveFromTheInboxDoesNotCloseIt();
+    void clickingARowInTheInboxKeepsTheWaveOpen();
+    void aWaveThatLeavesTheInboxByFilingIsStillOpenAndStillReadable();
+    void aWaveThatStopsExistingCloses();
     void aRemovedParticipantStillClosesTheOpenWave();
     void aLongBlockSettlesToARowAsTallAsItsText();
-    void unreadIsTakenFromTheSourceNotRecomputed();
+    void archivedAndUnreadAreBothTakenFromTheSource();
     void anUntitledWaveIsNotGivenAnInventedName();
 
     // --- the seams themselves ---
@@ -2390,25 +2435,42 @@ void TestShell::aReplyThreadCollapsesToACountAndExpandsAgain()
 // Read state, protocol §6
 // ---------------------------------------------------------------------------
 
-void TestShell::openingAConversationMarksItRead()
+void TestShell::openingAConversationWritesNoReadState()
 {
+    // **Rewritten for T-116.** This asserted the product rule ADR 0008 replaced: "read state
+    // advances when the conversation is opened". It was a real rule and it was tested properly,
+    // and it is why the wave you had just chosen to read dropped out of the Inbox in the same
+    // gesture. ADR 0008: Done files a wave away; opening does neither.
+    //
+    // So the claim is now the negative one, and the negative is what needs testing: a gesture
+    // that is only a gesture must not write. This is the single assertion that keeps a future
+    // agent from "restoring" mark-read-on-open as a bug fix, because it would look like one.
     ScriptedSource source;
     MainWindow window(&source);
     const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
     source.setConversations({
-        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, true),
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, true, false),
     });
     source.giveContent(id);
 
     window.openConversationIn(ConversationId{id});
 
-    // §6: read state advances when the conversation is opened. Not when it is
-    // closed — that would leave a conversation unread for as long as it stayed open,
-    // which is the opposite of what the cursor means.
-    QVERIFY2(source.readMarks.size() == 1,
-             qPrintable(QStringLiteral("opening a conversation produced %1 markRead calls; it should produce exactly one")
+    QVERIFY2(source.readMarks.isEmpty(),
+             qPrintable(QStringLiteral("opening a conversation produced %1 markRead calls; "
+                                       "opening is not a write")
                             .arg(source.readMarks.size())));
-    QCOMPARE(source.readMarks.first().value, id);
+    QVERIFY2(source.dones.isEmpty(),
+             qPrintable(QStringLiteral("opening a conversation produced %1 Done calls; only the "
+                                       "button may file a wave away")
+                            .arg(source.dones.size())));
+
+    // Done is the write, and it is a button.
+    window.conversationPane()->doneButton()->click();
+    QCOMPARE(source.dones.size(), 1);
+    QCOMPARE(source.dones.first().value, id);
+    QVERIFY2(source.readMarks.isEmpty(),
+             "Done fell back to markRead, so the archive flag and the cursor are written by two "
+             "different calls and one of them can happen alone");
 }
 
 void TestShell::openingAConversationWithNoContentDoesNotMarkItRead()
@@ -2432,45 +2494,60 @@ void TestShell::openingAConversationWithNoContentDoesNotMarkItRead()
 
 void TestShell::closingAConversationDoesNotUnreadIt()
 {
+    // **Rewritten for T-116.** The claim is unchanged and still worth testing: `last_seen_seq` is
+    // a *cursor*, §6 makes advancing monotonic, and nothing about closing may move it. What
+    // changed is that there is nothing on open to move it either, so the count to assert is zero
+    // throughout rather than one-then-one.
     ScriptedSource source;
     MainWindow window(&source);
     const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
     source.setConversations({
-        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, true),
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, true, false),
     });
     source.giveContent(id);
 
     window.openConversationIn(ConversationId{id});
     window.openConversationIn(std::nullopt);
 
-    // Closing is not reading backwards. `last_seen_event_seq` is a cursor, and §6
-    // makes advancing monotonic, so nothing here may move it.
-    QCOMPARE(source.readMarks.size(), 1);
+    QCOMPARE(source.readMarks.size(), 0);
+    QCOMPARE(source.dones.size(), 0);
 }
 
 void TestShell::contentArrivingForAnOpenConversationLeavesItUnread()
 {
+    // **Rewritten for T-116**, and this one is the reason the first draft of this task had to be
+    // careful. §6 counts an edit as news, and the old test pinned that the window does not
+    // re-mark an open conversation read when content arrives — because opening already did, and
+    // re-marking on every keystroke would make an open conversation permanently read while it is
+    // being written to.
+    //
+    // Both halves of that are now moot in the right way: opening does not mark, so there is
+    // nothing to re-mark, and the wave is still unread afterwards because nothing ever moved the
+    // cursor. The property that matters is that activity arriving for an open conversation leaves
+    // it unread — which is now true for a *stronger* reason than before.
     ScriptedSource source;
     MainWindow window(&source);
     const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
     source.setConversations({
-        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, true),
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, true, false),
     });
     source.giveContent(id);
 
     window.openConversationIn(ConversationId{id});
-    QCOMPARE(source.readMarks.size(), 1);
+    QCOMPARE(source.readMarks.size(), 0);
 
-    // New activity arrives for the conversation already on screen. The window must
-    // re-read it, and must *not* re-mark it read: activity you have not seen is
-    // exactly what §6 counts as news, and an open conversation is being written to
-    // more often than not.
+    // New activity arrives for the conversation already on screen. The window must re-read it, and
+    // must not touch read state: activity you have not seen is exactly what §6 counts as news.
     source.giveContent(id, QStringLiteral("Roadmap (edited)"));
     source.announceContentChange(id);
 
-    QVERIFY2(source.readMarks.size() == 1,
-             qPrintable(QStringLiteral("content arriving for an open conversation produced %1 markRead calls; it should not re-mark it read")
+    QVERIFY2(source.readMarks.isEmpty(),
+             qPrintable(QStringLiteral("content arriving for an open conversation produced %1 "
+                                       "markRead calls; it should not")
                             .arg(source.readMarks.size())));
+    QVERIFY2(source.dones.isEmpty(),
+             "content arriving for an open conversation filed it away, so a keystroke in somebody "
+             "else's wave would remove it from this reader's Inbox");
     QVERIFY2(window.conversationPane()->renderedTitle() == QStringLiteral("Roadmap (edited)"),
              qPrintable(QStringLiteral("the right pane still reads '%1' after the change")
                             .arg(window.conversationPane()->renderedTitle())));
@@ -2480,14 +2557,14 @@ void TestShell::contentArrivingForAnOpenConversationLeavesItUnread()
 // The two filters
 // ---------------------------------------------------------------------------
 
-void TestShell::inboxShowsOnlyUnread()
+void TestShell::inboxShowsOnlyUnfiled()
 {
     ScriptedSource source;
     MainWindow window(&source);
     source.setConversations({
-        summary(QStringLiteral("1"), QStringLiteral("Read wave"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
-        summary(QStringLiteral("2"), QStringLiteral("Unread wave"), {QStringLiteral("sam@waves.local")}, Seq{4}, true),
-        summary(QStringLiteral("3"), QStringLiteral("Also unread"), {QStringLiteral("ada@waves.local")}, Seq{7}, true),
+        summary(QStringLiteral("1"), QStringLiteral("Filed wave"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false, true),
+        summary(QStringLiteral("2"), QStringLiteral("In the inbox"), {QStringLiteral("sam@waves.local")}, Seq{4}, false, false),
+        summary(QStringLiteral("3"), QStringLiteral("Also in the inbox"), {QStringLiteral("ada@waves.local")}, Seq{7}, false, false),
     });
 
     QCOMPARE(window.conversationListPane()->visibleCount(), 3);
@@ -2498,6 +2575,37 @@ void TestShell::inboxShowsOnlyUnread()
     // Back to all, or the pane cannot be used at all.
     window.navigationPane()->setFilter(ConversationFilter::AllConversations);
     QCOMPARE(window.conversationListPane()->visibleCount(), 3);
+}
+
+void TestShell::theInboxIsNotTheUnreadFilter()
+{
+    // The distinction T-116 exists for, and the two directions of it.
+    //
+    // The Inbox used to be `unread`, which combined with mark-read-on-open to mean that *reading*
+    // a wave took it out of the Inbox. Filtering on `archived` separates the two facts, and both
+    // of the now-reachable combinations are wrong under the old rule.
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString filedAndUnread = QStringLiteral("00000000000000000000000000000001@waves.local");
+    const QString readAndUnfiled = QStringLiteral("00000000000000000000000000000002@waves.local");
+    source.setConversations({
+        // Filed away, and then somebody edited it: archived **and** unread. It belongs in All
+        // with a bold digest, not in the Inbox.
+        summary(QStringLiteral("1"), QStringLiteral("Filed, then edited"), {QStringLiteral("clinton@waves.local")}, Seq{9}, true, true),
+        // Read to the head and never filed: unarchived and **not** unread. It belongs in the
+        // Inbox, because the user has not filed it — which is the case the old filter hid.
+        summary(QStringLiteral("2"), QStringLiteral("Read, not filed"), {QStringLiteral("sam@waves.local")}, Seq{4}, false, false),
+    });
+
+    window.navigationPane()->setFilter(ConversationFilter::Inbox);
+    QCOMPARE(window.conversationListPane()->visibleCount(), 1);
+    QCOMPARE(window.conversationListPane()
+                 ->model()
+                 ->index(0, 0)
+                 .data(ConversationListModel::ConversationIdRole)
+                 .toString(),
+             readAndUnfiled);
+    Q_UNUSED(filedAndUnread)
 }
 
 void TestShell::inboxHeadingNamesTheFilter()
@@ -2556,16 +2664,16 @@ void TestShell::searchAndFilterCompose()
     ScriptedSource source;
     MainWindow window(&source);
     source.setConversations({
-        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("sam@waves.local")}, Seq{9}, true),
-        summary(QStringLiteral("2"), QStringLiteral("Roadmap"), {QStringLiteral("ada@waves.local")}, Seq{4}, false),
-        summary(QStringLiteral("3"), QStringLiteral("Release notes"), {QStringLiteral("sam@waves.local")}, Seq{7}, true),
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("sam@waves.local")}, Seq{9}, false, false),
+        summary(QStringLiteral("2"), QStringLiteral("Roadmap"), {QStringLiteral("ada@waves.local")}, Seq{4}, false, true),
+        summary(QStringLiteral("3"), QStringLiteral("Release notes"), {QStringLiteral("sam@waves.local")}, Seq{7}, false, false),
     });
 
     window.navigationPane()->setFilter(ConversationFilter::Inbox);
     window.navigationPane()->setSearchText(QStringLiteral("roadmap"));
 
-    // Two unread waves match "roadmap"; one of them has sam. Narrowing by both
-    // must leave the one that satisfies both, not the union.
+    // Two unfiled waves match "roadmap"; one of them has sam. Narrowing by both must leave the
+    // one that satisfies both, not the union.
     QCOMPARE(window.conversationListPane()->visibleCount(), 1);
     QCOMPARE(window.conversationListPane()->model()->index(0, 0).data(ConversationListModel::ConversationIdRole).toString(),
              QStringLiteral("00000000000000000000000000000001@waves.local"));
@@ -2607,18 +2715,23 @@ void TestShell::aDisappearingRowDoesNotSilentlyBecomeAnotherConversation()
     QCOMPARE(window.openConversation()->value, kept);
 }
 
-void TestShell::unreadIsTakenFromTheSourceNotRecomputed()
+void TestShell::archivedAndUnreadAreBothTakenFromTheSource()
 {
     ScriptedSource source;
     MainWindow window(&source);
     const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
 
-    // `lastActivity` is high and `unread` is false: the source says this wave has
-    // been seen up to its high-water mark. A shell that derived unread by
-    // comparing the two would show it as unread, and T-110 would arrive as a UI
-    // bug rather than a protocol fact.
+    // Two summaries that differ from what a shell would compute if it derived either fact itself:
+    // a high `lastActivity` with `unread` false (the source says this wave has been seen up to
+    // its high-water mark), and the same again with `archived` true.
+    //
+    // Both predicates come from the source by contract. A shell that compared `lastActivity`
+    // against a cursor it held itself would make T-110 arrive as a UI bug, and a shell that
+    // inferred `archived` from `unread` would put the two back together — which is the defect
+    // the previous filter was.
     source.setConversations({
-        summary(QStringLiteral("1"), QStringLiteral("Settled wave"), {QStringLiteral("clinton@waves.local")}, Seq{99}, false),
+        summary(QStringLiteral("1"), QStringLiteral("Settled and filed"),
+                {QStringLiteral("clinton@waves.local")}, Seq{99}, false, true),
     });
     QCOMPARE(window.conversationListPane()->visibleCount(), 1);
 
@@ -2626,8 +2739,17 @@ void TestShell::unreadIsTakenFromTheSourceNotRecomputed()
     QCOMPARE(window.conversationListPane()->visibleCount(), 0);
 
     // Flipping the source's verdict is what moves it, and nothing else.
+    source.setArchived(id, false);
+    QCOMPARE(window.conversationListPane()->visibleCount(), 1);
+
+    // And the same for unread, which is *not* the filter but is still the source's to answer.
+    // Turning it on must not put the wave back in an Inbox it has already been filed out of —
+    // that is the "filed away and then edited" case, and conflating them would show it in both.
     source.setUnread(id, true);
     QCOMPARE(window.conversationListPane()->visibleCount(), 1);
+    QVERIFY2(window.conversationListPane()->model()->index(0, 0).data(ConversationListModel::UnreadRole).toBool(),
+             "the source said unread and the row does not believe it, so unread is derived in the "
+             "shell after all");
 }
 
 void TestShell::anUntitledWaveIsNotGivenAnInventedName()
@@ -3412,17 +3534,22 @@ void TestShell::aReadOnlyPaneRefusesToRename()
              "a read-only pane accepted a rename silently");
 }
 
-void TestShell::openingAnUnreadWaveFromTheInboxDoesNotCloseIt()
+void TestShell::openingAWaveFromTheInboxDoesNotCloseIt()
 {
+    // **Rewritten for T-116.** The version this replaced asserted the harder thing — that
+    // opening an unread wave from the Inbox, which marked it read and so dropped it out of the
+    // filtered list, must not also close it. That was a real defect and the fix (`stillExists`)
+    // is real and stays.
+    //
+    // But the *premise* is gone. Opening writes nothing now, so the wave never leaves the Inbox
+    // and there is nothing to survive. The test that matters on this surface is the stronger one:
+    // the list does not move under you at all, which removes the hazard rather than surviving it.
     ScriptedSource source;
-    // On, because this is the whole test: with it off, `markRead` changes nothing and the
-    // wave never leaves the Inbox, so the path that closed it is never reached.
-    source.markReadClearsUnread = true;
     MainWindow window(&source);
     const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
     source.setConversations({
         summary(QStringLiteral("1"), QStringLiteral("Unread wave"),
-                {QStringLiteral("clinton@waves.local")}, Seq{9}, true),
+                {QStringLiteral("clinton@waves.local")}, Seq{9}, true, false),
     });
     source.giveContent(id);
     window.navigationPane()->setFilter(ConversationFilter::Inbox);
@@ -3430,78 +3557,120 @@ void TestShell::openingAnUnreadWaveFromTheInboxDoesNotCloseIt()
 
     window.openConversationIn(ConversationId{id});
 
-    // The wave is now read, so it has left the Inbox — and the gesture that read it must not
-    // also close the thing the user just asked to read. It used to: opening from the Inbox
-    // marked the wave read, the list rebuilt under the Inbox filter, the wave was no longer
-    // in it, and the pane reported "nothing open" and blanked the right pane. You had to
-    // click the wave a second time, from All Waves, to see anything at all.
     QVERIFY2(window.conversationPane()->hasConversation(),
-             "opening an unread wave from the Inbox closed it, so its contents were never shown");
-    QCOMPARE(window.conversationListPane()->visibleCount(), 0);
+             "opening a wave from the Inbox closed it, so its contents were never shown");
+    QVERIFY2(window.conversationListPane()->visibleCount() == 1,
+             "opening a wave took it out of the Inbox, so the list the user is reading changes "
+             "under them as they read — and a wave they just opened needs a second click");
     QVERIFY2(window.conversationPane()->body()->rendered().size() == 1,
              "the wave is open but shows no blocks, which is the same failure seen from the "
              "other side");
+
+    // And nothing was written. `readMarks` is the point: mark-read-on-open is gone, so this
+    // would be a write of read state on a gesture that is only a gesture.
+    QVERIFY2(source.readMarks.isEmpty() && source.dones.isEmpty(),
+             qPrintable(QStringLiteral("opening wrote read state: %1 markRead and %2 Done")
+                            .arg(source.readMarks.size())
+                            .arg(source.dones.size())));
 }
 
-void TestShell::clickingAnUnreadRowInTheInboxKeepsTheWaveOpen()
+void TestShell::clickingARowInTheInboxKeepsTheWaveOpen()
 {
+    // **Rewritten for T-116**, and the gesture is unchanged: through `selectRow`, so it goes
+    // through `QListView::setCurrentIndex` and the pane's own `currentChanged` handler, which is
+    // where the defect actually lived. `openConversationIn` reaches the same cascade by a
+    // different door and a fix in only one of them would pass one test and miss the bug.
     ScriptedSource source;
-    source.markReadClearsUnread = true;
     MainWindow window(&source);
     const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
     source.setConversations({
         summary(QStringLiteral("1"), QStringLiteral("Unread wave"),
-                {QStringLiteral("clinton@waves.local")}, Seq{9}, true),
+                {QStringLiteral("clinton@waves.local")}, Seq{9}, true, false),
     });
     source.giveContent(id);
     window.navigationPane()->setFilter(ConversationFilter::Inbox);
     QCOMPARE(window.conversationListPane()->visibleCount(), 1);
 
-    // Through `selectRow`, not `openConversationIn`. This is the gesture a user's hand makes,
-    // and it goes through `QListView::setCurrentIndex` and the pane's own `currentChanged`
-    // handler — which is where the defect actually lived. The other test drives
-    // `openConversationIn` directly, which is the same cascade reached by a different door; a
-    // fix in only one of them would pass one test and miss the bug.
-    QVERIFY(window.conversationListPane()->selectRow(0));
-    for (int i = 0; i < 10; ++i)
-        QCoreApplication::processEvents();
+    window.conversationListPane()->selectRow(0);
 
     QVERIFY2(window.conversationPane()->hasConversation(),
-             "clicking an unread row in the Inbox closed the wave; §6 marking it read must not "
-             "also close the thing the user just asked to read");
-    QCOMPARE(window.conversationListPane()->visibleCount(), 0);
-    QVERIFY2(!window.conversationListPane()->currentConversation().has_value(),
-             "the highlight is still on a row the Inbox no longer shows");
-    QVERIFY2(window.conversationPane()->body()->rendered().size() == 1,
-             "the wave is open but renders no blocks");
+             "clicking a row in the Inbox did not open the wave");
+    QCOMPARE(window.conversationListPane()->currentRow(), 0);
+    QVERIFY2(window.conversationListPane()->visibleCount() == 1,
+             "clicking a row removed it from the list the user is clicking through");
+    QVERIFY2(source.readMarks.isEmpty(),
+             "clicking a row advanced the read cursor, so reading a wave is still a write — and "
+             "that is what took waves out of the Inbox");
 }
 
-void TestShell::aWaveThatLeavesTheInboxIsStillOpenAndStillReadable()
+void TestShell::aWaveThatLeavesTheInboxByFilingIsStillOpenAndStillReadable()
 {
+    // **Rewritten for T-116**, and its premise is the interesting part.
+    //
+    // The version this replaced drove the wave out of the Inbox by *opening* it, and asserted
+    // that `stillExists` saved the open wave. That save was real and it stays — but it was
+    // rescuing the pane from a hazard T-116 removed at the source. The hazard is back by another
+    // route, and now it is a *deliberate* act: Done files the wave away, the list rebuilds under
+    // the Inbox filter, and the row disappears under a selection. That is the user pressing a
+    // button, so it is expected; the wave must still be open and readable, because Done files a
+    // wave away and does not close it.
     ScriptedSource source;
-    source.markReadClearsUnread = true;
     MainWindow window(&source);
     const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
     source.setConversations({
-        summary(QStringLiteral("1"), QStringLiteral("Unread wave"),
-                {QStringLiteral("clinton@waves.local")}, Seq{9}, true),
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"),
+                {QStringLiteral("clinton@waves.local")}, Seq{9}, true, false),
     });
     source.giveContent(id);
     window.navigationPane()->setFilter(ConversationFilter::Inbox);
     window.openConversationIn(ConversationId{id});
+    QVERIFY(window.conversationPane()->hasConversation());
+    QCOMPARE(window.conversationListPane()->visibleCount(), 1);
 
-    // Still editable and still replyable, because the wave is open. What changed is the
-    // *list*, which is a view; what did not change is the conversation.
+    // The real gesture: press Done in the header.
+    window.conversationPane()->doneButton()->click();
+
+    QCOMPARE(source.dones.size(), 1);
+    QCOMPARE(source.dones.first().value, id);
+    QVERIFY2(window.conversationPane()->hasConversation(),
+             "filing a wave away closed it, so Done also closed the conversation the user was "
+             "reading");
+    QVERIFY2(window.conversationPane()->body()->rendered().size() == 1,
+             "the wave is open but shows no blocks, which is the same failure from the other side");
+    QCOMPARE(window.conversationListPane()->visibleCount(),
+             0); // gone from the Inbox, which is the whole point of Done
     QVERIFY2(!window.conversationListPane()->currentConversation().has_value(),
-             "a wave that left the filtered list is still claiming a selected row, so the "
-             "highlight is pointing at nothing");
+             "the row is gone but the pane still claims a selected conversation, so the highlight "
+             "is pointing at nothing");
 
-    // And switching back to All Waves finds it again, with no need to re-select.
+    // And it is still in All, which is the other half of Done and the reason this is not Close.
     window.navigationPane()->setFilter(ConversationFilter::AllConversations);
     QCOMPARE(window.conversationListPane()->visibleCount(), 1);
     QVERIFY2(window.conversationPane()->hasConversation(),
-             "switching filters closed a wave that is still there; the filter is a view, not "
-             "a permission");
+             "switching filters closed an open wave");
+}
+
+void TestShell::aWaveThatStopsExistingCloses()
+{
+    // The other half, and the one that is **not** `stillExists` doing the saving. §3.1: a wave
+    // this actor was removed from is absent from `conversations()`, and that is a genuine close —
+    // the content must leave the screen rather than linger from a cache.
+    ScriptedSource source;
+    MainWindow window(&source);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"),
+                {QStringLiteral("clinton@waves.local")}, Seq{9}, false, false),
+    });
+    source.giveContent(id);
+    window.openConversationIn(ConversationId{id});
+    QVERIFY(window.conversationPane()->hasConversation());
+
+    source.remove(QStringLiteral("00000000000000000000000000000001@waves.local"));
+
+    QVERIFY2(!window.conversationPane()->hasConversation(),
+             "a wave this actor is no longer a participant in is still open on screen; §3.1 makes "
+             "that a disclosure");
 }
 
 void TestShell::aRemovedParticipantStillClosesTheOpenWave()
@@ -4966,22 +5135,24 @@ void TestShell::theOmittedChipCountIsShownRatherThanSwallowingParticipants()
 void TestShell::theDigestDoesNotSurviveAFilterThatDropsIt()
 {
     ScriptedSource source;
-    source.setConversations({summaryWithDigest(QStringLiteral("1"),
-                                               QStringLiteral("Roadmap"),
-                                               {QStringLiteral("clinton@waves.local")},
-                                               Seq{9},
-                                               false,
-                                               ConversationDigest::Kind::Body,
-                                               QStringLiteral("clinton@waves.local"),
-                                               QStringLiteral("A line about the roadmap."),
-                                               Seq{9})});
+    ConversationSummary filed = summaryWithDigest(QStringLiteral("1"),
+                                                  QStringLiteral("Roadmap"),
+                                                  {QStringLiteral("clinton@waves.local")},
+                                                  Seq{9},
+                                                  false,
+                                                  ConversationDigest::Kind::Body,
+                                                  QStringLiteral("clinton@waves.local"),
+                                                  QStringLiteral("A line about the roadmap."),
+                                                  Seq{9});
+    // Filed with Done, so the Inbox drops it. The predicate used to be `unread`, so this test
+    // used to clear the unread flag instead — and T-116 moved the predicate, so the setup moved
+    // with it rather than being deleted.
+    filed.archived = true;
+    source.setConversations({filed});
 
     auto window = digestWindow(source, source.conversations().first());
     QCOMPARE(window->conversationListPane()->visibleCount(), 1);
 
-    // Inbox is unread, and this one is read, so it drops out. A row must not survive the filter
-    // it was removed by — that is the same "the view outlived the world" confusion T-113 fixed
-    // for the open wave, one pane out.
     window->navigationPane()->setFilter(ConversationFilter::Inbox);
     QTest::qWait(30);
     QCOMPARE(window->conversationListPane()->visibleCount(), 0);
