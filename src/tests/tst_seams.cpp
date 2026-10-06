@@ -113,7 +113,11 @@ public:
         lastHistory = history;
     }
 
-    void subscribe(const ConversationId &conversation) override { subscriptions.append(conversation); }
+    void subscribe(const ConversationId &conversation, Seq = NoSeq,
+                   const HistoryExpectation & = HistoryExpectation{}) override
+    {
+        subscriptions.append(conversation);
+    }
     void unsubscribe(const ConversationId &conversation) override { subscriptions.removeAll(conversation); }
 
     ConnectionState connectionState() const override { return state; }

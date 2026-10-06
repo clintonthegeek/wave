@@ -435,21 +435,20 @@ never passed it and is gone.
   removed is dropped from delivery and sent nothing further; their next explicit read is
   refused. A reader may read. The log a member receives stays contiguous, so
   `ingestDelivered` still refuses a gap and is not asked to store a chain it cannot check.
-- [ ] **T-207 — A client learns which conversations it is in.**
-  Filed by T-204. The closed frame set has no "which conversations am I in", so a client
-  cannot discover a conversation it has never heard of: `LogCache::watch()` is the only way a
-  conversation enters the watch list, and it is caller-driven. `main.cpp` has nothing to watch
-  with, so a brand-new client shows an empty wave list forever.
-  *Found by T-204:* `SocketServer::handleSubscribe` backfills on subscribe **without quoting a
-  history hash**, so a forked client re-downloads the whole conversation on every reconnect and
-  discards it rather than being told once that the two ends disagree. Fails closed, so not a
-  disclosure — but silent, and wasted bandwidth.
-  *Done when:* a client can be told its membership without being handed a conversation id out
-  of band, and the subscribe path quotes §9.1's hash like `handleRequest` does.
+- [x] **T-207 — A client learns which conversations it is in.** **Done 2026-10-06.**
+  Filed by T-204. The closed frame set had no "which conversations am I in", so a client
+  could not discover a conversation it had never heard of.
+  *Done:* the host sends `membership` with the session and again when the set changes.
+  Ids only. `LogCache` replaces its watch list from that frame and asks. A fresh client
+  with an empty cache receives the log without anyone handing it an id.
+  *Done:* `subscribe` quotes `after_seq` and the history hash, the same pair `request`
+  does. A mismatch is the mismatch frame, no events, and no subscription. A forked
+  cache is told once and is not sent a backlog it would only discard.
 
 **Stage 2 gate: PASSED 2026-10-06.** Two windows, one shared conversation, edits both ways,
 against a real `wave.db`, driven twice and diffed. The transcript is in the archive. T-205,
-the gate's crude conflict, is done. T-206 is done. T-207 is next.
+the gate's crude conflict, is done. T-206 and T-207 are done. Stage 2's queue is
+empty. Next is stage 3, T-301.
 
 ## Stage 3 — Live typing illusion
 

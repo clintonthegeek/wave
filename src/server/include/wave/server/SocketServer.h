@@ -94,6 +94,11 @@ private:
         /// A cursor belongs to a reader. Sharing it makes delivery depend on who asked first,
         /// which is not a thing a host may do.
         QHash<ConversationId, Seq> delivered;
+        /// §9.3. What this peer was last told it may read. The first announcement is sent
+        /// even when the list is empty — empty is the answer, and silence is "not yet told".
+        /// Later announcements go out only when the set changes.
+        bool toldMembership = false;
+        QList<ConversationId> announcedMembership;
     };
 
     void onNewConnection();
@@ -118,7 +123,19 @@ private:
     void handleAuth(Peer &peer, const Wire::Auth &auth);
     void handleSubmit(Peer &peer, const Wire::Submit &submit);
     void handleRequest(Peer &peer, const Wire::Request &request);
-    void handleSubscribe(Peer &peer, const ConversationId &conversation, bool subscribe);
+    void handleSubscribe(Peer &peer, const Wire::Subscribe &subscribe);
+    void handleUnsubscribe(Peer &peer, const ConversationId &conversation);
+
+    /// §9.1. True when the quote agrees, or when the caller did not quote one.
+    /// A disagreement sends the mismatch frame and returns false; the caller must
+    /// not deliver events after that.
+    bool historyAgrees(Peer &peer, const ConversationId &conversation, Seq afterSeq,
+                       const HistoryExpectation &history);
+
+    /// §9.3. Tells `peer` which conversations it may read, if that answer has
+    /// changed since the last time it was told. A failed lookup sends nothing:
+    /// an empty frame would claim the actor is in nothing.
+    void announceMembership(Peer &peer);
 
     /// Every event past `seq` for `conversation` goes to the peers subscribed to it.
     ///

@@ -145,7 +145,9 @@ public:
     }
 
     void requestOperations(const ConversationId &, Seq, const HistoryExpectation &) override {}
-    void subscribe(const ConversationId &) override {}
+    void subscribe(const ConversationId &, Seq = NoSeq, const HistoryExpectation & = HistoryExpectation{}) override
+    {
+    }
     void unsubscribe(const ConversationId &) override {}
     ConnectionState connectionState() const override { return ConnectionState::Online; }
     bool isOffline() const override { return false; }

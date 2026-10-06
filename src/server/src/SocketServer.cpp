@@ -173,9 +173,9 @@ void SocketServer::onTextMessageReceived(const QString &message)
     } else if (const auto *request = std::get_if<Wire::Request>(&*decoded)) {
         handleRequest(peer, *request);
     } else if (const auto *subscribe = std::get_if<Wire::Subscribe>(&*decoded)) {
-        handleSubscribe(peer, subscribe->conversation, true);
+        handleSubscribe(peer, *subscribe);
     } else if (const auto *unsubscribe = std::get_if<Wire::Unsubscribe>(&*decoded)) {
-        handleSubscribe(peer, unsubscribe->conversation, false);
+        handleUnsubscribe(peer, unsubscribe->conversation);
     } else {
         sendRefusal(peer, QStringLiteral("unhandled client frame %1")
                              .arg(Wire::frameTypeId(type)));
@@ -193,6 +193,7 @@ void SocketServer::handleHello(Peer &peer, const Wire::Hello &hello)
     }
     peer.actor = session->user;
     send(peer, Wire::Welcome{session->user, session->token, session->expiresAt});
+    announceMembership(peer);
 }
 
 void SocketServer::handleAuth(Peer &peer, const Wire::Auth &auth)
@@ -208,6 +209,7 @@ void SocketServer::handleAuth(Peer &peer, const Wire::Auth &auth)
     const auto session = m_users.login(*actor, QString(), kSessionLifetime);
     send(peer, Wire::Welcome{*actor, session.has_value() ? session->token : QByteArray(),
                              session.has_value() ? session->expiresAt : 0});
+    announceMembership(peer);
 }
 
 void SocketServer::handleSubmit(Peer &peer, const Wire::Submit &submit)
@@ -256,6 +258,10 @@ void SocketServer::onBatchResolved(const ConversationId &conversation, const QSt
     if (applied) {
         Q_EMIT logAppended(conversation);
         deliverToSubscribers(conversation);
+        // A membership change is an ordinary append. Peers whose set did not change
+        // are told nothing; a peer who was just added or removed is told the new list.
+        for (Peer *each : m_peers)
+            announceMembership(*each);
     }
 }
 
@@ -273,16 +279,10 @@ void SocketServer::handleRequest(Peer &peer, const Wire::Request &request)
 
     // §9.1: if the caller quoted a history hash, the host checks its own at that point and
     // answers with a mismatch rather than delivering anything. This is what stops two ends
-    // quietly disagreeing about the past.
-    if (request.history.verify) {
-        const auto served = m_store.historyHashAt(request.conversation, request.afterSeq);
-        if (!served.has_value() || served->bytes() != request.history.expected.bytes()) {
-            send(peer, Wire::HistoryMismatchFrame{request.conversation, request.afterSeq,
-                                                  request.history.expected,
-                                                  served.has_value() ? *served : HistoryHash{}});
-            return;
-        }
-    }
+    // quietly disagreeing about the past. Membership was already asked, above: a mismatch
+    // frame carries the host's hash.
+    if (!historyAgrees(peer, request.conversation, request.afterSeq, request.history))
+        return;
 
     const Seq fromSeq = request.afterSeq;
     const Seq toSeq = events.isEmpty() ? request.afterSeq : events.last().seq;
@@ -294,32 +294,85 @@ void SocketServer::handleRequest(Peer &peer, const Wire::Request &request)
         peer.delivered[request.conversation] = toSeq;
 }
 
-void SocketServer::handleSubscribe(Peer &peer, const ConversationId &conversation, bool subscribe)
+bool SocketServer::historyAgrees(Peer &peer, const ConversationId &conversation, Seq afterSeq,
+                                 const HistoryExpectation &history)
+{
+    if (!history.verify)
+        return true;
+
+    const auto served = m_store.historyHashAt(conversation, afterSeq);
+    if (!served.has_value() || served->bytes() != history.expected.bytes()) {
+        send(peer, Wire::HistoryMismatchFrame{conversation, afterSeq, history.expected,
+                                              served.has_value() ? *served : HistoryHash{}});
+        return false;
+    }
+    return true;
+}
+
+void SocketServer::announceMembership(Peer &peer)
+{
+    if (!peer.actor.has_value())
+        return;
+
+    const auto current = m_store.conversationsFor(*peer.actor);
+    if (!current.has_value())
+        return;
+    if (peer.toldMembership && *current == peer.announcedMembership)
+        return;
+
+    peer.toldMembership = true;
+    peer.announcedMembership = *current;
+    send(peer, Wire::Membership{*current});
+}
+
+void SocketServer::handleSubscribe(Peer &peer, const Wire::Subscribe &subscribe)
 {
     // One check for "not held" and "not a member". Both are `actorMayRead` false, and
     // both get the same refusal, so the wire cannot say which. A hosting-only check
     // was the disclosure: any authenticated peer could subscribe to any conversation
     // this server held.
-    if (!peer.actor.has_value() || !m_store.actorMayRead(conversation, *peer.actor)) {
+    if (!peer.actor.has_value() || !m_store.actorMayRead(subscribe.conversation, *peer.actor)) {
         sendRefusal(peer, QStringLiteral("subscribe to a conversation this actor may not read"));
         return;
     }
 
-    if (subscribe) {
-        peer.subscriptions.insert(conversation);
-        // A subscription delivers what is already there. A reader who subscribes and waits for
-        // the *next* event would show an empty wave for a conversation with history in it.
-        const Seq from = peer.delivered.value(conversation, NoSeq);
-        const QList<Event> events = m_store.eventsAfter(conversation, from);
-        if (!events.isEmpty()) {
-            const auto hash = m_store.historyHashAt(conversation, events.last().seq);
-            send(peer, Wire::Events{conversation, from, events.last().seq,
-                                    hash.has_value() ? *hash : HistoryHash{}, events});
-            peer.delivered[conversation] = events.last().seq;
-        }
-    } else {
-        peer.subscriptions.remove(conversation);
+    // Before the backlog, and before the subscription is recorded. A mismatch frame
+    // is the same one `handleRequest` sends. Delivering the backlog anyway is how a
+    // forked client re-downloads a log it will only discard, and recording the
+    // subscription would then push the next append onto a past it does not hold.
+    if (!historyAgrees(peer, subscribe.conversation, subscribe.afterSeq, subscribe.history))
+        return;
+
+    peer.subscriptions.insert(subscribe.conversation);
+    // The caller's cursor, not ours. A fresh connection has no `delivered` entry, and
+    // using that as zero re-sends the whole log to a client that already quoted a
+    // later point. The quote above is what makes this cursor believable.
+    const Seq from = subscribe.afterSeq;
+    const QList<Event> events = m_store.eventsAfter(subscribe.conversation, from);
+    if (!events.isEmpty()) {
+        const auto hash = m_store.historyHashAt(subscribe.conversation, events.last().seq);
+        send(peer, Wire::Events{subscribe.conversation, from, events.last().seq,
+                                hash.has_value() ? *hash : HistoryHash{}, events});
+        peer.delivered[subscribe.conversation] = events.last().seq;
+        return;
     }
+
+    const Seq tip = m_store.committedSeq(subscribe.conversation);
+    const Seq cursor = from.value > tip.value ? tip : from;
+    const Seq already = peer.delivered.value(subscribe.conversation, NoSeq);
+    if (cursor.value > already.value)
+        peer.delivered[subscribe.conversation] = cursor;
+}
+
+void SocketServer::handleUnsubscribe(Peer &peer, const ConversationId &conversation)
+{
+    // The same check as subscribe. Unsubscribing from something this actor may not
+    // read is still a read of the question "does this exist for me".
+    if (!peer.actor.has_value() || !m_store.actorMayRead(conversation, *peer.actor)) {
+        sendRefusal(peer, QStringLiteral("subscribe to a conversation this actor may not read"));
+        return;
+    }
+    peer.subscriptions.remove(conversation);
 }
 
 void SocketServer::deliverToSubscribers(const ConversationId &conversation)

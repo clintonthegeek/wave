@@ -186,6 +186,14 @@ public:
     /// one refusal.
     bool actorMayRead(const ConversationId &conversation, const Actor &actor) const;
 
+    /// The conversations `actor` may currently read, in join order.
+    ///
+    /// The same predicate as `actorMayRead`: `left_seq` unset, any role. Nothing
+    /// when the store is closed, the actor is null, or the query failed — not an
+    /// empty list, which would be the host claiming the actor is in nothing.
+    /// Empty is a real answer and means exactly that.
+    std::optional<QList<ConversationId>> conversationsFor(const Actor &actor) const;
+
     /// §6 and T-204: stores events the **host** assigned, without assigning anything.
     ///
     /// From stage 2 the client is not the writer. `append` computes `seq`, `recorded_at`,

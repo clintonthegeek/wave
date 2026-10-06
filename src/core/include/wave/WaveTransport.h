@@ -122,7 +122,16 @@ public:
 
     /// Starts delivering this conversation's events as they are appended.
     /// Subscribing twice for one conversation MUST be idempotent.
-    virtual void subscribe(const ConversationId &conversation) = 0;
+    ///
+    /// `afterSeq` and `history` are the same quote `requestOperations` sends (§9.1).
+    /// When `history.verify` is true the host checks its hash at `afterSeq` before
+    /// it delivers a backlog and before it records the subscription. A mismatch is
+    /// `historyMismatch` and nothing else: no events, and no subscription. A quote
+    /// that is not checked is how a forked cache re-downloads a log it will only
+    /// discard.
+    virtual void subscribe(const ConversationId &conversation,
+                           Seq afterSeq = NoSeq,
+                           const HistoryExpectation &history = HistoryExpectation{}) = 0;
 
     virtual void unsubscribe(const ConversationId &conversation) = 0;
 
@@ -165,6 +174,15 @@ Q_SIGNALS:
                          const HistoryHash &served);
 
     void connectionStateChanged(ConnectionState state);
+
+    /// The conversation ids this actor may currently read. The host sends this
+    /// once a session exists, and again when the set changes. Ids only: no title,
+    /// no count, no hash. Absence is the whole answer for a conversation this
+    /// actor may not read.
+    ///
+    /// This is how a client with an empty cache learns an id. It is not a second
+    /// membership record — the log is the record, and this is which logs to ask for.
+    void membershipAnnounced(const QList<ConversationId> &conversations);
 };
 
 } // namespace Wave

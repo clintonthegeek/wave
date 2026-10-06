@@ -5,10 +5,9 @@ has never been that — see § Trim at the bottom, which is the one thing here I
 
 ## Current focus
 
-**Stage 2, T-206 done. Next: T-207** (a client learns which conversations it is in). The socket
-refuses a read from anyone who is not a current member, with the same refusal it uses when the
-conversation is not held. A member is sent the whole contiguous log. 13/13 ctest. Counts are a
-snapshot, not a claim.
+**Stage 2 is done. Next: T-301** (anchor relocation, an ADR before stage 4). A session is told
+which conversations it may read, and a subscribe quotes the history hash before any backlog.
+13/13 ctest. Counts are a snapshot, not a claim.
 
 ## Decisions in force
 
@@ -72,9 +71,10 @@ snapshot, not a claim.
   from the first stage-2 client to lose its network, because `WebSocketTransport` answers every
   offline batch with `Failed`. `Refused` was quietly doing two jobs: §7.3's authorisation refusal
   and "the host erred, retry is meaningful", which a UI phrases very differently.
-- **`SocketServer::handleSubscribe` backfills without quoting a history hash.** A forked client
-  re-downloads the whole conversation on every reconnect and discards it. Fails closed, so not a
-  disclosure — but silent and wasted bandwidth. Filed as **T-207**.
+- **A session is told its membership, and a subscribe quotes §9.1.** `membership` is ids
+  only, sent when the session starts and when the set changes. The subscribe frame carries
+  the same hash a request does. A mismatch subscribes nothing and delivers nothing. The
+  list is which logs to ask for. It is not a second membership record.
 - **Snapshot a `wave.db` with `VACUUM INTO`, never `QFile::copy`.** `EventStore::open` sets
   `journal_mode = WAL`, so a copy taken while the host holds the file open is a copy of the
   *schema*: 4096 bytes, no rows in `event`. A fixture fault that read, for a moment, like a

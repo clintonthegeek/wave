@@ -45,16 +45,16 @@ when the scrubber is off the head. The stage-1 gate passed 2026-10-05 — all se
 one window, offline, against a real `wave.db`, clean under ASan. **Stage 2's first three tasks
 are done:** `waveserver` owns the canonical log and holds users, Argon2id hashes and sessions in
 `server.db`; `wavewire` holds the frame codec and the `WaveTransport` implementation,
-`Server::SocketServer` is the other end of the same eleven frames, and revisions are assigned by
+`Server::SocketServer` is the other end of the same twelve frames, and revisions are assigned by
 the host with no field in which a client could choose one. **T-204 is done.** The client's read
 model is a `LogCache`, `main.cpp` takes `--server`, and `wave-server listen` is the other end.
 The stage-2 gate passed on 2026-10-06: two windows, one shared conversation, edits both ways,
 against a real `wave.db`, driven twice and diffed, clean under ASan. **T-205 is done:** a stale
 revision tells the user and puts their text back in the editor against the reloaded revision.
 **T-206 is done:** a non-member's read is the same refusal as a conversation the server does
-not hold, and that check runs before any history hash is returned. **Next: T-207** (a client
-learns which conversations it is in). Subscribe still backfills without quoting a history
-hash; that is part of T-207, and it fails closed.
+not hold, and that check runs before any history hash is returned. **T-207 is done:** the
+host tells a session which conversations it may read, and subscribe quotes the history
+hash before sending a backlog. **Next: T-301** (decide the anchor relocation policy).
 
 ```bash
 cmake --preset dev
@@ -62,7 +62,7 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-13/13 targets pass; optimistic 9 + socket 18 + wire 45 + server 18 + event-log 54 + shell 176 +
+13/13 targets pass; optimistic 10 + socket 20 + wire 46 + server 18 + event-log 54 + shell 176 +
 store-source 61 + foundation 31 + seams 13 + mainwindow 6 QtTest results, none skipped.
 Dev and release both build. **These counts are a snapshot, not a claim to believe** — a
 previous version of this line listed `event-log` twice, with two different numbers, because

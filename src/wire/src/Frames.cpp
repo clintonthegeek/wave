@@ -40,6 +40,8 @@ QString typeId(FrameType type)
         return QStringLiteral("events");
     case FrameType::HistoryMismatch:
         return QStringLiteral("mismatch");
+    case FrameType::Membership:
+        return QStringLiteral("membership");
     }
     return QString();
 }
@@ -250,7 +252,7 @@ std::optional<FrameType> frameTypeFromId(const QString &id)
         FrameType::Hello,       FrameType::Auth,         FrameType::Submit,
         FrameType::Request,      FrameType::Subscribe,    FrameType::Unsubscribe,
         FrameType::Welcome,      FrameType::Refused,      FrameType::Resolved,
-        FrameType::Events,       FrameType::HistoryMismatch,
+        FrameType::Events,       FrameType::HistoryMismatch, FrameType::Membership,
     };
     for (FrameType candidate : all) {
         if (typeId(candidate) == id)
@@ -274,6 +276,7 @@ bool frameSentByClient(FrameType type)
     case FrameType::Resolved:
     case FrameType::Events:
     case FrameType::HistoryMismatch:
+    case FrameType::Membership:
         return false;
     }
     return false;
@@ -304,8 +307,12 @@ FrameType frameTypeOf(const Frame &frame)
                 return FrameType::Resolved;
             else if constexpr (std::is_same_v<T, Events>)
                 return FrameType::Events;
-            else
+            else if constexpr (std::is_same_v<T, HistoryMismatchFrame>)
                 return FrameType::HistoryMismatch;
+            else if constexpr (std::is_same_v<T, Membership>)
+                return FrameType::Membership;
+            else
+                return FrameType::Refused;
         },
         frame);
 }
@@ -347,7 +354,13 @@ std::optional<QByteArray> encode(const Frame &frame)
                 object.insert(QStringLiteral("verify"), held.history.verify);
                 object.insert(QStringLiteral("expected_hash"),
                               QString::fromLatin1(held.history.expected.bytes().toHex()));
-            } else if constexpr (std::is_same_v<T, Subscribe> || std::is_same_v<T, Unsubscribe>) {
+            } else if constexpr (std::is_same_v<T, Subscribe>) {
+                object.insert(QStringLiteral("conversation_id"), held.conversation.value);
+                object.insert(QStringLiteral("after_seq"), static_cast<qlonglong>(held.afterSeq.value));
+                object.insert(QStringLiteral("verify"), held.history.verify);
+                object.insert(QStringLiteral("expected_hash"),
+                              QString::fromLatin1(held.history.expected.bytes().toHex()));
+            } else if constexpr (std::is_same_v<T, Unsubscribe>) {
                 object.insert(QStringLiteral("conversation_id"), held.conversation.value);
             } else if constexpr (std::is_same_v<T, Welcome>) {
                 object.insert(QStringLiteral("actor"), held.actor.address);
@@ -377,8 +390,13 @@ std::optional<QByteArray> encode(const Frame &frame)
                               QString::fromLatin1(held.expected.bytes().toHex()));
                 object.insert(QStringLiteral("served"),
                               QString::fromLatin1(held.served.bytes().toHex()));
+            } else if constexpr (std::is_same_v<T, Membership>) {
+                QJsonArray conversations;
+                for (const ConversationId &conversation : held.conversations)
+                    conversations.append(conversation.value);
+                object.insert(QStringLiteral("conversations"), conversations);
             }
-            // `RefusalFrame` and `Subscribe`/`Unsubscribe` need no other members, and
+            // `RefusalFrame` and `Unsubscribe` need no other members, and
             // `RefusalFrame` must have none: that is §7.3.
         },
         frame);
@@ -457,9 +475,16 @@ std::optional<Frame> decode(const QByteArray &bytes)
             requiredString(object, QByteArrayLiteral("expected_hash"), &ok).toLatin1())};
         return ok ? std::optional<Frame>(request) : std::nullopt;
     }
-    case FrameType::Subscribe:
-        return Frame{Subscribe{ConversationId{
-            requiredString(object, QByteArrayLiteral("conversation_id"), &ok)}}};
+    case FrameType::Subscribe: {
+        Subscribe subscribe;
+        subscribe.conversation =
+            ConversationId{requiredString(object, QByteArrayLiteral("conversation_id"), &ok)};
+        subscribe.afterSeq = Seq{requiredInteger(object, QByteArrayLiteral("after_seq"), &ok)};
+        subscribe.history.verify = requiredBool(object, QByteArrayLiteral("verify"), &ok);
+        subscribe.history.expected = HistoryHash{QByteArray::fromHex(
+            requiredString(object, QByteArrayLiteral("expected_hash"), &ok).toLatin1())};
+        return ok ? std::optional<Frame>(subscribe) : std::nullopt;
+    }
     case FrameType::Unsubscribe:
         return Frame{Unsubscribe{ConversationId{
             requiredString(object, QByteArrayLiteral("conversation_id"), &ok)}}};
@@ -527,6 +552,18 @@ std::optional<Frame> decode(const QByteArray &bytes)
         mismatch.served = HistoryHash{QByteArray::fromHex(
             requiredString(object, QByteArrayLiteral("served"), &ok).toLatin1())};
         return ok ? std::optional<Frame>(mismatch) : std::nullopt;
+    }
+    case FrameType::Membership: {
+        Membership membership;
+        const QJsonValue array = object.value(QStringLiteral("conversations"));
+        if (!array.isArray())
+            return std::nullopt;
+        for (const QJsonValue &value : array.toArray()) {
+            if (!value.isString())
+                return std::nullopt;
+            membership.conversations.append(ConversationId{value.toString()});
+        }
+        return Frame{membership};
     }
     }
     return std::nullopt;

@@ -74,7 +74,8 @@ public:
     void submit(const OperationBatch &batch) override;
     void requestOperations(const ConversationId &conversation, Seq afterSeq,
                            const HistoryExpectation &history = HistoryExpectation{}) override;
-    void subscribe(const ConversationId &conversation) override;
+    void subscribe(const ConversationId &conversation, Seq afterSeq = NoSeq,
+                   const HistoryExpectation &history = HistoryExpectation{}) override;
     void unsubscribe(const ConversationId &conversation) override;
     ConnectionState connectionState() const override { return m_state; }
     bool isOffline() const override { return m_state != ConnectionState::Online; }

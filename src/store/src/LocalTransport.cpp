@@ -296,15 +296,28 @@ void LocalTransport::requestOperations(const ConversationId &conversation,
     Q_EMIT operationsDelivered(conversation, afterSeq, throughSeq, events, hash);
 }
 
-void LocalTransport::subscribe(const ConversationId &conversation)
+void LocalTransport::subscribe(const ConversationId &conversation, Seq afterSeq,
+                               const HistoryExpectation &history)
 {
+    // The same §9.1 check `requestOperations` makes. A quote that disagrees is not
+    // a subscription: the next append would otherwise be delivered onto a past
+    // this caller does not hold.
+    if (history.verify) {
+        const std::optional<HistoryHash> served = m_store.historyHashAt(conversation, afterSeq);
+        const HistoryHash ours = served.value_or(HistoryHash{});
+        if (ours != history.expected) {
+            Q_EMIT historyMismatch(conversation, afterSeq, history.expected, ours);
+            return;
+        }
+    }
+
     // Idempotent, as the seam requires: subscribing twice must not produce two
     // delivery streams.
     if (m_subscriptions.contains(conversation)) {
         return;
     }
     m_subscriptions.append(conversation);
-    m_delivered.insert(conversation.value, NoSeq);
+    m_delivered.insert(conversation.value, afterSeq);
 }
 
 void LocalTransport::unsubscribe(const ConversationId &conversation)

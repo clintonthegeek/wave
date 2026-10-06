@@ -164,6 +164,7 @@ private Q_SLOTS:
     void theHostsEventReplacesTheOptimisticCopyAndTheCacheHoldsExactlyWhatTheHostCommitted();
     void theSecondWindowSeesItThroughItsOwnCache();
     void aClientWithNoCacheCatchesUpFromTheHostOnReconnect();
+    void aClientWithAnEmptyCacheLearnsTheConversationFromTheHost();
     void anOfflineClientWithdrawsRatherThanLeavingAParagraphOnScreen();
     void aStaleCacheIsRefusedRatherThanPatchedOver();
     void aTamperedEventIsRefusedAndTheCacheKeepsWhatItHad();
@@ -297,9 +298,8 @@ void tst_optimistic::aParagraphIsOnScreenBeforeTheServerHasHeardOfIt()
              "a client with correct credentials never came Online, so nothing below would be a "
              "test of the socket at all");
 
-    // The conversation arrives by the route a real client has: it is told to watch it. There is no
-    // "which conversations am I in" frame — that is T-207 — so the cache cannot work it out and
-    // does not pretend to.
+    // `watch` is the explicit door. A client that was not handed an id learns it from
+    // the host's membership frame instead; that path has its own test.
     client.cache.watch(wave);
     QVERIFY2(waitFor([&] { return !client.source.conversations().isEmpty(); }),
              "the client never received the conversation the host had already created, so the "
@@ -396,9 +396,11 @@ void tst_optimistic::theHostsEventReplacesTheOptimisticCopyAndTheCacheHoldsExact
         QCOMPARE(ours.at(i).historyHash.bytes(), theirs.at(i).historyHash.bytes());
     }
 
-    // The client's store never grew a conversation row of its own accord either: §0 rule 2 says
-    // the identity is materialised from the `conversation.create` event, and it was.
-    QCOMPARE(client.store.conversations(), QList<ConversationId>{wave});
+    // This wave's row came from the host's `conversation.create`, not from the client
+    // inventing one. The cache may also hold earlier waves the host says this actor
+    // is in — the membership frame names all of them, and this suite's host keeps them.
+    QVERIFY2(client.store.conversations().contains(wave),
+             "the client's cache does not hold the conversation the host committed");
     QCOMPARE(client.store.committedSeq(wave), theirs.last().seq);
 
     // §9.1's whole point: what the client holds verifies against its own bytes. Not "the events
@@ -501,19 +503,18 @@ void tst_optimistic::aClientWithNoCacheCatchesUpFromTheHostOnReconnect()
         hostWriter()->appendToRoot(wave, QStringLiteral("Said while clinton was away."));
     QVERIFY2(said.has_value(), "the host could not write a second paragraph, so there is no gap to catch up");
 
-    // Second run: a **new** client object over the same cache file. `LogCache` seeds its watch
-    // list from what the store already holds, so it re-asks without anybody telling it the
-    // conversation id — which is the stage-5 reconnect sweep in miniature, and the only thing that
-    // makes "offline read" worth having.
+    // Second run: a **new** client object over the same cache file. Nobody calls
+    // `watch`. The host's membership frame names the conversation, and that is what
+    // makes the client re-ask.
     Client client(directory, kClinton, kClintonPassword, m_port);
     QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
     QVERIFY2(client.comeOnline(),
              "the restarted client never came online, so a disconnect sweep could not have been "
              "tested at all");
 
-    QVERIFY2(client.cache.watched().contains(wave),
-             "a cache that already held this conversation did not remember watching it, so a "
-             "restart would show a permanently stale wave with nothing to prompt a refresh");
+    QVERIFY2(waitFor([&] { return client.cache.watched().contains(wave); }),
+             "the host never told this client which conversation it is in, so a restart has "
+             "nothing to re-ask and the wave stays stale");
     QVERIFY2(waitFor([&] { return client.store.committedSeq(wave).value >= 4; }),
              qPrintable(QStringLiteral("after reconnecting the cache is at seq %1 of the host's %2; "
                                        "the conversation it already knew about was never re-asked")
@@ -525,6 +526,34 @@ void tst_optimistic::aClientWithNoCacheCatchesUpFromTheHostOnReconnect()
     QCOMPARE(client.shownBodies(),
              QStringList({QStringLiteral("Written before this client existed."),
                           QStringLiteral("Said while clinton was away.")}));
+}
+
+void tst_optimistic::aClientWithAnEmptyCacheLearnsTheConversationFromTheHost()
+{
+    const std::optional<ConversationId> made = makeWave(QStringLiteral("Discover"));
+    QVERIFY2(made.has_value(),
+             "the host could not create a conversation, so everything below is asserting against "
+             "nothing");
+    const ConversationId wave = *made;
+    admitSam(wave);
+    QVERIFY(hostWriter()->appendToRoot(wave, QStringLiteral("Written before this client existed."))
+                .has_value());
+
+    // No `watch`. The cache holds nothing, and nobody hands it an id. The host's
+    // membership frame is the only way this conversation can arrive.
+    Client client(QDir(m_dir.path()).filePath(QStringLiteral("client-discover")), kClinton,
+                  kClintonPassword, m_port);
+    QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
+    QVERIFY2(client.comeOnline(), "the empty client never came online");
+
+    QVERIFY2(waitFor([&] { return client.cache.watched().contains(wave); }),
+             "an empty cache was never told which conversation it is in");
+    QVERIFY2(waitFor([&] { return client.store.committedSeq(wave).value >= 3; }),
+             "the client was told the id and never received the log behind it");
+    client.window.openConversationIn(wave);
+    QVERIFY(waitFor([&] { return client.window.conversationPane()->body()->blockCount() == 1; }));
+    QCOMPARE(client.shownBodies(),
+             QStringList{QStringLiteral("Written before this client existed.")});
 }
 
 void tst_optimistic::anOfflineClientWithdrawsRatherThanLeavingAParagraphOnScreen()
@@ -729,13 +758,10 @@ void tst_optimistic::aStaleCacheIsRefusedRatherThanPatchedOver()
     // **Observers first, then the socket.** This ordering is the whole difference between this
     // test passing and not.
     //
-    // `LogCache::catchUp()` runs on `connectionStateChanged(Online)`, which fires *inside*
-    // `connectToHost()` — so the request and subscription are on the wire, and the host has
-    // answered, before `comeOnline()` returns. A `connect(...)` written after `comeOnline()`
-    // therefore misses the mismatch frame and the backfill entirely, and the wait below times out
-    // on a client that is behaving perfectly. The debug output made it obvious once read properly:
-    // the server logged `handleRequest afterSeq 3 verify true`, the client logged receiving 214
-    // bytes, and the counter was still zero.
+    // The host's membership frame arrives with the session, and `catchUp()` runs from
+    // that — inside `comeOnline()`, before it returns. A `connect(...)` written after
+    // `comeOnline()` therefore misses the mismatch frames, and the wait below times out
+    // on a client that is behaving perfectly.
     //
     // `main.cpp` gets this right by construction — it calls `cache.setSource()` while wiring and
     // `connectToHost()` afterwards — so this is a fixture lesson rather than a product one. But it
@@ -761,22 +787,14 @@ void tst_optimistic::aStaleCacheIsRefusedRatherThanPatchedOver()
              "a self-consistent cache whose history disagrees with the host's got events instead "
              "of a mismatch, so the two ends can diverge about the past without either noticing");
 
-    // **And whatever else arrives is refused rather than taken.** This is a separate claim from the
-    // mismatch and it is the one that keeps the cache honest: `SocketServer::handleSubscribe`
-    // backfills on subscribe *without quoting a history hash*, so the host does deliver its own
-    // events here even though the quoted request was refused. `ingestDelivered` is what stops
-    // them — a `seq 3` that is not the `seq 3` this cache holds, however well formed.
-    //
-    // Found by writing this test, and worth stating plainly: **the subscribe path has no §9.1
-    // check at all.** A forked client therefore re-downloads the whole conversation on every
-    // reconnect and discards it, rather than being told once that the two ends disagree. It fails
-    // closed, so it is not a disclosure — but it is wasted bandwidth and a silent one, and it
-    // belongs with T-206.
-    QVERIFY2(waitFor([&] { return refusals >= 1; }),
-             qPrintable(QStringLiteral("%1 of the host's events were offered and the cache took "
-                                       "none of them; a cache holding a forked seq 3 must refuse "
-                                       "a host's different seq 3, however well formed")
-                            .arg(refusals)));
+    // The subscription quotes the same hash. Both answers are mismatches, and the host
+    // sends no backlog to discard. A refusal here would mean events arrived and the
+    // cache had to reject them — the old subscribe path, which did not quote.
+    QVERIFY2(waitFor([&] { return mismatches >= 2; }),
+             qPrintable(QStringLiteral("the forked cache saw %1 mismatch(es); the request and the "
+                                       "subscription must each be told the histories disagree")
+                            .arg(mismatches)));
+    QCOMPARE(refusals, 0);
 
     // And nothing was taken on trust from it. The forged event is still exactly where it was,
     // because "refused" has to mean the cache did not advance — and it is *still* the forged one,

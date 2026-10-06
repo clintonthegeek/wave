@@ -126,11 +126,12 @@ void WebSocketTransport::requestOperations(const ConversationId &conversation, S
     send(Request{conversation, afterSeq, history});
 }
 
-void WebSocketTransport::subscribe(const ConversationId &conversation)
+void WebSocketTransport::subscribe(const ConversationId &conversation, Seq afterSeq,
+                                   const HistoryExpectation &history)
 {
     if (isOffline())
         return;
-    send(Subscribe{conversation});
+    send(Subscribe{conversation, afterSeq, history});
 }
 
 void WebSocketTransport::unsubscribe(const ConversationId &conversation)
@@ -192,6 +193,11 @@ void WebSocketTransport::onTextMessageReceived(const QString &message)
     if (const auto *mismatch = std::get_if<HistoryMismatchFrame>(&*decoded)) {
         Q_EMIT historyMismatch(mismatch->conversation, mismatch->requestedAfter, mismatch->expected,
                                mismatch->served);
+        return;
+    }
+
+    if (const auto *membership = std::get_if<Membership>(&*decoded)) {
+        Q_EMIT membershipAnnounced(membership->conversations);
         return;
     }
 }

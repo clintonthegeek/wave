@@ -27,9 +27,11 @@ namespace Wave::Wire
 ///
 /// So the rules here are narrow on purpose:
 ///
-///   * **The closed frame set.** Six client frames, five server frames, one `Refusal` with no
+///   * **The closed frame set.** Six client frames, six server frames, one `Refusal` with no
 ///     members. An unknown `type` decodes to *nothing* rather than to a best guess, because
-///     guessing is how a peer ends up executing an instruction nobody wrote.
+///     guessing is how a peer ends up executing an instruction nobody wrote. `Membership` is
+///     the sixth server frame: the ids this actor may read, and nothing about the ones they
+///     may not.
 ///   * **Canonical bytes travel verbatim.** An event's payload rides the wire as the exact
 ///     bytes `Canonical::payloadBytes` produced, inside a JSON string so nothing can re-encode
 ///     it. On arrival the receiver rebuilds the `Operation`, recomputes
@@ -60,6 +62,7 @@ enum class FrameType : std::uint8_t {
     Resolved,
     Events,
     HistoryMismatch,
+    Membership,
 };
 
 QString frameTypeId(FrameType type);
@@ -114,9 +117,14 @@ struct Request
 
 /// Both subscriptions are the same frame with a different intent, kept apart in the closed set
 /// so a future one can differ without a protocol change being smuggled in as a flag.
+///
+/// `afterSeq` and `history` are §9.1's quote, the same fields `Request` carries. A subscribe
+/// that named only an id would backfill a forked cache with a log it can only discard.
 struct Subscribe
 {
     ConversationId conversation;
+    Seq afterSeq = NoSeq;
+    HistoryExpectation history;
 };
 
 struct Unsubscribe
@@ -167,13 +175,21 @@ struct HistoryMismatchFrame
     HistoryHash served;
 };
 
+/// §9.3. Ids this actor may currently read, in join order. Empty is a real answer.
+/// No titles, counts, or hashes: any of those would say something about a conversation
+/// the frame is not allowed to describe.
+struct Membership
+{
+    QList<ConversationId> conversations;
+};
+
 // ---------------------------------------------------------------------------
 
 /// Every frame, and nothing else. A closed `std::variant` rather than a `QJsonObject` with a
 /// type tag: a type tag plus an object bag is an untyped payload, and this codebase has a rule
 /// about those.
 using Frame = std::variant<Hello, Auth, Submit, Request, Subscribe, Unsubscribe, Welcome,
-                           RefusalFrame, Resolved, Events, HistoryMismatchFrame>;
+                           RefusalFrame, Resolved, Events, HistoryMismatchFrame, Membership>;
 
 FrameType frameTypeOf(const Frame &frame);
 

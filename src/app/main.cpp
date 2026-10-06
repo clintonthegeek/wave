@@ -250,11 +250,8 @@ int main(int argc, char *argv[])
         // socket is a transport's business and the seam says so. Hence the cast, confined to
         // the one place allowed to know what transport it built.
         static_cast<Wave::Wire::WebSocketTransport *>(transport.get())->connectToHost();
-        // Safe here and repeated by the cache when the connection comes up: asking while
-        // offline is a no-op, so there is no race to lose. What the cache *cannot* do is
-        // decide which conversations to ask about — "which conversations am I in" has no frame
-        // in the closed set, so that stays a caller's job and is T-207.
-        cache.catchUp();
+        // The cache asks when the host announces membership (§9.3), which arrives with
+        // the session. There is no id to hand it here: a fresh client has none.
     }
 
     if (parser.isSet(selfTestOption)) {

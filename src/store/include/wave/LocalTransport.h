@@ -79,7 +79,8 @@ public:
     void requestOperations(const ConversationId &conversation,
                            Seq afterSeq,
                            const HistoryExpectation &history) override;
-    void subscribe(const ConversationId &conversation) override;
+    void subscribe(const ConversationId &conversation, Seq afterSeq = NoSeq,
+                   const HistoryExpectation &history = HistoryExpectation{}) override;
     void unsubscribe(const ConversationId &conversation) override;
 
     ConnectionState connectionState() const override

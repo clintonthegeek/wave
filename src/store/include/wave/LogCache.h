@@ -84,44 +84,39 @@ public:
     /// through `apply()` by `LocalTransport`, so it has nothing to catch up from.
     ///
     /// Attaching connects `operationsDelivered` to `ingest`, `historyMismatch` to
-    /// `historyMismatch`, and `connectionStateChanged` to a re-catch-up whenever the transport
-    /// comes `Online`. That last one is not an optimisation — `subscribe()` and
-    /// `requestOperations()` are no-ops on an offline transport, so a client that asked once at
-    /// start-up would never ask again after a reconnect, and stage 5's gate is exactly that.
+    /// `historyMismatch`, `membershipAnnounced` to the watch list, and
+    /// `connectionStateChanged` to `sourceOnlineChanged`. Coming `Online` does not
+    /// itself re-ask: the host sends §9.3's list with the session, including on a
+    /// reconnect, and that list is what gets asked. Asking the previous list first
+    /// would subscribe to a conversation the actor has since left, and that refusal
+    /// takes the whole session offline.
     ///
     /// Replaces any previous transport rather than adding a second subscription.
     void setSource(WaveTransport *transport);
 
     WaveTransport *source() const { return m_source; }
 
-    /// Asks `source` for everything after what this cache holds, for every conversation it holds,
-    /// and subscribes to them so later appends arrive without being asked for.
+    /// Asks `source` for everything after what this cache holds, for every conversation it is
+    /// watching, and subscribes to them so later appends arrive without being asked for.
     ///
     /// **Idempotent**, and safe to call before the transport is `Online` — in which case it does
-    /// nothing and the `connectionStateChanged` connection repeats it. Deliberately *not*
-    /// automatic on construction: "which conversations am I in" is a question with no frame in
-    /// the closed set, so the caller is the only thing that knows the answer, and a cache that
-    /// guessed would be inventing membership.
+    /// nothing. The host's membership announcement is what fills the list for a client that was
+    /// not handed an id, and it calls this once the transport can answer.
     ///
-    /// §9.1: each request quotes the history hash this cache holds at the point it is asking
-    /// after, so a divergence is a `historyMismatch` rather than a silent merge. Quoting from
-    /// zero is quoted as "no expectation" — a fresh cache has no past to disagree about.
+    /// §9.1: each request and each subscription quotes the history hash this cache holds at the
+    /// point it is asking after, so a divergence is a `historyMismatch` rather than a silent
+    /// merge. A cache at `NoSeq` quotes no expectation — it has no past to disagree about.
     void catchUp();
 
     /// Watches `conversation`: subscribes to it and asks for what this cache is missing.
     ///
-    /// **The only way a conversation enters the watch list, and it is a caller-driven decision.**
-    /// That is not tidiness — the closed frame set has no "which conversations am I in", so
-    /// nothing above the transport can be told its own membership by asking. A cache that derived
-    /// the list from its own store alone could only ever watch conversations it already holds,
-    /// which is circular: the first conversation would never be watched, so it would never be
-    /// held, so it would never be watched. Whichever task adds that frame replaces this method's
-    /// callers, not this method.
+    /// An explicit id, for a caller that already has one. A client that does not is told by
+    /// `membershipAnnounced` (§9.3), which replaces this list with the conversations the host
+    /// says this actor may read. The host's list wins over a guess from the local cache: the
+    /// cache can only name conversations it already holds, and subscribing to one the actor
+    /// has left is a refusal that drops the session.
     ///
-    /// A no-op while offline, and **remembered**: the list survives a reconnect because `catchUp`
-    /// walks it, so a client that watches a conversation before the socket is up still gets it.
-    /// Nothing is persisted as a table for this — the cache's own history is the record, so the
-    /// constructor seeds the list from the store and this is how a genuinely new one arrives.
+    /// A no-op while offline, and **remembered** until the next membership announcement.
     void watch(const ConversationId &conversation);
 
     /// The conversations this cache is watching. `catchUp()` walks exactly this, so it is also
@@ -160,8 +155,7 @@ public:
     /// not seen — which is not an error, it is a cache that has not been caught up.
     Seq appliedSeq(const ConversationId &conversation) const;
 
-    /// The conversations this cache holds any event for. The set a `catchUp()` walks, and the
-    /// set a caller can hand a future "which conversations am I in" answer.
+    /// The conversations this cache holds any event for.
     QList<ConversationId> conversations() const;
 
     /// The last thing `ingestDelivered` or a projection write refused, or empty. Empty is not a
@@ -206,13 +200,7 @@ private:
     void onHistoryMismatch(const ConversationId &conversation, Seq requestedAfter,
                            const HistoryHash &expected, const HistoryHash &served);
     void onConnectionStateChanged(ConnectionState state);
-
-    /// Adds every conversation this cache already holds to the watch list, once.
-    ///
-    /// **Lazy and only once**, and the reason is in the implementation: a `LogCache` is
-    /// constructed as a member of whatever owns it, which is before `EventStore::open()` has run,
-    /// so seeding in the constructor reads a closed store and yields nothing at all.
-    void seedFromStore();
+    void onMembership(const QList<ConversationId> &conversations);
 
     EventStore &m_store;
     QString m_connectionName;
@@ -223,12 +211,10 @@ private:
     /// `QHash` because `QHash` cannot hold `unique_ptr` values — it requires them to be
     /// copyable — and the same reason is written down in `LocalTransport`.
     std::map<QString, std::unique_ptr<ConversationProjection>> m_projections;
-    /// The conversations this cache is watching. Seeded once from what the store already holds —
-    /// a cache that holds events about a conversation was plainly watching it — and grown only by
-    /// `watch()`. A `QList` in join order rather than a set, because the order the catch-up runs
-    /// in is the order the client asked and there is no reason to make that unpredictable.
+    /// The conversations this cache is watching. Replaced by the host's membership
+    /// announcement, and grown by `watch()` until the next one. Join order when the
+    /// host sent it. A `QList` rather than a set so that order stays the order asked.
     QList<ConversationId> m_watched;
-    bool m_seeded = false;
 };
 
 } // namespace Wave

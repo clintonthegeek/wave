@@ -753,6 +753,26 @@ bool EventStore::actorMayRead(const ConversationId &conversation, const Actor &a
     return query.next();
 }
 
+std::optional<QList<ConversationId>> EventStore::conversationsFor(const Actor &actor) const
+{
+    if (!isOpen() || actor.isNull())
+        return std::nullopt;
+
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "SELECT conversation_id FROM participant\n"
+        "WHERE actor = ?1 AND left_seq IS NULL\n"
+        "ORDER BY joined_seq, conversation_id"));
+    query.addBindValue(actor.address);
+    if (!query.exec())
+        return std::nullopt;
+
+    QList<ConversationId> ids;
+    while (query.next())
+        ids.append(ConversationId{query.value(0).toString()});
+    return ids;
+}
+
 QList<Event> EventStore::eventsUpTo(const ConversationId &conversation, Seq throughSeq) const
 {
     // Deliberately not `eventsAfter(NoSeq)` plus a loop-and-drop. The bounded read is the

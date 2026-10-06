@@ -2271,3 +2271,44 @@ mismatch, and a reader who can read until he is removed. Dev `ctest` 13/13. Rele
 What this does not do: T-207. A client still cannot discover a conversation it has
 never been handed an id for, and `handleSubscribe` still backfills without quoting a
 history hash.
+
+## 2026-10-06 — T-207: the host tells a session which conversations it may read
+
+Two holes, one task. A fresh client had no conversation id to ask about, and the
+closed frame set had no way to be told one, so `main.cpp` showed an empty wave list
+forever. And `handleSubscribe` backfilled from the start of the log without a
+history quote, so a forked cache downloaded the host's events and `ingestDelivered`
+threw them away.
+
+`membership` is a server frame. Ids only, in join order, for conversations where
+`left_seq` is unset. It is sent when the session starts, including an empty list,
+and again when that set changes. Empty the first time is the answer "you are in
+nothing". Silence would be "not yet told", and a failed lookup sends nothing rather
+than claiming the actor is in nothing. No title, count, or hash: any of those would
+describe a conversation the frame is not allowed to describe.
+
+`LogCache` replaces its watch list from that frame and then asks. It does not seed
+the list from its own store. A cache can only name conversations it already holds,
+which never discovers the first one, and subscribing to one the actor has left is
+a refusal that drops the whole session. Coming online does not ask by itself. The
+membership frame that arrives with the session does, including after a reconnect.
+
+`subscribe` now carries `after_seq` and the history hash, the same pair `request`
+carries. The host checks membership, then the hash, and only then records the
+subscription and sends the backlog. A mismatch is the mismatch frame, no events,
+and no subscription. The next append is not pushed onto a past the caller does not
+hold.
+
+The list is which logs to ask for. It is not a second membership record. A client
+that was removed and already holds the log is not sent the removal — T-206 — so
+their local view can still show the wave until something else catches up. They are
+not subscribed to it, and the session stays up.
+
+Validation: dev `ctest` 13/13. `tst_optimistic` 10 (a fresh cache learns the wave
+without `watch`, and a forked cache sees two mismatches and zero ingest refusals).
+`tst_socket` 20 (the session is told, including after an add and a remove; a bad
+quote is not backfilled and is not sent the next append). `tst_wire` 46. Release
+`wave` and `wave-server` build.
+
+What this does not do: T-301. Anchor relocation is the next decision, and it is an
+ADR, not a frame.

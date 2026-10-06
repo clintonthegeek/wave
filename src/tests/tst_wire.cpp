@@ -107,6 +107,7 @@ void TestWire::everyFrameTypeRoundTrips_data()
     QTest::newRow("resolved") << Wire::FrameType::Resolved;
     QTest::newRow("events") << Wire::FrameType::Events;
     QTest::newRow("mismatch") << Wire::FrameType::HistoryMismatch;
+    QTest::newRow("membership") << Wire::FrameType::Membership;
 }
 
 void TestWire::everyFrameTypeRoundTrips()
@@ -136,9 +137,14 @@ void TestWire::everyFrameTypeRoundTrips()
         frame = request;
         break;
     }
-    case Wire::FrameType::Subscribe:
-        frame = Wire::Subscribe{conversation()};
+    case Wire::FrameType::Subscribe: {
+        Wire::Subscribe subscribe;
+        subscribe.conversation = conversation();
+        subscribe.afterSeq = Seq{4};
+        subscribe.history = HistoryExpectation::verifyAgainst(HistoryHash{QByteArray(21, '\x4')});
+        frame = subscribe;
         break;
+    }
     case Wire::FrameType::Unsubscribe:
         frame = Wire::Unsubscribe{conversation()};
         break;
@@ -161,6 +167,10 @@ void TestWire::everyFrameTypeRoundTrips()
     case Wire::FrameType::HistoryMismatch:
         frame = Wire::HistoryMismatchFrame{conversation(), Seq{5}, HistoryHash{QByteArray(21, '\x1')},
                                            HistoryHash{QByteArray(21, '\x2')}};
+        break;
+    case Wire::FrameType::Membership:
+        frame = Wire::Membership{{conversation(),
+                                  ConversationId{QStringLiteral("b@waves.local")}}};
         break;
     case Wire::FrameType::Refused:
         break;
@@ -211,6 +221,10 @@ void TestWire::aMalformedMemberIsRefusedRatherThanSkipped()
                  .has_value());
     QVERIFY(!Wire::decode(QByteArrayLiteral(R"({"type":"request","verify":"yes"})")).has_value());
     QVERIFY(!Wire::decode(QByteArrayLiteral(R"({"type":"welcome","expires_at":null})"))
+                 .has_value());
+    QVERIFY(!Wire::decode(QByteArrayLiteral(R"({"type":"subscribe","conversation_id":"a@waves.local"})"))
+                 .has_value());
+    QVERIFY(!Wire::decode(QByteArrayLiteral(R"({"type":"membership","conversations":[1]})"))
                  .has_value());
     // An events frame whose `events` is not an array, and one whose event is not an object.
     QVERIFY(!Wire::decode(QByteArrayLiteral(R"({"type":"events","events":"none"})"))
@@ -433,7 +447,7 @@ void TestWire::aFrameFromTheWrongDirectionIsIdentifiable()
     }
     for (Wire::FrameType type : {Wire::FrameType::Welcome, Wire::FrameType::Refused,
                                  Wire::FrameType::Resolved, Wire::FrameType::Events,
-                                 Wire::FrameType::HistoryMismatch}) {
+                                 Wire::FrameType::HistoryMismatch, Wire::FrameType::Membership}) {
         QVERIFY2(!Wire::frameSentByClient(type), qPrintable(QStringLiteral("%1 should be server-sent")
                                                                 .arg(Wire::frameTypeId(type))));
     }

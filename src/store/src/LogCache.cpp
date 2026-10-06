@@ -50,10 +50,11 @@ void LogCache::setSource(WaveTransport *transport)
     // `cacheAdvanced` exists rather than a source listening to `operationsDelivered` itself.
     connect(m_source, &WaveTransport::operationsDelivered, this, &LogCache::onDelivered);
     connect(m_source, &WaveTransport::historyMismatch, this, &LogCache::onHistoryMismatch);
-    // A reconnect has to re-ask. `subscribe()` and `requestOperations()` are no-ops while the
-    // transport is offline, so asking once at start-up means never asking again — and stage 5's
-    // gate is "kill the network, keep editing, reconnect", which cannot be built on a client
-    // that forgot to catch up the second time.
+    connect(m_source, &WaveTransport::membershipAnnounced, this, &LogCache::onMembership);
+    // Online is reported and not acted on. The membership frame that arrives with the
+    // session is what re-asks, including after a reconnect. Asking here would use the
+    // previous list, and a conversation the actor has left refuses the subscribe by
+    // taking the session offline.
     connect(m_source, &WaveTransport::connectionStateChanged, this,
             &LogCache::onConnectionStateChanged);
 }
@@ -97,8 +98,6 @@ void LogCache::catchUp()
     if (!m_source || m_source->isOffline())
         return;
 
-    seedFromStore();
-
     for (const ConversationId &conversation : m_watched) {
         // §9.1: quote the hash this cache holds at the point it is asking after, so a host whose
         // past disagrees with ours is told rather than merged with. A cache at `NoSeq` has no
@@ -113,10 +112,10 @@ void LogCache::catchUp()
         }
 
         m_source->requestOperations(conversation, held, expectation);
-        // Subscribe as well as request: a request answers for the past, and only a subscription
-        // makes the *next* append arrive without somebody remembering to ask. Both are needed
-        // and they are not the same thing.
-        m_source->subscribe(conversation);
+        // The same quote on the subscription. A subscribe that named only the id would
+        // backfill the whole log, and a forked cache would download it and discard it.
+        // A request answers for the past; only a subscription makes the next append arrive.
+        m_source->subscribe(conversation, held, expectation);
     }
 }
 
@@ -128,9 +127,9 @@ void LogCache::watch(const ConversationId &conversation)
         m_watched.append(conversation);
 
     if (!m_source || m_source->isOffline()) {
-        // Remembered, not attempted. `requestOperations` and `subscribe` are both no-ops while
-        // the transport is offline, so asking now would be a request that never happened — and
-        // `connectionStateChanged` will run the real one when the socket comes up.
+        // Remembered, not attempted. Both asks are no-ops while the transport is offline.
+        // The next membership announcement replaces this list and asks; a caller that
+        // already named an id and is online asks now.
         return;
     }
 
@@ -140,33 +139,6 @@ void LogCache::watch(const ConversationId &conversation)
 QList<ConversationId> LogCache::watched() const
 {
     return m_watched;
-}
-
-void LogCache::seedFromStore()
-{
-    if (m_seeded)
-        return;
-    m_seeded = true;
-
-    // A cache with events about a conversation was watching it — that is a fact about its own
-    // history, not a guess about anybody's membership — and seeding here is what makes a
-    // restarted client re-ask without anybody having to remember.
-    //
-    // **Lazily, on the first `catchUp`, and not in the constructor.** The first version seeded in
-    // the constructor and silently watched nothing: a `LogCache` is constructed as a member of
-    // whatever owns it, which is *before* `EventStore::open()` has run, so
-    // `EventStore::conversations()` answered "none" and the seed was empty. A restarted client
-    // then showed a permanently stale wave with nothing to prompt a refresh — and the cause was
-    // invisible, because an empty watch list and a correctly empty one look identical. Caught by
-    // `aClientWithNoCacheCatchesUpFromTheHostOnReconnect`, which is the test that exists to catch
-    // exactly this.
-    //
-    // It is also why a genuinely *fresh* cache watches nothing: it holds nothing, and pretending
-    // otherwise would be inventing membership.
-    for (const ConversationId &conversation : m_store.conversations()) {
-        if (!m_watched.contains(conversation))
-            m_watched.append(conversation);
-    }
 }
 
 void LogCache::apply(const ConversationId &conversation, const QList<Event> &events)
@@ -273,9 +245,14 @@ void LogCache::onConnectionStateChanged(ConnectionState state)
 {
     const bool online = state == ConnectionState::Online;
     Q_EMIT sourceOnlineChanged(online);
-    if (online) {
-        catchUp();
-    }
+}
+
+void LogCache::onMembership(const QList<ConversationId> &conversations)
+{
+    // The host's list replaces ours. Keeping a conversation it omitted would subscribe
+    // to something this actor may not read, and that refusal drops the session.
+    m_watched = conversations;
+    catchUp();
 }
 
 } // namespace Wave

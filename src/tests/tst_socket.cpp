@@ -68,6 +68,8 @@ private Q_SLOTS:
     void aNonMemberReceivesNothingForAConversationTheServerHolds();
     void aNonMemberRequestIsRefusedBeforeAnyHistory();
     void aReaderMayReadAndARemovedMemberMayNot();
+    void aClientIsToldWhichConversationsItIsIn();
+    void aSubscribeThatQuotesTheWrongHashIsNotBackfilled();
 
 private:
     /// Spins the event loop until `predicate` holds or the deadline passes.
@@ -894,6 +896,95 @@ void TestSocket::aReaderMayReadAndARemovedMemberMayNot()
     QVERIFY2(waitFor([&] { return refusals >= 1; }),
              "a removed member's later read produced no refusal");
     QCOMPARE(samEvents.size(), before);
+}
+
+void TestSocket::aClientIsToldWhichConversationsItIsIn()
+{
+    ConversationWriter *writer = writerFor(Actor{QStringLiteral("clinton@waves.local")});
+    const auto wave = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                 QStringLiteral("Discoverable"));
+    QVERIFY(wave.has_value());
+
+    // Connected before `connectToHost`. The membership frame rides with the welcome,
+    // and a lambda attached afterwards is listening to a session that already spoke.
+    auto *sam = new Wire::WebSocketTransport(
+        QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(m_port)), this);
+    sam->setCredentials(Actor{QStringLiteral("sam@waves.local")}, QStringLiteral("sam-password"));
+    m_transports.append(sam);
+
+    QList<QList<ConversationId>> told;
+    QObject guard;
+    connect(sam, &WaveTransport::membershipAnnounced, &guard,
+            [&told](const QList<ConversationId> &conversations) { told.append(conversations); });
+    sam->connectToHost();
+
+    QVERIFY2(waitFor([&] { return !told.isEmpty(); }),
+             "a session was never told which conversations it is in, including the empty answer");
+    QVERIFY2(!told.last().contains(*wave),
+             "sam was told about a conversation he was never added to");
+
+    QVERIFY(writer->addParticipant(*wave, Actor{QStringLiteral("sam@waves.local")},
+                                   Role::Participant));
+    QVERIFY2(waitFor([&] { return told.last().contains(*wave); }),
+             "sam was added and the session he already had was not told");
+
+    QVERIFY(writer->removeParticipant(*wave, Actor{QStringLiteral("sam@waves.local")}));
+    QVERIFY2(waitFor([&] { return !told.last().contains(*wave); }),
+             "sam was removed and his session was still told he may read it");
+}
+
+void TestSocket::aSubscribeThatQuotesTheWrongHashIsNotBackfilled()
+{
+    ConversationWriter *writer = writerFor(Actor{QStringLiteral("clinton@waves.local")});
+    const auto wave = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                 QStringLiteral("Quoted"));
+    QVERIFY(wave.has_value());
+    QVERIFY(writer->appendToRoot(*wave, QStringLiteral("already there")).has_value());
+    QVERIFY(writer->addParticipant(*wave, Actor{QStringLiteral("sam@waves.local")},
+                                   Role::Participant));
+
+    Wire::WebSocketTransport *sam =
+        loggedIn(Actor{QStringLiteral("sam@waves.local")}, QStringLiteral("sam-password"));
+    Wire::WebSocketTransport *clinton =
+        loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("clinton-password"));
+    QVERIFY(waitFor([&] { return !sam->isOffline() && !clinton->isOffline(); }));
+
+    int mismatches = 0;
+    QList<Event> samEvents;
+    QList<Event> clintonEvents;
+    QObject guard;
+    connect(sam, &WaveTransport::historyMismatch, &guard,
+            [&mismatches](const ConversationId &, Seq, const HistoryHash &, const HistoryHash &) {
+                ++mismatches;
+            });
+    connect(sam, &WaveTransport::operationsDelivered, &guard,
+            [&samEvents](const ConversationId &, Seq, Seq, const QList<Event> &events,
+                         const HistoryHash &) { samEvents += events; });
+    connect(clinton, &WaveTransport::operationsDelivered, &guard,
+            [&clintonEvents](const ConversationId &, Seq, Seq, const QList<Event> &events,
+                             const HistoryHash &) { clintonEvents += events; });
+
+    sam->subscribe(*wave, NoSeq, HistoryExpectation::verifyAgainst(HistoryHash{QByteArray(21, '\x5')}));
+    QVERIFY2(waitFor([&] { return mismatches >= 1; }),
+             "a subscribe that quoted the wrong hash was not answered with a mismatch");
+    QVERIFY2(samEvents.isEmpty(),
+             "a subscribe that quoted the wrong hash was sent the backlog anyway");
+
+    clinton->subscribe(*wave);
+    QVERIFY(writer->appendToRoot(*wave, QStringLiteral("after the bad quote")).has_value());
+    QVERIFY2(waitFor([&] {
+                 for (const Event &event : clintonEvents) {
+                     if (event.type() == OperationType::InsertBlock
+                         && std::get<InsertBlock>(event.operation).body
+                                == QStringLiteral("after the bad quote"))
+                         return true;
+                 }
+                 return false;
+             }),
+             "the client that quoted a hash the host agrees with was not sent the next append, "
+             "so the wait cannot say whether the forked quote stayed unsubscribed");
+    QVERIFY2(samEvents.isEmpty(),
+             "a subscribe the host rejected for a bad hash still received a later append");
 }
 
 QTEST_MAIN(TestSocket)
