@@ -161,7 +161,12 @@ public:
     /// switching waves reports honestly instead of counting another wave's.
     int pendingCount() const
     {
-        return m_view.has_value() ? m_pending.value(m_view->id.value).size() : 0;
+        if (!m_view.has_value())
+            return 0;
+        // Replies are blocks too. Counting only root contributions reported "nothing
+        // pending" while an optimistic reply was still on screen beside the committed one.
+        return m_pending.value(m_view->id.value).size()
+               + m_pendingReplies.value(m_view->id.value).size();
     }
 
     /// Appends `body` optimistically and submits it, withdrawing it if the host

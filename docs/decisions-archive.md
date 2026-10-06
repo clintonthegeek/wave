@@ -2135,3 +2135,46 @@ so it is not a disclosure — but it is silent and it is wasted bandwidth.
 
 **Not done.** The stage-2 gate has not been run. The real window has not been driven twice and
 diffed. `tst_optimistic` has not been run under AddressSanitizer.
+
+## 2026-10-06 — Stage 2 gate: two windows, and a reply that rendered twice
+
+The gate passed. Two real `MainWindow`s, two client caches, and `wave-server listen` holding
+one `wave.db`. Clinton created the wave and added sam over the socket. Clinton wrote a
+paragraph, sam edited it, sam wrote one of his own, and clinton replied under sam's. Both
+windows then showed, in order:
+
+```
+0 clinton  Clinton's paragraph, revised by sam.
+0 sam      Sam's paragraph.
+1 clinton  Clinton, under sam.
+```
+
+Face-strip order, taken from chip x-coordinates rather than from `participants()`, was
+`clinton, sam` in both windows. A second process opened the same caches, caught up to seq 6,
+and printed the same transcript. `diff` was empty. The host and both caches held the same six
+`event_id`s, so the wire was a view of that log. `tst_optimistic` (9) was then run under
+AddressSanitizer and reported nothing. 13/13 ctest pass on the dev preset; release `wave` and
+`wave-server` build.
+
+**`wave-server` did not listen.** `SocketServer::listen` has existed since T-202, and the
+executable's help still said there was no socket. The gate needs a process to point
+`--server` at, so `listen [port]` now binds `127.0.0.1`, prints `listening <port>`, and runs
+the event loop. `create-user` is unchanged.
+
+**An accepted reply was shown twice, and only the sender saw it.** Sam's window had three
+blocks. Clinton's had four: the committed reply, and the optimistic copy still underneath it.
+`commitReply` leaves the copy in `m_pendingReplies` while the submission is `InFlight`, and
+`onSubmissionResolved` — the slot that runs when the host answers — returned immediately when
+`m_pending` was empty. Root contributions live in `m_pending`. Replies do not. The slot now
+withdraws both, and `pendingCount()` counts both, because a count of zero over a duplicate
+reply is how this survived `tst_optimistic`. A late refusal reopens the reply editor on the
+same anchor with the text put back, which is what the synchronous refusal path already did
+and a socket never reached.
+
+Withdrawing from the signal and from `commitReply` both is how a synchronous accept crashed
+`aReplyIsSentAnchoredToABlockIdAndNoPosition`: the signal had already emptied the list, and
+`removeLast()` asserted. The call removes the copy only when it is still there.
+
+**`submission()` stays `InFlight` after a late accept.** The header says the answer arrives on
+`submitted`. Waiting on the enum times out on a writer that has already been told. The first
+run of the gate did exactly that, against a host that held the create event.

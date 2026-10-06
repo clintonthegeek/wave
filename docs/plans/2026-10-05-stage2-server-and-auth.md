@@ -238,5 +238,6 @@ behaving perfectly.
 history hash. A forked client re-downloads the whole conversation on every reconnect and discards
 it. Fails closed, so not a disclosure — but silent and wasted bandwidth.
 
-**Not done.** The stage-2 gate has not been run. The real window has not been driven twice and
-diffed. `tst_optimistic` has not been run under AddressSanitizer.
+**Done 2026-10-06.** The stage-2 gate passed: two windows, one shared conversation, edits both
+ways, against a real `wave.db`, driven twice and diffed. `tst_optimistic` was clean under
+AddressSanitizer. The transcript and the reply-duplication bug it found are in the archive.

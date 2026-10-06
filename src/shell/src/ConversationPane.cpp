@@ -386,19 +386,32 @@ void ConversationPane::onSubmissionResolved(const ConversationId &conversation, 
     if (!m_view.has_value() || m_view->id != conversation)
         return;
 
-    if (!m_pending.contains(conversation.value) || m_pending.value(conversation.value).isEmpty())
+    // Contributions and replies are both optimistic, and a late answer withdraws both.
+    // Checking only `m_pending` left a reply on screen after the host had accepted it:
+    // the sender then saw the paragraph twice, once from the cache and once from the
+    // copy this function declined to drop. Found by the stage-2 gate.
+    const QString key = conversation.value;
+    const bool hadContribution = m_pending.contains(key) && !m_pending.value(key).isEmpty();
+    const QList<PendingReply> replies = m_pendingReplies.value(key);
+    if (!hadContribution && replies.isEmpty())
         return;
 
-    m_pending.remove(conversation.value);
-
-    // Only re-render if this is the conversation on screen; a late answer about a wave
-    // the user has moved on from must not disturb what they are reading now.
-    if (m_view.has_value() && m_view->id == conversation)
-        renderBody();
+    if (hadContribution)
+        m_pending.remove(key);
+    m_pendingReplies.remove(key);
+    renderBody();
 
     if (reason.isEmpty()) {
         m_composer->reportError(QString());
         return;
+    }
+
+    // A refused reply goes back under the block it answered. `commitReply` does this
+    // when the host answers during the call; a socket answers later, and this is the
+    // only place that answer arrives. One reply is the case the editor can show.
+    if (replies.size() == 1 && m_body->startReplying(replies.first().anchor)) {
+        m_body->setReplyText(replies.first().body);
+        m_replyingTo = replies.first().anchor;
     }
 
     // The host said no, and nothing is restored into the composer: at stage 2 the
@@ -568,7 +581,12 @@ void ConversationPane::commitReply(const BlockId &anchor, const QString &body)
     if (m_writer->submission() == ConversationWriter::Submission::InFlight)
         return;
 
-    m_pendingReplies[conversation->value].removeLast();
+    // `submitted` may already have run, during `appendReply`, and withdrawn the copy.
+    // That is the synchronous host. Removing again asserts on an empty list — the
+    // first reply test crashed there the moment late answers and this path both
+    // withdrew.
+    if (!m_pendingReplies.value(conversation->value).isEmpty())
+        m_pendingReplies[conversation->value].removeLast();
     renderBody();
 
     if (!created.has_value()) {

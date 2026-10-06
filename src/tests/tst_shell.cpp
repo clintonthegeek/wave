@@ -476,6 +476,8 @@ private Q_SLOTS:
     void theReplyButtonOpensAReplyEditorUnderItsBlock();
     void aReplyIsSentAnchoredToABlockIdAndNoPosition();
     void aPendingReplyRendersUnderItsAnchorBeforeTheHostAnswers();
+    void aLateAcceptanceWithdrawsThePendingReply();
+    void aLateRefusalWithdrawsThePendingReply();
     void aPendingReplySurvivesTextInsertedBeforeItsAnchor();
     void aRefusedReplyIsWithdrawnAndTheEditorReopensOnTheSameAnchor();
     void escapingAReplySendsNothing();
@@ -1456,6 +1458,88 @@ void TestShell::aPendingReplyRendersUnderItsAnchorBeforeTheHostAnswers()
              qPrintable(QStringLiteral("the pending reply is not shown directly under the block it answers; "
                                        "block 1 reads '%1'")
                             .arg(rendered.at(1).body)));
+}
+
+void TestShell::aLateAcceptanceWithdrawsThePendingReply()
+{
+    // The reply's version of `aLateAcceptanceWithdrawsThePendingBlock`. Leaving the
+    // optimistic copy up after the host accepts shows the reply twice, which is what
+    // the stage-2 gate saw on the sender's window.
+    ScriptedSource source;
+    RecordingTransport transport;
+    transport.answerAtAll = false;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    MainWindow window(&source, &writer);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("anchor")});
+    window.openConversationIn(ConversationId{id});
+
+    const BlockId anchor{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    window.conversationPane()->beginReply(anchor);
+    window.conversationPane()->commitReply(anchor, QStringLiteral("in flight reply"));
+    QCOMPARE(window.conversationPane()->pendingCount(), 1);
+
+    source.setContent(id, {QStringLiteral("anchor")}, {0});
+    source.announceContentChange(id);
+    const OperationBatch replayed = transport.submittedBatches.last();
+    transport.answerAtAll = true;
+    transport.submit(replayed);
+
+    QCOMPARE(window.conversationPane()->pendingCount(), 0);
+    const QList<RenderedBlock> rendered = window.conversationPane()->body()->rendered();
+    QCOMPARE(rendered.size(), 2);
+    QVERIFY2(rendered.at(0).body == QStringLiteral("anchor") && rendered.at(1).body == QStringLiteral("reply to 1"),
+             qPrintable(QStringLiteral("after the host accepted the reply the window shows [%1]")
+                            .arg([&rendered] {
+                                QStringList bodies;
+                                for (const RenderedBlock &block : rendered)
+                                    bodies.append(block.body);
+                                return bodies.join(QStringLiteral(" | "));
+                            }())));
+    QVERIFY2(window.conversationPane()->composer()->errorText().isEmpty(),
+             qPrintable(QStringLiteral("a late acceptance of a reply reported an error: %1")
+                            .arg(window.conversationPane()->composer()->errorText())));
+}
+
+void TestShell::aLateRefusalWithdrawsThePendingReply()
+{
+    ScriptedSource source;
+    RecordingTransport transport;
+    transport.answerAtAll = false;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    MainWindow window(&source, &writer);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    source.setContent(id, {QStringLiteral("anchor")});
+    window.openConversationIn(ConversationId{id});
+
+    const BlockId anchor{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    window.conversationPane()->beginReply(anchor);
+    window.conversationPane()->commitReply(anchor, QStringLiteral("refused later"));
+    QCOMPARE(window.conversationPane()->pendingCount(), 1);
+
+    const OperationBatch replayed = transport.submittedBatches.last();
+    transport.answerAtAll = true;
+    transport.acceptEverything = false;
+    transport.submit(replayed);
+
+    QCOMPARE(window.conversationPane()->pendingCount(), 0);
+    QCOMPARE(window.conversationPane()->body()->rendered().size(), 1);
+    QVERIFY2(window.conversationPane()->replyingTo().has_value()
+                 && window.conversationPane()->replyingTo()->value == anchor.value,
+             "a late refusal did not reopen the reply editor on the block it was answering");
+    QCOMPARE(window.conversationPane()->body()->replyText(), QStringLiteral("refused later"));
+    QVERIFY2(!window.conversationPane()->composer()->errorText().isEmpty(),
+             "a late refusal of a reply was withdrawn silently");
 }
 
 void TestShell::aPendingReplySurvivesTextInsertedBeforeItsAnchor()

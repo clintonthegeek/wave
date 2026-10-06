@@ -5,13 +5,10 @@ has never been that — see § Trim at the bottom, which is the one thing here I
 
 ## Current focus
 
-**Stage 2, T-204 in progress.** The optimistic path over a real async socket with a real window
-is built and tested: `Wave::LogCache` is the client's read model, `StoreConversationSource` no
-longer names `LocalTransport`, and `main.cpp` takes `--server`. **Next: run the stage-2 gate** —
-two windows, one shared conversation, edits both ways, against a real `wave.db`, driven twice
-and diffed, under ASan. 13/13 ctest (optimistic 9, socket 15, wire 45, server 18, event-log 54,
-shell 170, store-source 61, foundation 31, seams 13, mainwindow 6); dev and release both build.
-Counts are a snapshot, not a claim.
+**Stage 2, T-204 done. Next: T-205** (a stale revision tells the user). The stage-2 gate passed:
+two windows, one shared conversation, an edit and a reply both ways, against one `wave.db`,
+driven twice and diffed, with `tst_optimistic` clean under ASan. `wave-server listen` is what
+those windows talk to. 13/13 ctest. Counts are a snapshot, not a claim.
 
 ## Decisions in force
 
@@ -63,6 +60,12 @@ Counts are a snapshot, not a claim.
   constructor reads a store that is not open yet (`LogCache` is a member of whatever owns it,
   constructed before `EventStore::open()` runs), so it yields nothing and a restarted client
   shows a permanently stale wave with nothing to prompt a refresh.
+- **A late answer withdraws every optimistic copy, replies included.** `onSubmissionResolved`
+  used to return when `m_pending` was empty, so an accepted reply stayed on the sender's screen
+  beside the committed one. `pendingCount()` counts replies for the same reason.
+- **`wave-server listen [port]` is the host a second process can reach.** `SocketServer` has
+  listened since T-202; the executable only grew the verb when the gate needed two real clients.
+  It prints `listening <port>` and then runs.
 - **`ConversationWriter::Submission::Failed` exists, and `judge()` handles it.** It used to
   `Q_ASSERT_X` on the fourth `OperationOutcome` alternative and abort the process — reachable
   from the first stage-2 client to lose its network, because `WebSocketTransport` answers every

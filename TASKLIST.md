@@ -372,7 +372,7 @@ never passed it and is gone.
   gap next to it, and corrected a wrong claim in the docs: `SocketServer` checks **hosting
   only** on the read path, so an authenticated non-member can pull any conversation the
   server holds. That is T-206, recorded rather than fixed here.
-- [~] **T-204 — Optimistic local application.** **In progress 2026-10-06.**
+- [x] **T-204 — Optimistic local application.** **Done 2026-10-06.**
   Local edits render immediately and send immediately. Never block the UI on the server.
   *Done:* `EventStore::ingestDelivered` — the door a **client** uses to store the host's log
   without assigning anything, which is what "the client's store is a cache" means. It verifies
@@ -399,9 +399,15 @@ never passed it and is gone.
   storing without folding; `watch()` not remembering; an offline submit silently dropped;
   `judge()` calling a host error `Applied`; `judge()` asserting on `Failed` (the crash that was
   there all along); `cacheAdvanced` emitted before the fold.
-  *Still to do:* the stage-2 gate has not been run (two windows, one shared conversation, edits
-  both ways, against a real `wave.db`); the real window has not been driven twice and diffed;
-  `tst_optimistic` has not been run under ASan. Not done, and not to be ticked until they are.
+  *Gate, run 2026-10-06:* two `MainWindow`s against `wave-server listen` and one real `wave.db`.
+  Clinton wrote, sam edited that paragraph, sam wrote, clinton replied under sam's paragraph.
+  Both windows showed the same three blocks. A second process over the same caches printed the
+  same transcript, including face-strip order `clinton, sam` from chip x-coordinates. Host and
+  both caches held the same six `event_id`s. `tst_optimistic` (9) was clean under ASan.
+  *Found by that gate:* an accepted reply stayed on the sender's screen beside the committed
+  copy, because `onSubmissionResolved` withdrew root contributions and returned when that list
+  was empty. It now withdraws replies too, and a late refusal reopens the reply editor on the
+  same anchor. `pendingCount()` counts both.
   *Open question for T-206, recorded not resolved:* `WaveTransport` says a `seq` gap is legal
   (§2, an ACL-filtered event), and `ingestDelivered` refuses one. That is right for what the host
   sends today and wrong the moment the host filters per actor — an event after a gap cannot be
@@ -429,10 +435,9 @@ never passed it and is gone.
   *Done when:* a client can be told its membership without being handed a conversation id out
   of band, and the subscribe path quotes §9.1's hash like `handleRequest` does.
 
-**Stage 2 gate:** two users, one shared conversation, edits both ways. **Not yet run** —
-T-204's code is in and 13/13 ctest pass, but the gate itself (two windows, one shared
-conversation, edits both ways, against a real `wave.db`, driven twice and diffed) is the next
-thing to do.
+**Stage 2 gate: PASSED 2026-10-06.** Two windows, one shared conversation, edits both ways,
+against a real `wave.db`, driven twice and diffed. The transcript is in the archive. T-205 is
+next; the gate's "crude conflict" is that task, and it was not part of this run.
 
 ## Stage 3 — Live typing illusion
 

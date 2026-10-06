@@ -46,11 +46,11 @@ one window, offline, against a real `wave.db`, clean under ASan. **Stage 2's fir
 are done:** `waveserver` owns the canonical log and holds users, Argon2id hashes and sessions in
 `server.db`; `wavewire` holds the frame codec and the `WaveTransport` implementation,
 `Server::SocketServer` is the other end of the same eleven frames, and revisions are assigned by
-the host with no field in which a client could choose one. **T-204 is in progress:** the
-optimistic path over a real socket with a real window is built and tested (`Wave::LogCache` is
-the client's read model, `main.cpp` takes `--server`), and `tst_optimistic` drives a real
-`MainWindow` over a real `WebSocketTransport` against a real `SocketServer`. **Next: run the
-stage-2 gate** — two windows, one shared conversation, edits both ways. **Open and important:**
+the host with no field in which a client could choose one. **T-204 is done.** The client's read
+model is a `LogCache`, `main.cpp` takes `--server`, and `wave-server listen` is the other end.
+The stage-2 gate passed on 2026-10-06: two windows, one shared conversation, edits both ways,
+against a real `wave.db`, driven twice and diffed, clean under ASan. **Next: T-205**, telling
+the user about a stale revision. **Open and important:**
 `SocketServer` enforces §3.1 on writes (through the store) but checks **hosting only** on reads,
 so a non-member can pull any conversation the server holds. That is T-206.
 
@@ -60,7 +60,7 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-12/12 targets pass; socket 15 + wire 45 + server 18 + event-log 54 + shell 170 +
+13/13 targets pass; optimistic 9 + socket 15 + wire 45 + server 18 + event-log 54 + shell 172 +
 store-source 61 + foundation 31 + seams 13 + mainwindow 6 QtTest results, none skipped.
 Dev and release both build. **These counts are a snapshot, not a claim to believe** — a
 previous version of this line listed `event-log` twice, with two different numbers, because

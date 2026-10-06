@@ -3,11 +3,14 @@
 // waveserver — stage 2's host.
 //
 // T-201: the users, sessions and the registry, plus a command line so the thing can be
-// **poked before it listens**. T-202 adds the socket; nothing here pretends to be a
-// network service yet, and the `--help` text says so rather than implying otherwise.
+// **poked before it listens**, and `listen` is the process that does. The socket
+// itself has lived in `SocketServer` since T-202; this file is the command line
+// that starts it, which the stage-2 gate needs in order to be two real clients.
 
 #include "wave/EventStore.h"
+#include "wave/LocalTransport.h"
 #include "wave/server/ConversationRegistry.h"
+#include "wave/server/SocketServer.h"
 #include "wave/server/UserStore.h"
 
 #include <QCoreApplication>
@@ -53,9 +56,10 @@ void usage(QTextStream &out)
         << "  create-user <address> <display name> <password>\n"
         << "  whoami <address> print the user row\n"
         << "  login <address> <password>   issue a session and print the token once\n"
-        << "  revoke <address>            revoke every session for a user\n\n"
+        << "  revoke <address>            revoke every session for a user\n"
+        << "  listen [port]            accept WebSocket clients on 127.0.0.1 (port 0 picks one)\n\n"
         << "Data directory: $WAVE_SERVER_DATA, else the standard app data location.\n"
-        << "There is no socket yet. T-202 adds one; until then this only touches the disk.\n";
+        << "The canonical log is wave.db in that directory. Credentials are server.db, beside it.\n";
 }
 
 } // namespace
@@ -155,6 +159,37 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    if (verb == QStringLiteral("listen")) {
+        quint16 requested = 0;
+        if (arguments.size() == 3) {
+            bool ok = false;
+            requested = arguments.at(2).toUShort(&ok);
+            if (!ok) {
+                usage(out);
+                return 3;
+            }
+        } else if (arguments.size() != 2) {
+            usage(out);
+            return 3;
+        }
+
+        // The host's writer. Its actor is overwritten per authenticated submit; a null actor
+        // here is what `SocketServer`'s constructor sets, and it is correct for a process that
+        // has no identity of its own. The log stays this process's `EventStore`.
+        Wave::LocalTransport transport(store);
+        Wave::Server::SocketServer sockets(store, users, transport);
+        quint16 bound = 0;
+        if (const auto failure = sockets.listen(requested, &bound)) {
+            out << "cannot listen: " << failure->reason << "\n";
+            return 7;
+        }
+        // One line, flushed, before the loop: a driver reads the port and then leaves this
+        // process running. Anything after it would be a conversation with nobody listening.
+        out << "listening " << bound << "\n";
+        out.flush();
+        return QCoreApplication::exec();
+    }
+
     if (!verb.isEmpty() && verb != QStringLiteral("status")) {
         usage(out);
         return 3;
@@ -163,7 +198,7 @@ int main(int argc, char **argv)
     // The default: what does this server hold?
     const Wave::Server::ConversationRegistry registry(store);
     const auto hosted = registry.all();
-    out << "waveserver (T-201) — no socket yet\n"
+    out << "waveserver — log open, socket not listening (see `listen`)\n"
         << "data:     " << path << "\n"
         << "log:      " << store.path() << "\n"
         << "users:    " << users.path() << "\n"
