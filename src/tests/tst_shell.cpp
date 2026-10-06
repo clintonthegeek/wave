@@ -581,6 +581,10 @@ private Q_SLOTS:
     void committingSendsReplaceBodyWithTheRevisionOnScreen();
     void committingASecondTimeSendsTheNewRevision();
     void aStaleRevisionIsReportedAndNothingIsOverwritten();
+    void aLateStaleRevisionReopensTheEditorAgainstTheReloadedRevision();
+    void aStaleRevisionAdoptsTheNewerRevisionWhenTheViewCatchesUp();
+    void anOpenEditKeepsTheRevisionItWasOpenedWith();
+    void aStaleRevisionCaughtWhileLookingElsewhereIsShownOnReturn();
     void escapeAbandonsAnEditAndSendsNothing();
     void aDeletedBlockCannotBeEdited();
     void editingABlockThatIsNoLongerThereIsRefused();
@@ -1866,6 +1870,201 @@ void TestShell::aStaleRevisionIsReportedAndNothingIsOverwritten()
                  QStringLiteral("Someone else")),
              qPrintable(QStringLiteral("a stale revision is reported as '%1', which does not say what happened")
                             .arg(window->conversationPane()->composer()->errorText())));
+    QVERIFY2(window->conversationPane()->composer()->errorText().contains(QStringLiteral("editor")),
+             qPrintable(QStringLiteral("a stale revision is reported as '%1', which does not say where the text went")
+                            .arg(window->conversationPane()->composer()->errorText())));
+
+    // The host's paragraph is untouched. The user's words are in the editor, which is
+    // the conflict: both are on screen, and a retry can be sent against the reloaded
+    // revision rather than typed again.
+    QCOMPARE(window->conversationPane()->displayedBody(block), QStringLiteral("before"));
+    QVERIFY2(window->conversationPane()->editingBlock() == block,
+             "a stale revision closed the editor and discarded the text");
+    QCOMPARE(window->conversationPane()->body()->editingText(), QStringLiteral("my version"));
+}
+
+void TestShell::aLateStaleRevisionReopensTheEditorAgainstTheReloadedRevision()
+{
+    // The stage-2 shape. The editor is closed when the edit is sent — an edit is not
+    // optimistic — and the host answers later. A handler that only runs for pending
+    // paragraphs never hears it, and the paragraph is gone with no one told.
+    WritableShell shell;
+    shell.transport.answerAtAll = false;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("before")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId block = view.threads[0].blocks[0].id;
+    window->conversationPane()->beginEditing(block);
+    window->conversationPane()->commitEdit(block, QStringLiteral("my version"));
+
+    QVERIFY2(window->conversationPane()->composer()->errorText().isEmpty(),
+             qPrintable(QStringLiteral("an edit still in flight was reported as '%1'")
+                            .arg(window->conversationPane()->composer()->errorText())));
+    QVERIFY2(!window->conversationPane()->editingBlock().has_value(),
+             "an unanswered edit left its editor open; edits are not optimistic");
+    QCOMPARE(window->conversationPane()->displayedBody(block), QStringLiteral("before"));
+
+    // The winning edit is already in the view when the rejection arrives, which is
+    // the usual order: the other person's event is delivered, then our batch is
+    // rejected against it.
+    view.threads[0].blocks[0].body = QStringLiteral("theirs");
+    shell.source.advanceRevision(id, block, Revision{2});
+    shell.source.announceContentChange(id);
+
+    const OperationBatch replayed = shell.transport.submittedBatches.last();
+    shell.transport.acceptEverything = false;
+    shell.transport.rejectWith = {Rejected{Rejected::Reason::StaleRevision, QStringLiteral("stale")}};
+    shell.transport.answerAtAll = true;
+    shell.transport.submit(replayed);
+
+    QVERIFY2(window->conversationPane()->composer()->errorText().contains(QStringLiteral("Someone else")),
+             qPrintable(QStringLiteral("a late stale revision was reported as '%1'")
+                            .arg(window->conversationPane()->composer()->errorText())));
+    QCOMPARE(window->conversationPane()->displayedBody(block), QStringLiteral("theirs"));
+    QVERIFY2(window->conversationPane()->editingBlock() == block,
+             "a late stale revision did not put the editor back");
+    QCOMPARE(window->conversationPane()->body()->editingText(), QStringLiteral("my version"));
+
+    shell.transport.acceptEverything = true;
+    window->conversationPane()->commitEdit(block, QStringLiteral("my version"));
+
+    // `submit` of the replay appends the batch again, so the retry is the last entry
+    // and not the second. The size is a harness fact; the revision is the product one.
+    const auto *retry = std::get_if<ReplaceBody>(&shell.transport.submittedBatches.last().operations.first());
+    QVERIFY2(retry != nullptr, "the retry after a stale revision was not a replace_body");
+    QCOMPARE(retry->expectedRevision, Revision{2});
+    QCOMPARE(retry->body, QStringLiteral("my version"));
+}
+
+void TestShell::aStaleRevisionAdoptsTheNewerRevisionWhenTheViewCatchesUp()
+{
+    // The other order: the rejection arrives while the view still shows the revision
+    // the host just rejected. Opening the editor against that revision would make the
+    // retry stale again. The next re-read is the reload, and it is taken once.
+    WritableShell shell;
+    shell.transport.answerAtAll = false;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("before")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId block = view.threads[0].blocks[0].id;
+    window->conversationPane()->beginEditing(block);
+    window->conversationPane()->commitEdit(block, QStringLiteral("my version"));
+
+    const OperationBatch replayed = shell.transport.submittedBatches.last();
+    shell.transport.acceptEverything = false;
+    shell.transport.rejectWith = {Rejected{Rejected::Reason::StaleRevision, QStringLiteral("stale")}};
+    shell.transport.answerAtAll = true;
+    shell.transport.submit(replayed);
+
+    QVERIFY2(window->conversationPane()->editingBlock() == block,
+             "a stale revision that arrived before the winning edit did not reopen the editor");
+    QCOMPARE(window->conversationPane()->body()->editingText(), QStringLiteral("my version"));
+
+    view.threads[0].blocks[0].body = QStringLiteral("theirs");
+    shell.source.advanceRevision(id, block, Revision{2});
+    shell.source.announceContentChange(id);
+
+    QVERIFY2(window->conversationPane()->editingBlock() == block,
+             "the re-read that delivered the winning edit closed the conflict editor");
+    QCOMPARE(window->conversationPane()->body()->editingText(), QStringLiteral("my version"));
+    QCOMPARE(window->conversationPane()->displayedBody(block), QStringLiteral("theirs"));
+
+    shell.transport.acceptEverything = true;
+    window->conversationPane()->commitEdit(block, QStringLiteral("my version"));
+
+    const auto *retry = std::get_if<ReplaceBody>(&shell.transport.submittedBatches.last().operations.first());
+    QVERIFY2(retry != nullptr, "the retry after the view caught up was not a replace_body");
+    QCOMPARE(retry->expectedRevision, Revision{2});
+}
+
+void TestShell::anOpenEditKeepsTheRevisionItWasOpenedWith()
+{
+    // The exception above is only for the conflict editor. An edit the user still has
+    // open keeps the revision they were shown, even when that block's row is re-read
+    // underneath them. Sending the newer one would claim they had seen it.
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("before")});
+    window->openConversationIn(ConversationId{id});
+
+    const BlockId block = view.threads[0].blocks[0].id;
+    window->conversationPane()->beginEditing(block);
+    window->conversationPane()->body()->setEditingText(QStringLiteral("unsent draft"));
+
+    view.threads[0].blocks[0].body = QStringLiteral("theirs");
+    shell.source.advanceRevision(id, block, Revision{2});
+    shell.source.announceContentChange(id);
+
+    QCOMPARE(window->conversationPane()->body()->editingText(), QStringLiteral("unsent draft"));
+    window->conversationPane()->commitEdit(block, QStringLiteral("unsent draft"));
+
+    const auto *replace = std::get_if<ReplaceBody>(&shell.transport.submittedBatches.last().operations.first());
+    QVERIFY2(replace != nullptr, "an edit open across a re-read submitted something other than replace_body");
+    QCOMPARE(replace->expectedRevision, FirstRevision);
+}
+
+void TestShell::aStaleRevisionCaughtWhileLookingElsewhereIsShownOnReturn()
+{
+    // The answer is not optional, and it is not allowed to land on the wrong wave.
+    // The user switched away before the host rejected the edit. The wave they are
+    // looking at stays as it was; coming back is what shows the conflict.
+    WritableShell shell;
+    shell.transport.answerAtAll = false;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString first = QStringLiteral("00000000000000000000000000000001@waves.local");
+    const QString second = QStringLiteral("00000000000000000000000000000002@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+        summary(QStringLiteral("2"), QStringLiteral("Other"), {QStringLiteral("clinton@waves.local")}, Seq{3}, false),
+    });
+    ConversationView &view = shell.source.setContent(first, {QStringLiteral("before")});
+    shell.source.setContent(second, {QStringLiteral("untouched")});
+    window->openConversationIn(ConversationId{first});
+
+    const BlockId block = view.threads[0].blocks[0].id;
+    window->conversationPane()->beginEditing(block);
+    window->conversationPane()->commitEdit(block, QStringLiteral("my version"));
+
+    window->openConversationIn(ConversationId{second});
+
+    view.threads[0].blocks[0].body = QStringLiteral("theirs");
+    shell.source.advanceRevision(first, block, Revision{2});
+    const OperationBatch replayed = shell.transport.submittedBatches.last();
+    shell.transport.acceptEverything = false;
+    shell.transport.rejectWith = {Rejected{Rejected::Reason::StaleRevision, QStringLiteral("stale")}};
+    shell.transport.answerAtAll = true;
+    shell.transport.submit(replayed);
+
+    QCOMPARE(window->conversationPane()->displayedBody(BlockId{QStringLiteral("00000000-4000-4000-8000-000000000000")}),
+             QStringLiteral("untouched"));
+    QVERIFY2(!window->conversationPane()->composer()->errorText().contains(QStringLiteral("Someone else")),
+             qPrintable(QStringLiteral("a stale edit of another wave was reported here as '%1'")
+                            .arg(window->conversationPane()->composer()->errorText())));
+
+    shell.source.announceContentChange(first);
+    window->openConversationIn(ConversationId{first});
+
+    QVERIFY2(window->conversationPane()->composer()->errorText().contains(QStringLiteral("Someone else")),
+             qPrintable(QStringLiteral("coming back to a stale edit reported '%1'")
+                            .arg(window->conversationPane()->composer()->errorText())));
+    QVERIFY2(window->conversationPane()->editingBlock() == block,
+             "coming back to a stale edit did not reopen the editor");
+    QCOMPARE(window->conversationPane()->body()->editingText(), QStringLiteral("my version"));
+    QCOMPARE(window->conversationPane()->displayedBody(block), QStringLiteral("theirs"));
 }
 
 void TestShell::escapeAbandonsAnEditAndSendsNothing()
@@ -1986,7 +2185,10 @@ void TestShell::aRejectedEditLeavesThePaneShowingWhatTheHostHolds()
 
     const BlockId block{QStringLiteral("00000000-4000-4000-8000-000000000000")};
     window->conversationPane()->beginEditing(block);
+    // Not a stale revision. That one reopens the editor (T-205). This one is a
+    // rejection that does not, and the paragraph on screen stays the host's.
     shell.transport.acceptEverything = false;
+    shell.transport.rejectWith = {Rejected{Rejected::Reason::MalformedPayload, QStringLiteral("no")}};
     window->conversationPane()->commitEdit(block, QStringLiteral("what I hoped for"));
 
     // Not the client's optimistic text. A refused edit rendered as though it had landed is
@@ -1995,6 +2197,10 @@ void TestShell::aRejectedEditLeavesThePaneShowingWhatTheHostHolds()
     QVERIFY2(window->conversationPane()->displayedBody(block) == QStringLiteral("what the host holds"),
              qPrintable(QStringLiteral("after a refused edit the pane shows '%1'")
                             .arg(window->conversationPane()->displayedBody(block))));
+    QVERIFY2(!window->conversationPane()->editingBlock().has_value(),
+             "a rejection that is not a stale revision reopened the editor");
+    QVERIFY2(!window->conversationPane()->composer()->errorText().isEmpty(),
+             "a rejected edit was dropped without being reported");
 }
 
 // ---------------------------------------------------------------------------

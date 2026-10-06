@@ -88,7 +88,8 @@ static ConversationWriter::Submission judge(const QList<OperationOutcome> &outco
             // refusal to be byte-identical regardless of reason, so there is
             // deliberately nothing to render in prose for a refusal; and a client-side
             // sentence about a rejection risks becoming the thing an unauthorised caller
-            // reads. T-205 is where this becomes a human message.
+            // reads. `StaleRevision` is the one the pane phrases itself, from
+            // `lastWasAStaleRevision()`, because a conflict is not a refusal.
             message = QStringLiteral("the host rejected this operation (code %1)")
                           .arg(static_cast<int>(rejected.reason));
             return ConversationWriter::Submission::Refused;

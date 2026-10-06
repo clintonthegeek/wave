@@ -151,9 +151,9 @@ public:
                      Revision expectedRevision,
                      const QString &body);
 
-    /// §4.6's conflict is `Rejected(StaleRevision)` at stage 1, and T-205 turns that
-    /// into something the user is shown rather than a bare refusal. The reason code is
-    /// interpreted here, not in the GUI, because the code is the writer's to read.
+    /// §4.6's conflict is `Rejected(StaleRevision)`. The pane turns that into the
+    /// conflict the user resolves; this flag is how it tells a stale revision from
+    /// every other rejection. The reason code is read here because it is the writer's.
     bool lastWasAStaleRevision() const { return m_lastWasStaleRevision; }
 
     /// §4.2: `conversation.rename { title }`.

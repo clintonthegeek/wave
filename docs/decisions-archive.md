@@ -2178,3 +2178,51 @@ Withdrawing from the signal and from `commitReply` both is how a synchronous acc
 **`submission()` stays `InFlight` after a late accept.** The header says the answer arrives on
 `submitted`. Waiting on the enum times out on a writer that has already been told. The first
 run of the gate did exactly that, against a host that held the create event.
+
+## 2026-10-06 — T-205: a stale revision tells the user, and their text comes back
+
+§4.6's conflict is one block. The host rejects the second `ReplaceBody` with
+`StaleRevision`. T-105 already said so, in a sentence that was false: "your text is still
+in the conversation below." The edit had been rejected. The paragraph on screen was the
+host's, and the user's words were gone.
+
+The edit is remembered and not rendered. Editing stays non-optimistic, which is T-105's
+decision and still the right one: painting the hoped-for sentence over the host's is the
+confusion a conflict exists to avoid. The record is the block, the revision that was sent,
+and the body. One editor, so one record.
+
+`submitted` and `submissionFailed` carry a conversation and no batch id, and the first
+synchronous rejection does not emit at all — `m_lastSubmission` is still `Refused`, so the
+writer reports that one through the return value. `commitEdit` handles that return.
+`lastWasAStaleRevision()` is set before the signal, so a late answer, which does emit, is
+the same function. An empty reason drops the record. A stale one reopens the editor with
+the user's text and says "Someone else changed this block first."
+
+The revision the retry sends is the one the view holds when the editor reopens. If the
+winning edit is already folded, that is the new revision and the retry can land. If the
+rejection arrived first, the view still names the revision the host just rejected, and the
+next re-read adopts the newer one, once. A normal editor never does this. Its revision is
+what the user was shown when they opened it, and a re-read of that block underneath them
+does not move it — `anOpenEditKeepsTheRevisionItWasOpenedWith` is the test that pins that.
+
+An answer for a wave that is not on screen does not write on the one that is. A stale edit
+in that position is kept and shown when its wave is opened again. The composer clears its
+error whenever its conversation id changes, so that sentence has to be set after the
+composer is told which wave this is. Any other settlement of an edit, while its wave is
+closed, is dropped: there is nobody to tell without disturbing the open one.
+
+A rejection that is not `StaleRevision` still leaves the host's paragraph and does not
+reopen the editor. `StaleRevision` is the conflict. The others are the host saying the
+operation was bad, and putting the draft back would dress that up as a merge.
+
+The signal still cannot say which in-flight submission it is settling. A stale edit is
+taken to be the edit when one is remembered, and an optimistic paragraph waiting beside it
+is left alone. The other way round — some other answer arriving first — can still be
+attributed to the wrong record. That is the same limit the reply path already has, and the
+writer's signal was left as it is.
+
+Validation: dev `ctest` 13/13, `tst_shell` 176 QtTest results (four new). Release `wave`
+and `wave-server` build.
+
+What this does not do: T-206, the read-path disclosure, and T-207, membership discovery
+and the subscribe backfill. Neither was touched.

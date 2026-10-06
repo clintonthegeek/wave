@@ -5,10 +5,10 @@ has never been that — see § Trim at the bottom, which is the one thing here I
 
 ## Current focus
 
-**Stage 2, T-204 done. Next: T-205** (a stale revision tells the user). The stage-2 gate passed:
-two windows, one shared conversation, an edit and a reply both ways, against one `wave.db`,
-driven twice and diffed, with `tst_optimistic` clean under ASan. `wave-server listen` is what
-those windows talk to. 13/13 ctest. Counts are a snapshot, not a claim.
+**Stage 2, T-205 done. Next: T-206** (a non-member must not be able to read a conversation).
+A stale edit tells the user and puts their text back in the editor against the reloaded
+revision; the paragraph on screen stays the host's, and edits stay non-optimistic. 13/13 ctest.
+Counts are a snapshot, not a claim.
 
 ## Decisions in force
 

@@ -417,9 +417,16 @@ never passed it and is gone.
   history hash**, so a forked client re-downloads the whole conversation on every reconnect and
   discards it, rather than being told once that the two ends disagree. It fails closed, so it is
   not a disclosure — but it is silent and it is wasted bandwidth.
-- [ ] **T-205 — Conflict handling.**
+- [x] **T-205 — Conflict handling.** **Done 2026-10-06.**
   Stale `expected_revision` → reject and reload, or show the conflict. Crude is
   fine. Notifying the user is not optional.
+  *Done:* the pane remembers the edit and does not render it. `StaleRevision` tells
+  the user and puts their text back in the editor, aimed at the revision the view
+  holds now. If the winning edit has not folded yet, the next re-read adopts that
+  revision once. An edit that is still being typed keeps the revision it was opened
+  with. A late rejection is reported; one that arrives while another wave is open is
+  shown when its wave comes back. A rejection that is not a stale revision leaves
+  the host's paragraph and does not reopen the editor.
 - [ ] **T-206 — Server-side ACL enforcement.**
   A user not in the participant set receives nothing. This is the first place the
   security property is actually testable — see T-601.
@@ -436,8 +443,8 @@ never passed it and is gone.
   of band, and the subscribe path quotes §9.1's hash like `handleRequest` does.
 
 **Stage 2 gate: PASSED 2026-10-06.** Two windows, one shared conversation, edits both ways,
-against a real `wave.db`, driven twice and diffed. The transcript is in the archive. T-205 is
-next; the gate's "crude conflict" is that task, and it was not part of this run.
+against a real `wave.db`, driven twice and diffed. The transcript is in the archive. T-205,
+the gate's crude conflict, is done. T-206 is next.
 
 ## Stage 3 — Live typing illusion
 

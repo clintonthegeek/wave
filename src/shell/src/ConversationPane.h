@@ -312,11 +312,22 @@ private:
     /// that was rendered — not from a counter, and not from a revision the widget
     /// invented. A default of `NoRevision` here would be a client asserting the block
     /// does not exist, and the host would correctly reject it.
+    ///
+    /// A re-read does not move this. The editor was opened against one revision, and
+    /// sending a later one would be claiming the user had seen text they had not.
+    /// The one exception is `m_adoptEditingRevision`: a conflict editor opened before
+    /// the winning edit had reached the view, which adopts the newer revision once.
     std::optional<Revision> m_editingRevision;
 
     /// The block being edited, or nothing. Present so a test can assert that an editor
     /// is open, and so a re-render knows there is one to close.
     std::optional<BlockId> m_editing;
+
+    /// True only for the editor T-205 reopened after `StaleRevision`, and only while
+    /// that editor is still aimed at the revision the host just rejected. The next
+    /// view that carries a different revision for the same block adopts it, once.
+    /// A normal edit never sets this.
+    bool m_adoptEditingRevision = false;
 
     void buildUi();
     void showNothing();
@@ -339,6 +350,11 @@ private:
     /// The revision the open view holds for `block`, or nothing when the block is not on
     /// screen. §4.6's `expected_revision` comes from here and nowhere else.
     std::optional<Revision> revisionFor(const BlockId &block) const;
+
+    /// §4.6: the host rejected `expected` as stale. The block on screen stays the
+    /// host's. The editor comes back with `body`, aimed at whatever revision the view
+    /// holds now, so a retry is not sent against the revision that just failed.
+    void presentStaleEdit(const BlockId &block, Revision expected, const QString &body);
 
     /// A submission for `conversation` has been answered. Withdraws the optimistic
     /// block and reports `reason`, or clears the error when it is empty.
@@ -411,6 +427,27 @@ private:
         QString body;
     };
     QHash<QString, QList<PendingReply>> m_pendingReplies;
+
+    /// An edit that has been sent and not yet settled, keyed by conversation.
+    ///
+    /// Not rendered. An edit is not optimistic: the paragraph on screen stays the one
+    /// the host holds, and this record exists so a late answer can still tell the user
+    /// and hand their text back. One editor, so one entry.
+    struct PendingEdit
+    {
+        BlockId block;
+        Revision expected;
+        QString body;
+    };
+    QHash<QString, PendingEdit> m_pendingEdits;
+
+    /// A stale edit whose answer arrived while its conversation was not on screen.
+    ///
+    /// Shown when that conversation is opened again. Dropping it would make the
+    /// notification optional, which is the thing T-205 exists to forbid, and showing
+    /// it over the conversation the user is looking at is the bug the early return
+    /// below is there to prevent.
+    QHash<QString, PendingEdit> m_unseenStaleEdits;
 
     std::optional<BlockId> m_replyingTo;
     std::optional<BlockId> m_insertingBelow;

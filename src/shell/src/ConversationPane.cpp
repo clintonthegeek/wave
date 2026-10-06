@@ -331,6 +331,18 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
     // keep in step with the view.
     renderBody();
 
+    // A conflict editor opened before the winning edit was in the view is still aimed
+    // at the revision the host rejected. This re-read is the reload. It moves the
+    // revision once, and only then: a later re-read must not retarget an editor the
+    // user is now typing into, any more than it would a normal one.
+    if (m_adoptEditingRevision && m_atHead && m_editing) {
+        const std::optional<Revision> now = revisionFor(*m_editing);
+        if (now.has_value() && (!m_editingRevision.has_value() || *now != *m_editingRevision)) {
+            m_editingRevision = now;
+            m_adoptEditingRevision = false;
+        }
+    }
+
     // Off the head the document is read-only, before the composer is offered: a
     // `ConversationComposer` with a conversation id is an invitation to append, and an append
     // against a historical view is a lost paragraph rather than a conflict.
@@ -345,6 +357,15 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
     m_composer->setAtHead(m_atHead);
     m_composer->setConversation(appendable);
     m_stack->setCurrentWidget(m_openPage);
+
+    // After the composer is told which conversation this is. `setConversation` on the
+    // composer clears its error when the id changes, and this is the sentence that
+    // must survive that. The body is already the new view, so the editor aims at the
+    // revision now on screen.
+    if (m_unseenStaleEdits.contains(m_view->id.value)) {
+        const PendingEdit edit = m_unseenStaleEdits.take(m_view->id.value);
+        presentStaleEdit(edit.block, edit.expected, edit.body);
+    }
 }
 
 void ConversationPane::setWriter(ConversationWriter *writer)
@@ -383,8 +404,18 @@ void ConversationPane::onSubmissionResolved(const ConversationId &conversation, 
     // Only for the conversation on screen. An answer about a wave the user has since
     // closed must not clear a pending block belonging to the one they are looking at —
     // which is the same class of bug as a selection following a row.
-    if (!m_view.has_value() || m_view->id != conversation)
+    if (!m_view.has_value() || m_view->id != conversation) {
+        // Not this screen. A stale edit is kept until its conversation is opened;
+        // any other settlement of that edit is over, and there is no one to tell
+        // without writing on the wave they are looking at.
+        if (m_pendingEdits.contains(conversation.value)) {
+            if (m_writer && m_writer->lastWasAStaleRevision())
+                m_unseenStaleEdits.insert(conversation.value, m_pendingEdits.take(conversation.value));
+            else
+                m_pendingEdits.remove(conversation.value);
+        }
         return;
+    }
 
     // Contributions and replies are both optimistic, and a late answer withdraws both.
     // Checking only `m_pending` left a reply on screen after the host had accepted it:
@@ -393,8 +424,28 @@ void ConversationPane::onSubmissionResolved(const ConversationId &conversation, 
     const QString key = conversation.value;
     const bool hadContribution = m_pending.contains(key) && !m_pending.value(key).isEmpty();
     const QList<PendingReply> replies = m_pendingReplies.value(key);
-    if (!hadContribution && replies.isEmpty())
+    const bool hadEdit = m_pendingEdits.contains(key);
+
+    // `StaleRevision` is an edit's answer (§4.6). It is not the answer to a paragraph
+    // still waiting, and withdrawing that paragraph here would drop a block the host
+    // has not spoken about. The flag is set in the writer before this signal.
+    if (hadEdit && m_writer && m_writer->lastWasAStaleRevision()) {
+        const PendingEdit edit = m_pendingEdits.take(key);
+        presentStaleEdit(edit.block, edit.expected, edit.body);
         return;
+    }
+
+    if (!hadContribution && replies.isEmpty()) {
+        if (!hadEdit)
+            return;
+
+        // The edit was the only thing in flight, so this answer is its answer.
+        // Applied drops the record. Anything else is said out loud: a late rejection
+        // used to return at the top of this function, and the paragraph was gone.
+        m_pendingEdits.remove(key);
+        m_composer->reportError(reason);
+        return;
+    }
 
     if (hadContribution)
         m_pending.remove(key);
@@ -414,12 +465,32 @@ void ConversationPane::onSubmissionResolved(const ConversationId &conversation, 
         m_replyingTo = replies.first().anchor;
     }
 
-    // The host said no, and nothing is restored into the composer: at stage 2 the
-    // paragraph was already cleared from the field on submission, so there is no text to
-    // put back. That is a deliberate limitation of optimistic UI and is recorded rather
-    // than papered over — T-205 is the task that makes a refusal recoverable, because
-    // until then there is nothing to recover *from*.
+    // A refused contribution is not put back into the composer. The field was cleared
+    // when it was sent, and the text now lives only in the optimistic copy this
+    // function just withdrew. A refused *reply* is the case restored above, because
+    // it still knows its anchor.
     m_composer->reportError(reason);
+}
+
+void ConversationPane::presentStaleEdit(const BlockId &block, Revision expected, const QString &body)
+{
+    // `beginEditing` reads the revision the view holds *now*. If the winning edit has
+    // already folded, that is the revision a retry must send. If it has not, the view
+    // still names `expected`, and `m_adoptEditingRevision` takes the newer one from
+    // the next re-read — once, and only for this editor.
+    beginEditing(block);
+    const bool opened = m_editing.has_value() && *m_editing == block;
+    if (opened)
+        m_body->setEditingText(body);
+    m_adoptEditingRevision = opened && m_editingRevision.has_value() && *m_editingRevision == expected;
+
+    // The block underneath is still the host's text. Saying the user's words are
+    // "in the conversation below" was the stage-1 sentence, and it was false: the
+    // edit was rejected. The words are in the editor, when the editor could open.
+    m_composer->reportError(opened
+                                ? i18n("Someone else changed this block first. Nothing was overwritten. "
+                                       "Your text is back in the editor.")
+                                : i18n("Someone else changed this block first. Nothing was overwritten."));
 }
 
 std::optional<Revision> ConversationPane::revisionFor(const BlockId &block) const
@@ -442,6 +513,10 @@ std::optional<Revision> ConversationPane::revisionFor(const BlockId &block) cons
 
 void ConversationPane::beginEditing(const BlockId &block)
 {
+    // A fresh editor is aimed at the revision taken below, not at a conflict's
+    // one-shot reload. `presentStaleEdit` sets the flag again after this returns.
+    m_adoptEditingRevision = false;
+
     if (!m_atHead)
         return;
 
@@ -481,6 +556,7 @@ void ConversationPane::cancelEdit(const BlockId &)
 {
     m_editing.reset();
     m_editingRevision.reset();
+    m_adoptEditingRevision = false;
 }
 
 void ConversationPane::commitEdit(const BlockId &block, const QString &body)
@@ -494,21 +570,36 @@ void ConversationPane::commitEdit(const BlockId &block, const QString &body)
                                                            : std::nullopt;
     m_editing.reset();
     m_editingRevision.reset();
+    m_adoptEditingRevision = false;
 
     if (!m_writer || !conversation.has_value() || !revision.has_value()) {
         m_composer->reportError(i18n("That edit could not be sent, so it was not applied."));
         return;
     }
 
-    if (!m_writer->replaceBody(*conversation, block, *revision, body)) {
-        // §4.6's conflict, at stage 1, is a rejection with no negotiation: the honest
-        // report is *why*, and T-205 is what turns it into a conflict the user can resolve.
-        // Nothing is re-rendered, so the pane still shows what the host holds — which is
-        // the thing the user has to decide about.
-        m_composer->reportError(m_writer->lastWasAStaleRevision()
-                                   ? i18n("Someone else changed this block first. Nothing was overwritten; "
-                                          "your text is still in the conversation below.")
-                                   : m_writer->lastError());
+    // Remembered before the submit. A synchronous host answers inside `replaceBody`,
+    // and the signal handler is what presents the conflict in that case when the
+    // writer emits one. The first synchronous rejection does not emit — `submission()`
+    // is how that one is reported — so the record has to be here for both shapes.
+    // It is not rendered. The paragraph stays what the host holds.
+    m_pendingEdits.insert(conversation->value, PendingEdit{block, *revision, body});
+
+    const bool accepted = m_writer->replaceBody(*conversation, block, *revision, body);
+
+    // `submitted` / `submissionFailed` may already have consumed the record.
+    if (!m_pendingEdits.contains(conversation->value))
+        return;
+
+    if (m_writer->submission() == ConversationWriter::Submission::InFlight)
+        return;
+
+    const PendingEdit edit = m_pendingEdits.take(conversation->value);
+    if (m_writer->lastWasAStaleRevision()) {
+        presentStaleEdit(edit.block, edit.expected, edit.body);
+        return;
+    }
+    if (!accepted || m_writer->submission() != ConversationWriter::Submission::Applied) {
+        m_composer->reportError(m_writer->lastError());
         return;
     }
 
@@ -998,6 +1089,7 @@ void ConversationPane::renderBody()
         m_body->renderThreads({});
         m_editing.reset();
         m_editingRevision.reset();
+        m_adoptEditingRevision = false;
         m_replyingTo.reset();
         m_insertingBelow.reset();
         return;
@@ -1066,6 +1158,7 @@ void ConversationPane::renderBody()
         } else {
             m_editing.reset();
             m_editingRevision.reset();
+            m_adoptEditingRevision = false;
         }
     } else if (draft.kind == OpenDraft::Kind::Reply) {
         if (m_body->startReplying(draft.id)) {
@@ -1169,6 +1262,7 @@ void ConversationPane::showNothing()
     m_body->cancelInserting();
     m_editing.reset();
     m_editingRevision.reset();
+    m_adoptEditingRevision = false;
     m_replyingTo.reset();
     m_insertingBelow.reset();
 
