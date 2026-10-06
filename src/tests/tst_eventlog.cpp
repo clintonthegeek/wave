@@ -111,6 +111,33 @@ QList<OperationOutcome> submit(LocalTransport &transport, const OperationBatch &
     return captured;
 }
 
+/// The projection as of the log's head, read the way every other test here reads it:
+/// `ConversationProjection::replayTo`. There is no `EventStore::projectionFor` — a test that
+/// wanted "the host's current view" through the store would be reaching for a live projection the
+/// store does not own, and the first draft of these tests did exactly that and did not compile.
+ProjectionState hostState(const EventStore &store, const ConversationId &conversation)
+{
+    return ConversationProjection::replayTo(store, conversation, store.lastSeq(conversation));
+}
+
+/// A conversation with **two live root blocks, both at revision 1**.
+///
+/// Built here rather than reusing `buildRepresentativeConversation`, whose block 2 is an inline
+/// reply that the fixture tombstones — so editing it there would be `BlockDeleted` and every
+/// revision assertion would then be about the wrong reason. Revision tests need a revision to be
+/// predictable, which means a fixture whose revision numbers are obvious by inspection.
+bool seedTwoLiveBlocksAtRevisionOne(LocalTransport &transport, const ConversationId &conversation)
+{
+    const QList<OperationOutcome> outcomes =
+        submit(transport, OperationBatch::create(conversation,
+                                                 {Operation{createPayload(conversation, QStringLiteral("Revisions"))},
+                                                  Operation{insertPayload(blockFor(1), ThreadId{QStringLiteral("root")},
+                                                                           std::nullopt, QStringLiteral("one"))},
+                                                  Operation{insertPayload(blockFor(2), ThreadId{QStringLiteral("root")},
+                                                                           std::nullopt, QStringLiteral("two"))}}));
+    return outcomes.size() == 3 && std::holds_alternative<Applied>(outcomes.last());
+}
+
 /// Every row of every projection table, ordered, as comparable text.
 ///
 /// Byte-identical output across a rebuild is spec §11's first checklist item and
@@ -292,6 +319,15 @@ private slots:
     void batchValidatesIndependentlyAndCommitsAllOrNothing();
     void moveReordersWithinAThread();
     void moveRefusesACycle();
+
+    // Revisions (§4.6, T-203)
+    void aReplaceBodyPayloadCannotCarryAChosenRevision();
+    void aHostAssignsTheRevisionAndTheClientOnlyClaimsTheExpectedOne();
+    void anInventedExpectedRevisionIsRejectedAndLeavesTheLogAlone();
+    void twoEditsToDifferentBlocksBothApply();
+    void twoEditsToTheSameBlockProduceExactlyOneWinner();
+    void revisionIsStrictlyIncreasingAcrossAnInversion();
+    void noTwoEventsInAConversationShareASeq();
 
     // Refusal (§7.3)
     void refusalIsByteIdenticalRegardlessOfReason();
@@ -1333,6 +1369,304 @@ std::nullopt)},
         ConversationProjection::replayTo(store, m_conversation, store.lastSeq(m_conversation));
     QVERIFY2(state.block(blockFor(1)) == nullptr, "state.block(blockFor(1)) == nullptr must hold");
     QVERIFY2(state.block(blockFor(3)) == nullptr, "state.block(blockFor(3)) == nullptr must hold");
+}
+
+// ---------------------------------------------------------------------------
+// Revisions (§4.6, T-203)
+//
+// §4.6 calls `revision` "a per-block counter incremented by each body replacement", and the
+// host does the incrementing. These are the properties stage 2 needs and stage 1 had no reason
+// to state: that a client cannot choose a revision, that a false claim about the previous one is
+// a rejection rather than an accommodation, and that concurrency is per *block*.
+// ---------------------------------------------------------------------------
+
+void tst_eventlog::aReplaceBodyPayloadCannotCarryAChosenRevision()
+{
+    // **Structural, and pinned so it stays structural.** §4.6's payload is `block_id`, `body`,
+    // `body_format` and `expected_revision` — and nothing else. There is no field for the new
+    // revision, so a client cannot supply one: not by mistake, and not by a later change either.
+    //
+    // Adding one would be a protocol amendment, and an alarming one: it would let two clients
+    // name the same revision for different bodies, which is the exact collision
+    // `expected_revision` exists to detect. So the member list is asserted rather than trusted.
+    const QByteArray payload = Canonical::payloadBytes(
+        Operation{ReplaceBody{blockFor(1), Revision{3}, QStringLiteral("edited"), BodyFormat::textPlain()}});
+
+    for (const QByteArray &member : {QByteArrayLiteral("\"block_id\""),
+                                     QByteArrayLiteral("\"body\""),
+                                     QByteArrayLiteral("\"body_format\""),
+                                     QByteArrayLiteral("\"expected_revision\"")}) {
+        QVERIFY2(payload.contains(member),
+                 qPrintable(QStringLiteral("the payload no longer carries %1, so §4.6's payload "
+                                           "shape changed and the spec needs amending")
+                                .arg(QString::fromUtf8(member))));
+    }
+
+    // Specifically: no member named exactly `revision`. `expected_revision` is a claim about the
+    // past and is legitimate; a bare `revision` would be a claim about the future.
+    QVERIFY2(!payload.contains(QByteArrayLiteral("\"revision\":")),
+             "the payload now carries a `revision` member, so a client can name the revision the "
+             "host will assign — that breaks §4.6 and is a protocol amendment");
+}
+
+void tst_eventlog::aHostAssignsTheRevisionAndTheClientOnlyClaimsTheExpectedOne()
+{
+    // A store of this test's own, the way every other test here does it: `m_store` is a
+    // member that this suite never assigns, and reaching for it looks like the store is
+    // shared when it is not there at all.
+    const QString path = m_dir.filePath(QStringLiteral("revision-assigned.db"));
+    EventStore *storePtr = openStore(path);
+    QVERIFY2(storePtr != nullptr, "cannot open a store to test revisions in");
+    std::unique_ptr<EventStore> storeOwner(storePtr);
+    EventStore &store = *storeOwner;
+
+    LocalTransport transport(store);
+    transport.setActor(m_alice);
+    QVERIFY(seedTwoLiveBlocksAtRevisionOne(transport, m_conversation));
+    QCOMPARE(hostState(store, m_conversation).block(blockFor(1))->revision, FirstRevision);
+
+    // The client says what it believed (1); the host says what happened (2).
+    QVERIFY(std::holds_alternative<Applied>(
+        submit(transport, OperationBatch::create(m_conversation,
+                                                 {Operation{ReplaceBody{blockFor(1), Revision{1},
+                                                                           QStringLiteral("second"),
+                                                                           BodyFormat::textPlain()}}}))
+            .first()));
+    QCOMPARE(hostState(store, m_conversation).block(blockFor(1))->revision, Revision{2});
+
+    // And again: the claim advances with the host, one higher each time. If the host had ever
+    // derived the new revision from the client's claim, this would hold — which is why the
+    // payload test above is the one that matters and this one is the sanity check.
+    QVERIFY(std::holds_alternative<Applied>(
+        submit(transport, OperationBatch::create(m_conversation,
+                                                 {Operation{ReplaceBody{blockFor(1), Revision{2},
+                                                                           QStringLiteral("third"),
+                                                                           BodyFormat::textPlain()}}}))
+            .first()));
+    QCOMPARE(hostState(store, m_conversation).block(blockFor(1))->revision, Revision{3});
+    QCOMPARE(hostState(store, m_conversation).block(blockFor(1))->body,
+             QStringLiteral("third"));
+}
+
+void tst_eventlog::anInventedExpectedRevisionIsRejectedAndLeavesTheLogAlone()
+{
+    // A store of this test's own, the way every other test here does it: `m_store` is a
+    // member that this suite never assigns, and reaching for it looks like the store is
+    // shared when it is not there at all.
+    const QString path = m_dir.filePath(QStringLiteral("revision-invented.db"));
+    EventStore *storePtr = openStore(path);
+    QVERIFY2(storePtr != nullptr, "cannot open a store to test revisions in");
+    std::unique_ptr<EventStore> storeOwner(storePtr);
+    EventStore &store = *storeOwner;
+
+    LocalTransport transport(store);
+    transport.setActor(m_alice);
+    QVERIFY(seedTwoLiveBlocksAtRevisionOne(transport, m_conversation));
+
+    const Seq before = store.lastSeq(m_conversation);
+    const QString bodyBefore =
+        hostState(store, m_conversation).block(blockFor(1))->body;
+
+    // A client claiming a revision nobody ever reached. This is the collision `expected_revision`
+    // exists to prevent: if the host accommodated it, this edit and the next honest one would
+    // both be "revision 999".
+    const QList<OperationOutcome> outcomes =
+        submit(transport, OperationBatch::create(m_conversation,
+                                                 {Operation{ReplaceBody{blockFor(1), Revision{999},
+                                                                           QStringLiteral("from the future"),
+                                                                           BodyFormat::textPlain()}}}));
+
+    const auto *rejected = std::get_if<Rejected>(&outcomes.first());
+    QVERIFY2(rejected != nullptr,
+             "an invented expected_revision was accepted, so two clients can name the same "
+             "revision for different content");
+    QCOMPARE(rejected->reason, Rejected::Reason::StaleRevision);
+
+    QVERIFY2(store.lastSeq(m_conversation) == before,
+             "a rejected batch still advanced the log, so a refused edit left a sequence number "
+             "behind");
+    QCOMPARE(hostState(store, m_conversation).block(blockFor(1))->body, bodyBefore);
+    QCOMPARE(hostState(store, m_conversation).block(blockFor(1))->revision, FirstRevision);
+}
+
+void tst_eventlog::twoEditsToDifferentBlocksBothApply()
+{
+    // A store of this test's own, the way every other test here does it: `m_store` is a
+    // member that this suite never assigns, and reaching for it looks like the store is
+    // shared when it is not there at all.
+    const QString path = m_dir.filePath(QStringLiteral("revision-different.db"));
+    EventStore *storePtr = openStore(path);
+    QVERIFY2(storePtr != nullptr, "cannot open a store to test revisions in");
+    std::unique_ptr<EventStore> storeOwner(storePtr);
+    EventStore &store = *storeOwner;
+
+    LocalTransport transport(store);
+    transport.setActor(m_alice);
+    QVERIFY(seedTwoLiveBlocksAtRevisionOne(transport, m_conversation));
+
+    // `revision` is per **block**, deliberately distinct from `seq` (spec §1.1's table). Two
+    // people editing two different paragraphs is not a conflict at all, and treating it as one
+    // would be both the more popular implementation and the wrong one: it rejects legitimate
+    // simultaneous work, which is the cost Wave paid for years.
+    const QList<OperationOutcome> outcomes =
+        submit(transport, OperationBatch::create(m_conversation,
+                                                 {Operation{ReplaceBody{blockFor(1), Revision{1},
+                                                                           QStringLiteral("one edited"),
+                                                                           BodyFormat::textPlain()}},
+                                                  Operation{ReplaceBody{blockFor(2), Revision{1},
+                                                                           QStringLiteral("two edited"),
+                                                                           BodyFormat::textPlain()}}}));
+
+    QCOMPARE(outcomes.size(), 2);
+    for (const OperationOutcome &outcome : outcomes) {
+        QVERIFY2(std::holds_alternative<Applied>(outcome),
+                 "two edits to different blocks in one batch conflicted with each other, so the "
+                 "conflict unit is not the block");
+    }
+    QCOMPARE(hostState(store, m_conversation).block(blockFor(2))->body,
+             QStringLiteral("two edited"));
+}
+
+void tst_eventlog::twoEditsToTheSameBlockProduceExactlyOneWinner()
+{
+    // A store of this test's own, the way every other test here does it: `m_store` is a
+    // member that this suite never assigns, and reaching for it looks like the store is
+    // shared when it is not there at all.
+    const QString path = m_dir.filePath(QStringLiteral("revision-same.db"));
+    EventStore *storePtr = openStore(path);
+    QVERIFY2(storePtr != nullptr, "cannot open a store to test revisions in");
+    std::unique_ptr<EventStore> storeOwner(storePtr);
+    EventStore &store = *storeOwner;
+
+    LocalTransport transport(store);
+    transport.setActor(m_alice);
+    QVERIFY(seedTwoLiveBlocksAtRevisionOne(transport, m_conversation));
+
+    // Two clients, both holding revision 1, both submitting. The second must lose — and must be
+    // *told*, because T-205 is the task that shows the user.
+    QVERIFY(std::holds_alternative<Applied>(
+        submit(transport, OperationBatch::create(m_conversation,
+                                                 {Operation{ReplaceBody{blockFor(1), Revision{1},
+                                                                           QStringLiteral("clinton wins"),
+                                                                           BodyFormat::textPlain()}}}))
+            .first()));
+
+    const QList<OperationOutcome> losers =
+        submit(transport, OperationBatch::create(m_conversation,
+                                                 {Operation{ReplaceBody{blockFor(1), Revision{1},
+                                                                           QStringLiteral("sam loses"),
+                                                                           BodyFormat::textPlain()}}}));
+
+    const auto *rejected = std::get_if<Rejected>(&losers.first());
+    QVERIFY2(rejected != nullptr,
+             "a second edit to the same block at the same revision applied, so two clients "
+             "overwrote each other and the loser was never told");
+    QCOMPARE(rejected->reason, Rejected::Reason::StaleRevision);
+    QCOMPARE(hostState(store, m_conversation).block(blockFor(1))->body,
+             QStringLiteral("clinton wins"));
+}
+
+void tst_eventlog::revisionIsStrictlyIncreasingAcrossAnInversion()
+{
+    // A store of this test's own, the way every other test here does it: `m_store` is a
+    // member that this suite never assigns, and reaching for it looks like the store is
+    // shared when it is not there at all.
+    const QString path = m_dir.filePath(QStringLiteral("revision-inversion.db"));
+    EventStore *storePtr = openStore(path);
+    QVERIFY2(storePtr != nullptr, "cannot open a store to test revisions in");
+    std::unique_ptr<EventStore> storeOwner(storePtr);
+    EventStore &store = *storeOwner;
+
+    LocalTransport transport(store);
+    transport.setActor(m_alice);
+    QVERIFY(seedTwoLiveBlocksAtRevisionOne(transport, m_conversation));
+
+    QVERIFY(std::holds_alternative<Applied>(
+        submit(transport, OperationBatch::create(m_conversation,
+                                                 {Operation{ReplaceBody{blockFor(1), Revision{1},
+                                                                           QStringLiteral("edited"),
+                                                                           BodyFormat::textPlain()}}}))
+            .first()));
+    const Revision afterEdit = hostState(store, m_conversation).block(blockFor(1))->revision;
+    QCOMPARE(afterEdit, Revision{2});
+
+    Event theEdit;
+    bool found = false;
+    for (const Event &event : store.eventsAfter(m_conversation, NoSeq)) {
+        if (event.type() == OperationType::ReplaceBody) {
+            theEdit = event;
+            found = true;
+        }
+    }
+    QVERIFY2(found, "the edit is not in the log, so there is nothing to invert");
+
+    const InversionOutcome inversion = Inverter::invert(theEdit, store);
+    QCOMPARE(inversion.result, InverseResult::Applied);
+
+    QVERIFY(std::holds_alternative<Applied>(
+        submit(transport, OperationBatch::create(m_conversation, {inversion.inverse})).first()));
+
+    const Revision afterInversion = hostState(store, m_conversation).block(blockFor(1))->revision;
+
+    // The inversion test already asserts `revision` does not go *backwards*. This asserts it went
+    // *forwards*, which is stronger and is what §4.6's MUST NOT protects: a counter left at 2
+    // after an edit was undone would let that edit's own number be minted again by somebody else,
+    // which is precisely the collision `expected_revision` is for.
+    QVERIFY2(afterInversion.value > afterEdit.value,
+             qPrintable(QStringLiteral("the inversion left revision at %1 instead of advancing it "
+                                       "past %2, so the same revision number can be minted twice "
+                                       "for different content")
+                            .arg(afterInversion.value)
+                            .arg(afterEdit.value)));
+    QCOMPARE(hostState(store, m_conversation).block(blockFor(1))->body,
+             QStringLiteral("one"));
+}
+
+void tst_eventlog::noTwoEventsInAConversationShareASeq()
+{
+    const QString path = m_dir.filePath(QStringLiteral("revision-uniqueseq.db"));
+    EventStore *storePtr = openStore(path);
+    QVERIFY2(storePtr != nullptr, "cannot open a store to test revisions in");
+    std::unique_ptr<EventStore> storeOwner(storePtr);
+    EventStore &store = *storeOwner;
+
+    LocalTransport transport(store);
+    transport.setActor(m_alice);
+    QVERIFY(seedTwoLiveBlocksAtRevisionOne(transport, m_conversation));
+
+    for (int i = 0; i < 4; ++i) {
+        // Each claim reads the *current* revision, so every batch here is honest and all four
+        // apply. A `seq` collision between them would mean two writers got the same number, which
+        // is the "single writer" half of T-203 and the reason `Seq` is host-assigned at all.
+        const QList<OperationOutcome> outcomes =
+            submit(transport, OperationBatch::create(m_conversation,
+                                                     {Operation{ReplaceBody{
+                                                          blockFor(1),
+                                                          hostState(store, m_conversation)
+                                                              .block(blockFor(1))
+                                                              ->revision,
+                                                          QStringLiteral("edit %1").arg(i),
+                                                          BodyFormat::textPlain()}}}));
+        QVERIFY(std::holds_alternative<Applied>(outcomes.first()));
+    }
+
+    // Uniqueness checked **once over the finished log**, not per round. The first version rebuilt
+    // a `QSet` scan on every iteration and re-inserted the previous round's events, so it failed
+    // on the second batch with "seq 1 was assigned twice" — a test that had proved nothing about
+    // the store and everything about itself.
+    QList<Seq> seqs;
+    for (const Event &event : store.eventsAfter(m_conversation, NoSeq))
+        seqs.append(event.seq);
+
+    QCOMPARE(seqs.size(), store.lastSeq(m_conversation).value);
+    for (int i = 0; i < seqs.size(); ++i) {
+        QCOMPARE(seqs.at(i), Seq{i + 1});
+        for (int j = i + 1; j < seqs.size(); ++j) {
+            QVERIFY2(seqs.at(i) != seqs.at(j),
+                     qPrintable(QStringLiteral("seq %1 is used by two events")
+                                    .arg(seqs.at(i).value)));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

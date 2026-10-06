@@ -148,3 +148,45 @@ Also worth carrying forward: `QVERIFY2`'s reason is evaluated even when the asse
 because it is a function argument. `qPrintable(failure->reason)` inside
 `QVERIFY2(!failure.has_value(), …)` aborts on the passing path. That one cost an `initTestCase`
 crash before it cost anything else.
+
+### T-203 — Server-side revision assignment
+
+Monotonic revisions, assigned by the host and by nothing else.
+
+**Most of this already works, which is not the same as most of this being settled.** The
+projection increments `revision` on apply, `applyBatch` runs in a transaction, and the inversion
+test already asserts `revision` never moves backwards. So the risk in T-203 is not a missing
+increment; it is that stage 2's *shape* — several clients, one host — makes three properties
+matter that stage 1 had no reason to care about, and nothing yet says they hold.
+
+**A client cannot choose its revision, and that is structural.** §4.6's `ReplaceBody` payload
+carries `block_id`, `body`, `body_format` and `expected_revision`. There is no field for the new
+revision, so a client cannot supply one — not by mistake, not by extension, not by a future
+field. A test pins the member set for that reason: adding `revision` to the payload would be a
+protocol amendment, and the test is what makes it one loudly rather than quietly.
+
+**`expected_revision` is a claim about the past, and a false one is a collision.** A client that
+sends `expected_revision: 999` must be rejected, not accommodated. This is the property that
+`revision` exists for, and nothing at stage 2 tests it directly.
+
+**Concurrency is per block, not per conversation.** Two clients editing *different* blocks must
+both succeed; two editing the *same* block must produce exactly one `Applied` and one
+`Rejected(StaleRevision)`. The second is the mechanism T-205 will present to a user, so it has to
+be right before there is a UI to be wrong in.
+
+**Done when:** those four hold over a real socket with two logged-in clients, `seq` is unique
+across them, and the revision counter is strictly increasing across an inversion rather than
+merely non-decreasing.
+
+#### What must not be done here
+
+- **Do not make the client write to its own log and then reconcile.** Stage 1's client is the
+  only writer, so it appends locally; stage 2's client must not. The client's local store becomes
+  a cache filled from the host, and that boundary is T-204's work — T-203 states the rule so
+  T-204 cannot quietly ignore it.
+- **Do not turn a stale revision into a refusal.** A rejection implies the actor was entitled to
+  the content (§7.3); a stale revision is a conflict about content the actor was already allowed
+  to see. Making it a refusal would hide the conflict from the very person who has to resolve it.
+- **Do not renumber, rewind, or "fix up" a revision.** §4.6 is a MUST NOT and the reason is
+  stated in the spec: a revision that could move backwards lets two clients later mint the same
+  revision for different content, which is the exact collision `expected_revision` detects.

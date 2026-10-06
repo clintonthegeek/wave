@@ -4,6 +4,7 @@
 #include <QByteArray>
 #include <QMap>
 #include <QString>
+#include <QHash>
 
 #include <compare>
 #include <cstdint>
@@ -316,6 +317,33 @@ QString blockKindId(BlockAttrs::Kind kind);
 // ---------------------------------------------------------------------------
 // Hashing
 // ---------------------------------------------------------------------------
+
+/// `qHash` for any `Counter` — `Seq`, `Revision`, and whatever comes next.
+///
+/// Generic rather than one overload per tag, because a per-tag list is a list to forget: T-203
+/// wanted a `QSet<Seq>` to prove no two events share a sequence number, and the only ways to get
+/// one were to add `Seq` by hand or to stop asserting the thing. Hashing `value` is the whole of
+/// the answer; the tag exists to stop two counters being confused for one another in a
+/// *type*, and it does not need to survive into the hash.
+///
+/// `quint64` because Qt 6 wants a `size_t` and `std::int64_t` is signed — a negative sequence
+/// number is nonsense, but hashing the signed value would be a defined-if-silly result rather
+/// than a compile error, and this file prefers the error.
+///
+/// **`::qHash`, not `qHash`.** Unqualified lookup inside `namespace Wave` finds *this* function
+/// and stops there — it never falls through to the global overloads Qt provides — so the
+/// unqualified call failed to compile with a message about `size_t&` that had nothing to do with
+/// anything I had written.
+///
+/// **`<QHash>`, not `<qhash.h>`.** `tst_seam_independence` allowlists the class headers a seam may
+/// include, and `QHash` is on it while the lowercase C header is not — so the include the build
+/// actually wanted was refused, which is the guard doing its job rather than being an obstacle to
+/// a quiet override.
+template<typename Tag>
+size_t qHash(const Counter<Tag> &counter, size_t seed) noexcept
+{
+    return ::qHash(static_cast<quint64>(counter.value), seed);
+}
 
 /// `qHash` for the identifier types, so they can be keys.
 ///

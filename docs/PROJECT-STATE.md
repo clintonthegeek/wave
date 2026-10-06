@@ -9,9 +9,11 @@ New here: [ONBOARDING.md](ONBOARDING.md).
 their own `server.db`, and a conversation registry with **no table behind it**. It links
 `Wave::Store` — the server now owns the canonical log and writes the same `EventStore` the
 client replays. **Next: T-202**, the WebSocket transport.
-T-202 is done: `wavewire` holds the frame codec and `Wire::WebSocketTransport`, and
-`Server::SocketServer` is the other end. **Next: T-203**, server-side revision assignment.
-12/12 ctest (socket 12, wire 45, server 18, shell 170, store-source 61, event-log 40, foundation
+T-203 is done: revisions are assigned by the host and a client cannot choose one; two clients
+editing one block produce one winner and one told loser, and two clients editing different blocks
+both succeed. **Next: T-204**, optimistic local application — and note the open §3.1 hole on the
+socket's read path above, which T-206 owns.
+12/12 ctest (socket 15, wire 45, server 18, event-log 47, shell 170, store-source 61, foundation
 31, seams 13, mainwindow 6); dev and release both build.
 
 ## Decisions in force
@@ -35,6 +37,11 @@ T-202 is done: `wavewire` holds the frame codec and `Wire::WebSocketTransport`, 
   as the exact bytes `Canonical::payloadBytes` produced, inside a JSON string, and the receiver
   recomputes `event_id` and refuses the frame on a mismatch. A wire format that exists twice is a
   wire format that will differ.
+- **§3.1 is enforced in the store and NOT on the socket's read path.** `visibleSeqFor` answers
+  "not visible" for a non-member and `HostValidator::mayWriteBlocks` refuses one, so writes are
+  refused today. `SocketServer::handleRequest` and `handleSubscribe` check **hosting only**, so
+  an authenticated non-member can pull any conversation this server holds. **That is T-206 and
+  it is a live disclosure**, not a theoretical one. Do not read T-202 as having closed §3.1.
 - **`WaveTransport` reports outcomes by signal, not by return value.** The socket server routes a
   `Resolved` back by `batchId` for that reason; a server that reached for a return value would be
   the one implementation of the seam that does not believe it.

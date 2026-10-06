@@ -62,6 +62,9 @@ private Q_SLOTS:
     void aQuotedHistoryHashThatDisagreesGetsAMismatch();
     void aSessionTokenReconnectsWithoutAPassword();
     void theLogIsTheCanonicalLogAndTheWireAgreesWithIt();
+    void twoClientsEditingOneBlockProduceOneWinnerAndOneLoser();
+    void twoClientsEditingDifferentBlocksBothSucceed();
+    void aRevisionArrivesToTheClientThatLostTheEdit();
 
 private:
     /// Spins the event loop until `predicate` holds or the deadline passes.
@@ -79,6 +82,34 @@ private:
     /// itself.
     ConversationWriter *writerFor(const Actor &actor);
     Wire::WebSocketTransport *loggedIn(const Actor &actor, const QString &password);
+
+    /// The revision `block` is at in a list of events, read the way a client reads it: from
+    /// its own view. `NoRevision` when the block is not in the list, which makes the caller's
+    /// next assertion fail with a revision rather than with a silent zero.
+    static Revision currentRevisionOf(const QList<Event> &events, const BlockId &block)
+    {
+        for (const Event &event : events) {
+            if (event.type() != OperationType::ReplaceBody)
+                continue;
+            const ReplaceBody &edit = std::get<ReplaceBody>(event.operation);
+            if (edit.block == block)
+                return hostRevisionOf(edit.block, events);
+        }
+        return hostRevisionOf(block, events);
+    }
+
+    /// The revision a projection ends at for `block` given these events: `FirstRevision` plus
+    /// one for each body replacement in the list.
+    static Revision hostRevisionOf(const BlockId &block, const QList<Event> &events)
+    {
+        int replacements = 0;
+        for (const Event &event : events) {
+            if (event.type() == OperationType::ReplaceBody
+                && std::get<ReplaceBody>(event.operation).block == block)
+                ++replacements;
+        }
+        return Revision{replacements + 1};
+    }
 
     QTemporaryDir m_dir;
     EventStore *m_store = nullptr;
@@ -484,6 +515,208 @@ void TestSocket::theLogIsTheCanonicalLogAndTheWireAgreesWithIt()
                                            "sequence or history hash")
                                 .arg(inTheLog.seq.value)));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Revisions over the socket (§4.6, T-203)
+// ---------------------------------------------------------------------------
+
+void TestSocket::twoClientsEditingOneBlockProduceOneWinnerAndOneLoser()
+{
+    ConversationWriter *writer = writerFor(Actor{QStringLiteral("clinton@waves.local")});
+    const auto wave =
+        writer->createConversation(Host{QStringLiteral("waves.local")}, QStringLiteral("Conflict"));
+    QVERIFY(wave.has_value());
+    // The block id comes from `appendToRoot`, not from here. The first version invented one —
+    // "000…d" — and every edit was then rejected `BlockMissing` for a block that never existed,
+    // which reads exactly like "the server refuses edits" and was nothing of the kind.
+    const auto created = writer->appendToRoot(*wave, QStringLiteral("Original."));
+    QVERIFY2(created.has_value(), "cannot create the paragraph this test edits");
+    const BlockId block = *created;
+
+    // Sam must be a **member** before he edits, and the first version did not add him. He was
+    // then refused — correctly, by `HostValidator::mayWriteBlocks` — and the test read that as
+    // "the server refuses edits". The distinction matters: a refusal is §3.1 (the actor was not
+    // permitted) and a rejection is a conflict about content the actor was already entitled to
+    // see, and conflating them is exactly what §7.3 forbids.
+    QVERIFY(writer->addParticipant(*wave, Actor{QStringLiteral("sam@waves.local")},
+                                   Role::Participant));
+
+    Wire::WebSocketTransport *clinton =
+        loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("clinton-password"));
+    Wire::WebSocketTransport *sam =
+        loggedIn(Actor{QStringLiteral("sam@waves.local")}, QStringLiteral("sam-password"));
+    QVERIFY(waitFor([&] { return !clinton->isOffline() && !sam->isOffline(); }));
+
+    QList<QList<OperationOutcome>> clintonSaw;
+    QList<QList<OperationOutcome>> samSaw;
+    connect(clinton, &WaveTransport::batchResolved, this,
+            [&clintonSaw](const ConversationId &, const QString &, const QList<OperationOutcome> &o) {
+                clintonSaw.append(o);
+            });
+    connect(sam, &WaveTransport::batchResolved, this,
+            [&samSaw](const ConversationId &, const QString &, const QList<OperationOutcome> &o) {
+                samSaw.append(o);
+            });
+
+    // Both read the conversation, so both hold revision 1 for the same block.
+    QList<Event> clintonEvents;
+    QList<Event> samEvents;
+    connect(clinton, &WaveTransport::operationsDelivered, this,
+            [&clintonEvents](const ConversationId &, Seq, Seq, const QList<Event> &e,
+                             const HistoryHash &) { clintonEvents = e; });
+    connect(sam, &WaveTransport::operationsDelivered, this,
+            [&samEvents](const ConversationId &, Seq, Seq, const QList<Event> &e,
+                         const HistoryHash &) { samEvents = e; });
+    clinton->requestOperations(*wave, NoSeq);
+    sam->requestOperations(*wave, NoSeq);
+    QVERIFY(waitFor([&] { return !clintonEvents.isEmpty() && !samEvents.isEmpty(); }));
+
+    const ReplaceBody clintonEdit{block, currentRevisionOf(clintonEvents, block),
+                                  QStringLiteral("Clinton's version."), BodyFormat::textPlain()};
+    const ReplaceBody samEdit{block, currentRevisionOf(samEvents, block),
+                              QStringLiteral("Sam's version."), BodyFormat::textPlain()};
+    QVERIFY2(clintonEdit.expectedRevision == samEdit.expectedRevision,
+             "the two clients disagree about the current revision before either has submitted, so "
+             "this test is not about a conflict at all");
+
+    // Clinton first, then Sam with the revision he no longer holds.
+    clinton->submit(OperationBatch::create(*wave, {Operation{clintonEdit}}));
+    QVERIFY2(waitFor([&] { return !clintonSaw.isEmpty(); }), "clinton's batch was never answered");
+
+    sam->submit(OperationBatch::create(*wave, {Operation{samEdit}}));
+    QVERIFY2(waitFor([&] { return !samSaw.isEmpty(); }), "sam's batch was never answered");
+
+    QVERIFY2(std::holds_alternative<Applied>(clintonSaw.first().first()),
+             "the first edit was not applied, so there was no conflict to have");
+    const auto *loser = std::get_if<Rejected>(&samSaw.first().first());
+    QVERIFY2(loser != nullptr,
+             "the second client editing a block the first had just edited was *told* it applied — "
+             "so two clients overwrote each other and the loser was never told");
+    QCOMPARE(loser->reason, Rejected::Reason::StaleRevision);
+
+    // And the log holds exactly one of the two bodies, the winner's.
+    const QList<Event> committed = m_store->eventsAfter(*wave, NoSeq);
+    QString winner;
+    for (const Event &event : committed) {
+        if (event.type() == OperationType::ReplaceBody)
+            winner = std::get<ReplaceBody>(event.operation).body;
+    }
+    QCOMPARE(winner, QStringLiteral("Clinton's version."));
+}
+
+void TestSocket::twoClientsEditingDifferentBlocksBothSucceed()
+{
+    ConversationWriter *writer = writerFor(Actor{QStringLiteral("clinton@waves.local")});
+    const auto wave = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                 QStringLiteral("Parallel"));
+    QVERIFY(wave.has_value());
+    // Both ids from the writer, for the same reason as the test above.
+    const auto first = writer->appendToRoot(*wave, QStringLiteral("one"));
+    const auto second = writer->appendToRoot(*wave, QStringLiteral("two"));
+    QVERIFY(first.has_value() && second.has_value());
+    QVERIFY(writer->addParticipant(*wave, Actor{QStringLiteral("sam@waves.local")},
+                                   Role::Participant));
+    const BlockId one = *first;
+    const BlockId two = *second;
+
+    Wire::WebSocketTransport *clinton =
+        loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("clinton-password"));
+    Wire::WebSocketTransport *sam =
+        loggedIn(Actor{QStringLiteral("sam@waves.local")}, QStringLiteral("sam-password"));
+    QVERIFY(waitFor([&] { return !clinton->isOffline() && !sam->isOffline(); }));
+
+    QList<QList<OperationOutcome>> clintonSaw;
+    QList<QList<OperationOutcome>> samSaw;
+    connect(clinton, &WaveTransport::batchResolved, this,
+            [&clintonSaw](const ConversationId &, const QString &, const QList<OperationOutcome> &o) {
+                clintonSaw.append(o);
+            });
+    connect(sam, &WaveTransport::batchResolved, this,
+            [&samSaw](const ConversationId &, const QString &, const QList<OperationOutcome> &o) {
+                samSaw.append(o);
+            });
+
+    // Two people, two paragraphs, both at revision 1. **This must not be a conflict** — §1.1
+    // makes `revision` a per-block counter "deliberately distinct from seq" precisely so that
+    // simultaneous work on different paragraphs is simultaneous work and not a collision. A server
+    // that serialised revisions per *conversation* would be rejecting legitimate work, and it is
+    // the more tempting implementation by some distance.
+    clinton->submit(OperationBatch::create(
+        *wave, {Operation{ReplaceBody{one, Revision{1}, QStringLiteral("one, clinton"),
+                                        BodyFormat::textPlain()}}}));
+    sam->submit(OperationBatch::create(
+        *wave, {Operation{ReplaceBody{two, Revision{1}, QStringLiteral("two, sam"),
+                                        BodyFormat::textPlain()}}}));
+
+    QVERIFY(waitFor([&] { return !clintonSaw.isEmpty() && !samSaw.isEmpty(); }));
+    QVERIFY2(std::holds_alternative<Applied>(clintonSaw.first().first()),
+             "clinton's edit to his own paragraph was rejected, so the conflict unit is not the "
+             "block");
+    QVERIFY2(std::holds_alternative<Applied>(samSaw.first().first()),
+             "sam's edit to a different paragraph was rejected as stale, so two people cannot work "
+             "at once on a conversation");
+}
+
+void TestSocket::aRevisionArrivesToTheClientThatLostTheEdit()
+{
+    // The mechanism T-205 will hang a conflict UI on: the loser is *told*, and the event that
+    // carries the winning body is delivered to whoever subscribed. Without this the client that
+    // lost would keep showing its own optimistic text until something else changed.
+    ConversationWriter *writer = writerFor(Actor{QStringLiteral("clinton@waves.local")});
+    const auto wave = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                 QStringLiteral("Loser hears"));
+    QVERIFY(wave.has_value());
+    const auto created = writer->appendToRoot(*wave, QStringLiteral("Original."));
+    QVERIFY(created.has_value());
+    const BlockId block = *created;
+    QVERIFY(writer->addParticipant(*wave, Actor{QStringLiteral("sam@waves.local")},
+                                   Role::Participant));
+
+    Wire::WebSocketTransport *sam =
+        loggedIn(Actor{QStringLiteral("sam@waves.local")}, QStringLiteral("sam-password"));
+    QVERIFY(waitFor([&] { return !sam->isOffline(); }));
+
+    QList<Event> samEvents;
+    QList<QList<OperationOutcome>> samSaw;
+    connect(sam, &WaveTransport::operationsDelivered, this,
+            [&samEvents](const ConversationId &, Seq, Seq, const QList<Event> &e,
+                         const HistoryHash &) { samEvents = e; });
+    connect(sam, &WaveTransport::batchResolved, this,
+            [&samSaw](const ConversationId &, const QString &, const QList<OperationOutcome> &o) {
+                samSaw.append(o);
+            });
+    sam->subscribe(*wave);
+    QVERIFY(waitFor([&] { return !samEvents.isEmpty(); }));
+
+    // Someone else writes first, through the writer, so nothing is "over the socket" but the log.
+    writer->appendToRoot(*wave, QStringLiteral("Clinton edited."));
+    writer->replaceBody(*wave, block, currentRevisionOf(samEvents, block),
+                         QStringLiteral("Clinton edited."));
+
+    // Sam now submits against the revision he remembers, and is refused.
+    sam->submit(OperationBatch::create(
+        *wave, {Operation{ReplaceBody{block, currentRevisionOf(samEvents, block),
+                                    QStringLiteral("Sam's stale edit."), BodyFormat::textPlain()}}}));
+    QVERIFY(waitFor([&] { return !samSaw.isEmpty(); }));
+    const auto *loser = std::get_if<Rejected>(&samSaw.first().first());
+    QVERIFY2(loser != nullptr,
+             "a client whose revision went stale was told its edit applied, so the other person's "
+             "text would be silently replaced");
+    QCOMPARE(loser->reason, Rejected::Reason::StaleRevision);
+
+    // And it has been told what the winning text is, through the subscription.
+    QVERIFY2(waitFor([&] {
+                 for (const Event &event : samEvents) {
+                     if (event.type() == OperationType::ReplaceBody
+                         && std::get<ReplaceBody>(event.operation).body
+                                == QStringLiteral("Clinton edited."))
+                         return true;
+                 }
+                 return false;
+             }),
+             "the client that lost the edit was never sent the edit that beat it, so it has a "
+             "rejection and nothing to reload from — which is the state T-205 cannot present");
 }
 
 QTEST_MAIN(TestSocket)

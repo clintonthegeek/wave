@@ -1835,15 +1835,113 @@ expect from new work in this area:
   attempted, so it passed without the server ever seeing the bad token. It now asserts the client
   **never becomes** Online.
 
-### The honest gap, stated rather than implied
+### The honest gap, stated rather than implied — and corrected afterwards
 
-§3.1's ACL is T-206 and is **not** implemented. What exists today is a *hosting* check: a
-subscription to a conversation this server does not hold is refused, and one it does hold is
-served. A client that is not a member would be served too. The test says so in a comment next to
-the assertion, because a socket suite with two users and no membership check reads like two-user
-authorisation working, and it is not.
+**First written, and wrong:** I recorded that "§3.1's ACL is T-206 and is not implemented". That
+was too broad and, worse, too vague about where the hole is. It is worth recording the correction
+because the wrong version was the comfortable one.
+
+What is actually true:
+
+- **The store enforces §3.1 on both paths.** `visibleSeqFor` answers "not visible" for a
+  non-member, so `conversation()` and `conversations()` return nothing; and
+  `HostValidator::mayWriteBlocks` refuses one, which is a `Refusal` and carries no detail.
+- **`SocketServer` does not enforce it on the read path.** `handleRequest` and `handleSubscribe`
+  check *hosting* and nothing else, so an authenticated non-member can request any conversation
+  this server holds and will be sent the events. **That is a live disclosure over the wire, and it
+  is T-206.**
+
+T-203 found it. Its two-client tests forgot to add sam as a participant, and sam came back
+**refused** rather than rejected — which read as "the server refuses edits" and was actually §3.1
+working and the fixture being wrong. Had I not assumed the ACL was absent, that failure would have
+been filed as a server bug.
+
+The lesson generalises past this task: *"§3.1 is not implemented"* is the kind of sentence that
+makes a reader stop looking, and this repository had written it three times. The specific claim —
+*which* path enforces it, and *which* does not — is the useful one.
 
 `theLogIsTheCanonicalLogAndTheWireAgreesWithIt` compares delivered events to committed events as
 **canonical bytes**, not with `Event::operator==` — that operator is `= default` on a struct
 holding a `std::variant` of operations that have no `==` of their own, so it does not compile,
 and the bytes are the better assertion anyway.
+
+## 2026-10-05 — T-203: the mechanism existed, and the task was mostly saying so out loud
+
+§4.6's `revision` is a per-block counter the host increments, `applyBatch` runs in a
+transaction, and the inversion test already asserted the counter never moves backwards. So T-203
+was not a missing increment. It was that stage 2's *shape* — several clients, one host — makes
+four properties matter that stage 1 had no reason to state, and nothing yet said they held.
+
+**A client cannot choose its revision, structurally.** The payload is `block_id`, `body`,
+`body_format`, `expected_revision`, and there is no field for the new revision. That is the
+single-writer rule, and it is worth a test: a bare `revision` member would be a protocol
+amendment and an alarming one, because it would let two clients name the same revision for
+different bodies — the exact collision `expected_revision` exists to detect.
+
+**An invented `expected_revision` is a rejection, not an accommodation.** A client claiming
+revision 999 must be refused, and — this is the part worth stating — must leave the log alone.
+Nothing tested either before.
+
+**Concurrency is per block.** Two clients editing different paragraphs both succeed. A server
+that serialised revisions per *conversation* would be the more tempting implementation and the
+wrong one: it rejects legitimate simultaneous work, which is the cost Wave paid for years.
+
+**The counter goes forwards across an inversion, not just nowhere backwards.** The existing
+assertion was `>=`. §4.6's MUST NOT is about a counter left where it was, because then the
+undone edit's own number could be minted again by somebody else.
+
+Two mutations of the increment — removing it, and deriving it from the client's claim — are each
+caught by five tests. The second is the interesting one: it is the plausible wrong
+implementation, and it differs from the right one by a single expression.
+
+## 2026-10-05 — T-203: a refusal where a conflict was expected, and the wrong sentence I had written
+
+The two-client test failed with sam's edit **refused** rather than rejected. He had never been
+added as a participant, so `HostValidator::mayWriteBlocks` did exactly its job. My fixture was
+wrong and the product was right.
+
+That is only interesting because of what I had already written down. Three separate documents
+carried the sentence *"§3.1's ACL is T-206 and is not implemented."* If I had believed my own
+note, that failure would have been filed as "the server refuses edits", which is a severe and
+wrong bug report, and it would have sent the next reader looking in the authorisation code
+instead of in the fixture.
+
+What is actually true, and what is now what the documents say:
+
+- **The store enforces §3.1 on both paths.** `visibleSeqFor` answers "not visible" for a
+  non-member, so the reads return nothing; `HostValidator::mayWriteBlocks` refuses one.
+- **`SocketServer` enforces it on writes** — they go through the store — **but not on reads.**
+  `handleRequest` and `handleSubscribe` check *hosting* and nothing more.
+
+So an authenticated non-member can ask the server for any conversation it holds and will be sent
+the events. That is a live disclosure over the wire, and it is **T-206**. It is recorded in
+`PROJECT-STATE`'s carry-forward, in the handoff, in the stage 2 plan, and in a comment on the one
+socket test that covers the hosting check — deliberately in the *one* test that will need updating
+when T-206 closes it, and not asserted either way, because a test that pinned the leaking
+behaviour would be a test protecting the hole.
+
+The generalisable lesson, and the reason this is worth two sections rather than a footnote:
+**"§3.1 is not implemented" is the kind of sentence that stops a reader looking.** The specific
+claim — *which* path enforces it and which does not — is the one that finds the bug.
+
+## 2026-10-05 — T-203: the seam guard caught the include, which is what it is for
+
+Adding `qHash` for `Counter<Tag>` (so a test could prove no two events share a `seq`) needed
+`<qhash.h>`, and `tst_seam_independence` failed the required suite: *Types.h includes
+non-allowlisted header qhash.h*.
+
+The tempting move was to add `qhash.h` to the allowlist. The guard is a reviewable list, and
+editing a guard to make your own change pass is the one thing it exists to prevent. `QHash` was
+already allowlisted — it is the class header, and `qhash.h` is the C one behind it — so the
+include the build actually wanted was available and the guard had simply caught me reaching past
+it. Changed to `<QHash>`, and all 12 targets pass.
+
+Two things also came out of the coding rather than the design, both recorded because they are the
+kind of thing that recurs:
+
+- **Unqualified `qHash` inside `namespace Wave` never reaches Qt's overloads.** Name lookup finds
+  `Wave::qHash` and stops. The inner call needs `::qHash`, and the error message is about
+  `size_t&` — which has nothing to do with anything written on that line.
+- **`Counter` needs a hash generically, not per tag.** A per-tag list is a list to forget; the
+  only ways to get a `QSet<Seq>` were to add `Seq` by hand or to stop asserting that no two events
+  share a sequence number.

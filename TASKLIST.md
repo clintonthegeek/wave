@@ -358,8 +358,20 @@ never passed it and is gone.
   canonical bytes, so the wire is a view of the log rather than a second history.
   *Found by the two-client test:* the delivery cursor was one map for the whole server, so the
   first subscriber consumed a conversation's history and the second was told it was empty.
-- [ ] **T-203 — Server-side revision assignment.**
-  Monotonic revisions per conversation, single writer.
+- [x] **T-203 — Server-side revision assignment.** **Done 2026-10-05.**
+  Mostly a statement plus tests, because the mechanism already existed: the projection
+  increments `revision` and `applyBatch` is transactional. What stage 2 needed and stage 1
+  had no reason to say is now pinned — a `ReplaceBody` payload **cannot** carry a chosen
+  revision (§4.6 has no field for one), an invented `expected_revision` is `StaleRevision`
+  rather than accommodated, two clients editing **different** blocks both succeed because
+  the conflict unit is the block, two editing the **same** block produce exactly one
+  `Applied` and one told `Rejected`, and the counter is strictly increasing across an
+  inversion rather than merely non-decreasing.
+  *Found by the two-client test:* sam was **refused** rather than rejected, because he was
+  never a participant — §3.1 working correctly and my fixture wrong. That located a real
+  gap next to it, and corrected a wrong claim in the docs: `SocketServer` checks **hosting
+  only** on the read path, so an authenticated non-member can pull any conversation the
+  server holds. That is T-206, recorded rather than fixed here.
 - [ ] **T-204 — Optimistic local application.**
   Local edits render immediately and send immediately. Never block the UI on the
   server.
