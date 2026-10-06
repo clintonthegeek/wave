@@ -16,6 +16,7 @@ set(wavestore_PUBLIC_HEADERS
     include/wave/ConversationProjection.h
     include/wave/HostValidator.h
     include/wave/Inverter.h
+    include/wave/LogCache.h
     include/wave/LocalTransport.h
     include/wave/LocalStore.h
     include/wave/StoreConversationSource.h
@@ -30,6 +31,7 @@ add_library(wavestore STATIC
     src/ConversationProjection.cpp
     src/HostValidator.cpp
     src/Inverter.cpp
+    src/LogCache.cpp
     src/LocalTransport.cpp
     src/LocalStore.cpp
     src/StoreConversationSource.cpp

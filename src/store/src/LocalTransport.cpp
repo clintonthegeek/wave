@@ -20,30 +20,24 @@ Q_LOGGING_CATEGORY(lcLocalTransport, "wave.transport.local")
 /// nonzero value for byte-reproducible history.
 static constexpr qint64 kUnsetHostClock = 0;
 
-LocalTransport::LocalTransport(EventStore &store, QObject *parent)
+LocalTransport::LocalTransport(EventStore &store, LogCache *cache, QObject *parent)
     : WaveTransport(parent)
     , m_store(store)
-    , m_connectionName(QStringLiteral("wave.localtransport.%1")
-                           .arg(reinterpret_cast<quintptr>(this), 0, 16))
     , m_hostClock(kUnsetHostClock)
 {
-}
-
-LocalTransport::~LocalTransport()
-{
-    // Drop the projection cache before closing the connection Qt would otherwise
-    // warn about on teardown.
-    m_projections.clear();
-    if (QSqlDatabase::contains(m_connectionName)) {
-        {
-            QSqlDatabase db = QSqlDatabase::database(m_connectionName, /*open=*/false);
-            if (db.isOpen()) {
-                db.close();
-            }
-        }
-        QSqlDatabase::removeDatabase(m_connectionName);
+    // One read model per process, whichever way this transport was built. The default is a
+    // private `LogCache` rather than the projections this class used to hold inline: a stage-1
+    // caller then has nothing to keep, a stage-2 caller passes one it shares with the read side,
+    // and neither can end up with two projections of the same conversation.
+    if (cache != nullptr) {
+        m_cache = cache;
+    } else {
+        m_ownedCache = std::make_unique<LogCache>(store);
+        m_cache = m_ownedCache.get();
     }
 }
+
+LocalTransport::~LocalTransport() = default;
 
 QString LocalTransport::describe() const
 {
@@ -58,28 +52,12 @@ QSqlDatabase LocalTransport::connection() const
     // expose its handle, and that is right: §0 rule 1 says the log has one
     // writer, and a second handle to it is a second writer waiting to happen. A
     // projection is a cache over that log and gets its own connection to say so.
-    QSqlDatabase db = QSqlDatabase::database(m_connectionName, /*open=*/false);
-    if (!db.isOpen()) {
-        db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
-        db.setDatabaseName(m_store.path());
-        db.open();
-    }
-    return db;
+    return m_cache->connection();
 }
 
 ConversationProjection &LocalTransport::projectionFor(const ConversationId &conversation)
 {
-    auto it = m_projections.find(conversation.value);
-    if (it == m_projections.end()) {
-        auto projection = std::make_unique<ConversationProjection>(connection(), ProjectionState{});
-        projection->rebuild(m_store, conversation);
-        it = m_projections.emplace(conversation.value, std::move(projection)).first;
-    } else if (!it->second->lastError().isEmpty()) {
-        // A failed cache rebuild is retryable once the underlying SQL failure
-        // clears. Do not retain an unusable cache forever.
-        it->second->rebuild(m_store, conversation);
-    }
-    return *it->second;
+    return m_cache->projectionFor(conversation);
 }
 
 QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const Actor &actor)
@@ -208,12 +186,16 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
     // `recorded_at` are assigned inside `appendBatch`, so our copies still have
     // `seq == 0`. Folding those writes a projection whose sequence numbers are all
     // zero, and the divergence only shows up later as "replay disagrees with live".
-    projection.applyAll(appended.committed);
-    if (!projection.lastError().isEmpty()) {
-        // History is already committed: acknowledge it, invalidate the cache and
-        // repair it on next use. Never ask the caller to undo a durable edit.
-        qCWarning(lcLocalTransport) << "projection update failed:" << projection.lastError();
-        m_projections.erase(batch.conversation.value);
+    //
+    // Through the cache rather than into a projection of our own, so the host and any read
+    // model in this process share one answer. T-204 is where the second copy would otherwise
+    // have appeared.
+    m_cache->apply(batch.conversation, appended.committed);
+    if (!m_cache->lastError().isEmpty()) {
+        // History is already committed: acknowledge it and let the cache rebuild itself from
+        // verified history on next use — `LogCache::apply` has already thrown the damaged
+        // projection away. Never ask the caller to undo a durable edit.
+        qCWarning(lcLocalTransport) << "projection update failed:" << m_cache->lastError();
     }
 
     // Replace the provisional `Applied`s with the sequence numbers the store

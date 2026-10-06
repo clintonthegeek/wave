@@ -63,9 +63,23 @@ public:
     /// `bool` meaning "applied", with "the host answered nothing" folded into failure —
     /// could not tell a pending submission from a refused one, so a caller had to either
     /// block or treat every network round trip as an error.
+    ///
+    /// `Failed` is T-204 and is here because **`Refused` was quietly doing two jobs.** A
+    /// `Refused` verdict means §7.3's authorisation refusal: the host says no and may not say
+    /// why. A `Failed` outcome means the opposite — the batch was well-formed, the host broke,
+    /// and a retry may well commit it. Folding that into `Refused` would tell a user their
+    /// paragraph was not allowed, which is a false statement about an authorisation, and the
+    /// distinction is one a UI phrases very differently.
+    ///
+    /// It also **aborts a process** if it is not handled: `judge()` had an assertion for
+    /// "unhandled `OperationOutcome` alternative" and `Failed` is one of the four the protocol
+    /// defines. It was unreachable while every write was synchronous and local — and
+    /// `WebSocketTransport` produces exactly `Failed` outcomes for every batch submitted while
+    /// offline, so the first stage-2 client to lose its network would have hit it.
     enum class Submission : std::uint8_t {
         Applied,  ///< The host committed it.
         Refused,  ///< The host said no, and said why (§7.3).
+        Failed,   ///< The host erred, or never reached. Nothing committed, nothing ruled on.
         InFlight, ///< Submitted; no answer yet. `lastError()` is empty.
     };
 

@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "wave/LogCache.h"
+
+#include <QLoggingCategory>
+#include <QSqlDatabase>
+
+namespace Wave
+{
+
+namespace
+{
+Q_LOGGING_CATEGORY(lcLogCache, "wave.logcache")
+}
+
+LogCache::LogCache(EventStore &store, QObject *parent)
+    : QObject(parent)
+    , m_store(store)
+    , m_connectionName(QStringLiteral("wave.logcache.%1").arg(reinterpret_cast<quintptr>(this), 0, 16))
+{
+}
+
+LogCache::~LogCache()
+{
+    // Drop the projection cache before closing the connection Qt would otherwise warn about
+    // on teardown. Same order `LocalTransport` has always used, for the same reason.
+    m_projections.clear();
+    if (QSqlDatabase::contains(m_connectionName)) {
+        {
+            QSqlDatabase db = QSqlDatabase::database(m_connectionName, /*open=*/false);
+            if (db.isOpen())
+                db.close();
+        }
+        QSqlDatabase::removeDatabase(m_connectionName);
+    }
+}
+
+void LogCache::setSource(WaveTransport *transport)
+{
+    if (m_source == transport)
+        return;
+
+    if (m_source) {
+        disconnect(m_source, nullptr, this, nullptr);
+    }
+    m_source = transport;
+    if (!m_source)
+        return;
+
+    // The delivery signal is connected **here** and nowhere else above. See the header on why
+    // `cacheAdvanced` exists rather than a source listening to `operationsDelivered` itself.
+    connect(m_source, &WaveTransport::operationsDelivered, this, &LogCache::onDelivered);
+    connect(m_source, &WaveTransport::historyMismatch, this, &LogCache::onHistoryMismatch);
+    // A reconnect has to re-ask. `subscribe()` and `requestOperations()` are no-ops while the
+    // transport is offline, so asking once at start-up means never asking again — and stage 5's
+    // gate is "kill the network, keep editing, reconnect", which cannot be built on a client
+    // that forgot to catch up the second time.
+    connect(m_source, &WaveTransport::connectionStateChanged, this,
+            &LogCache::onConnectionStateChanged);
+}
+
+QSqlDatabase LogCache::connection() const
+{
+    // Its own connection to the same file, and the same argument `LocalTransport::connection`
+    // makes: §0 rule 1 says the log has one writer, so a cache over it gets a handle of its own
+    // rather than borrowing the writer's.
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, /*open=*/false);
+    if (!db.isOpen()) {
+        db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
+        db.setDatabaseName(m_store.path());
+        db.open();
+    }
+    return db;
+}
+
+ConversationProjection &LogCache::projectionFor(const ConversationId &conversation)
+{
+    auto it = m_projections.find(conversation.value);
+    if (it == m_projections.end()) {
+        auto projection = std::make_unique<ConversationProjection>(connection(), ProjectionState{});
+        // Materialise from **this cache's own** verified history, never from the host. At stage
+        // 2 that history arrived over a socket and was written through `ingestDelivered`; at
+        // stage 1 it was committed locally. The rebuild does not care, which is the point: it
+        // reads the log and the log is the only thing it is allowed to trust.
+        projection->rebuild(m_store, conversation);
+        it = m_projections.emplace(conversation.value, std::move(projection)).first;
+    } else if (!it->second->lastError().isEmpty()) {
+        // A failed cache rebuild is retryable once the underlying SQL failure clears, and
+        // retaining an unusable cache forever would be worse than rebuilding: the second copy
+        // is derived, so nothing is lost by throwing it away.
+        it->second->rebuild(m_store, conversation);
+    }
+    return *it->second;
+}
+
+void LogCache::catchUp()
+{
+    if (!m_source || m_source->isOffline())
+        return;
+
+    seedFromStore();
+
+    for (const ConversationId &conversation : m_watched) {
+        // §9.1: quote the hash this cache holds at the point it is asking after, so a host whose
+        // past disagrees with ours is told rather than merged with. A cache at `NoSeq` has no
+        // past to disagree about, so it asks without an expectation — the server then has
+        // nothing to check and simply answers from the start.
+        const Seq held = m_store.committedSeq(conversation);
+        HistoryExpectation expectation;
+        if (held.value > 0) {
+            if (const auto hash = m_store.historyHashAt(conversation, held)) {
+                expectation = HistoryExpectation::verifyAgainst(*hash);
+            }
+        }
+
+        m_source->requestOperations(conversation, held, expectation);
+        // Subscribe as well as request: a request answers for the past, and only a subscription
+        // makes the *next* append arrive without somebody remembering to ask. Both are needed
+        // and they are not the same thing.
+        m_source->subscribe(conversation);
+    }
+}
+
+void LogCache::watch(const ConversationId &conversation)
+{
+    // Idempotent, as the seam requires of `subscribe` and as this cache requires of itself: a
+    // second watch must not produce a second delivery stream or a second request.
+    if (!m_watched.contains(conversation))
+        m_watched.append(conversation);
+
+    if (!m_source || m_source->isOffline()) {
+        // Remembered, not attempted. `requestOperations` and `subscribe` are both no-ops while
+        // the transport is offline, so asking now would be a request that never happened — and
+        // `connectionStateChanged` will run the real one when the socket comes up.
+        return;
+    }
+
+    catchUp();
+}
+
+QList<ConversationId> LogCache::watched() const
+{
+    return m_watched;
+}
+
+void LogCache::seedFromStore()
+{
+    if (m_seeded)
+        return;
+    m_seeded = true;
+
+    // A cache with events about a conversation was watching it — that is a fact about its own
+    // history, not a guess about anybody's membership — and seeding here is what makes a
+    // restarted client re-ask without anybody having to remember.
+    //
+    // **Lazily, on the first `catchUp`, and not in the constructor.** The first version seeded in
+    // the constructor and silently watched nothing: a `LogCache` is constructed as a member of
+    // whatever owns it, which is *before* `EventStore::open()` has run, so
+    // `EventStore::conversations()` answered "none" and the seed was empty. A restarted client
+    // then showed a permanently stale wave with nothing to prompt a refresh — and the cause was
+    // invisible, because an empty watch list and a correctly empty one look identical. Caught by
+    // `aClientWithNoCacheCatchesUpFromTheHostOnReconnect`, which is the test that exists to catch
+    // exactly this.
+    //
+    // It is also why a genuinely *fresh* cache watches nothing: it holds nothing, and pretending
+    // otherwise would be inventing membership.
+    for (const ConversationId &conversation : m_store.conversations()) {
+        if (!m_watched.contains(conversation))
+            m_watched.append(conversation);
+    }
+}
+
+void LogCache::apply(const ConversationId &conversation, const QList<Event> &events)
+{
+    if (events.isEmpty())
+        return;
+
+    ConversationProjection &projection = projectionFor(conversation);
+    projection.applyAll(events);
+    if (!projection.lastError().isEmpty()) {
+        // The diagnosis is copied out **before** the projection is destroyed. Reading
+        // `lastError()` after the erase is a read of freed memory — and it did exactly that:
+        // `tst_foundation::committedWriteSurvivesProjectionFailure` injected a projection SQL
+        // failure, the erase ran, and the next line segfaulted dereferencing a `QString` whose
+        // `QArrayData` had already been released. Same shape as ONBOARDING's "never range-for
+        // over an accessor that returns by value": a reference that dies before the statement
+        // that uses it is finished.
+        const QString why = projection.lastError();
+        // History is already committed and, from stage 2, already *verified*: what failed is the
+        // disposable part. Acknowledge, throw the cache away and let the next read rebuild it
+        // from verified history. Never ask the user to undo a durable edit.
+        qCWarning(lcLogCache) << "projection update failed for" << conversation.value << why;
+        m_projections.erase(conversation.value);
+        m_error = why;
+        return;
+    }
+    m_error.clear();
+}
+
+StoreResult LogCache::ingest(const ConversationId &conversation, const QList<Event> &events)
+{
+    if (events.isEmpty()) {
+        // Not `Applied` and not a silent success. "Applied at seq 0" would be a claim about a
+        // frontier that does not exist, and a caller that handed this an empty delivery has a
+        // bug somewhere upstream — so it is reported as one rather than swallowed.
+        m_error = QStringLiteral("nothing to ingest for %1: the delivery carried no events")
+                      .arg(conversation.value);
+        return Failed{m_error, false};
+    }
+
+    // The client door first. It verifies `event_id`, contiguity, `prev_hash` and `history_hash`
+    // against these bytes, and writes nothing unless all of it holds — so a host that sent an
+    // inconsistent log cannot leave half of one in this cache.
+    const StoreResult result = m_store.ingestDelivered(events);
+    if (const auto *failure = std::get_if<Failed>(&result)) {
+        m_error = failure->reason;
+        qCWarning(lcLogCache) << "refused delivered events for" << conversation.value << failure->reason;
+        Q_EMIT ingestRefused(conversation, failure->reason);
+        return result;
+    }
+
+    m_error.clear();
+    apply(conversation, events);
+    Q_EMIT cacheAdvanced(conversation, events.last().seq);
+    return result;
+}
+
+Seq LogCache::appliedSeq(const ConversationId &conversation) const
+{
+    const auto it = m_projections.find(conversation.value);
+    return it == m_projections.end() ? NoSeq : it->second->appliedSeq();
+}
+
+QList<ConversationId> LogCache::conversations() const
+{
+    QList<ConversationId> ids;
+    const QList<ConversationId> held = m_store.conversations();
+    ids.reserve(held.size());
+    for (const ConversationId &id : held)
+        ids.append(id);
+    return ids;
+}
+
+void LogCache::onDelivered(const ConversationId &conversation, Seq fromSeq, Seq toSeq,
+                           const QList<Event> &events, const HistoryHash &historyHashAtToSeq)
+{
+    Q_UNUSED(fromSeq)
+    Q_UNUSED(toSeq)
+    Q_UNUSED(historyHashAtToSeq)
+
+    // An empty delivery is the transport saying "nothing new", and §9.2's scrubber polls for
+    // exactly that. It is not a change, so it invalidates nothing: a cache that emitted
+    // `cacheAdvanced` for an empty range would make every poll rebuild the whole wave list.
+    if (events.isEmpty())
+        return;
+
+    ingest(conversation, events);
+}
+
+void LogCache::onHistoryMismatch(const ConversationId &conversation, Seq requestedAfter,
+                                 const HistoryHash &expected, const HistoryHash &served)
+{
+    // Nothing is written and nothing is patched. The cache's belief and the host's disagree, so
+    // whatever this cache holds past `requestedAfter` is not what the host holds — and a
+    // document folded from two histories is a fork, not a merge. Resynchronising from zero is
+    // legitimate here precisely because this file is a cache.
+    m_error = QStringLiteral("history for %1 diverges at seq %2")
+                  .arg(conversation.value)
+                  .arg(requestedAfter.value);
+    Q_EMIT historyMismatch(conversation, requestedAfter, expected, served);
+}
+
+void LogCache::onConnectionStateChanged(ConnectionState state)
+{
+    const bool online = state == ConnectionState::Online;
+    Q_EMIT sourceOnlineChanged(online);
+    if (online) {
+        catchUp();
+    }
+}
+
+} // namespace Wave

@@ -2051,3 +2051,87 @@ and that the "did the trim lose anything" check caught.
 Going further would mean deleting lessons somebody earned, so the remaining gap is now stated in
 the file itself under § Trim rather than left as a quiet lie in a header. It is not this audit's
 call to make silently.
+
+---
+
+## 2026-10-06 — T-204: the client's read model is a cache, and the cache is not a transport
+
+**What was decided.** `Wave::LogCache` (`src/store/include/wave/LogCache.h`) is the client's
+local copy of the host's log and the read model folded over it. It owns the SQLite connection and
+the per-conversation `ConversationProjection`s, ingests delivered events through
+`EventStore::ingestDelivered`, and emits `cacheAdvanced` after folding. `StoreConversationSource`
+takes `LogCache *` and `WaveTransport *` and names neither `LocalTransport` nor `EventStore`.
+`LocalTransport` folds through a shared cache and keeps `projectionFor()`/`connection()` as
+forwards, so no stage-1 call site changed. `main.cpp` takes `--server <ws url>` (or
+`WAVE_SERVER`) and `WAVE_PASSWORD`; without them it is the stage-1 offline path.
+
+**Why the projections moved out of `LocalTransport`.** They lived there because at stage 1 the
+client *was* the host: one process committed and one object folded, so one object doing both was
+not two answers to anything. From stage 2 they are different processes — `LocalTransport` is then
+on the **server**, and the client's read model is filled by whatever the host delivered. A read
+model reachable only through `LocalTransport` is a read model no stage-2 client can have. The
+optional second constructor argument (defaulting to a private cache) is what keeps every stage-1
+call site honest rather than merely unchanged.
+
+**Why `cacheAdvanced` exists rather than a source listening on `operationsDelivered`.** Two
+listeners on one signal run in connection order, which is not a guarantee anybody can read. A
+source that re-read on the transport's signal would sometimes be handed the read model *before*
+the fold that invalidated it — intermittently, and the symptom would read as a rendering fault.
+`cacheAdvanced` cannot be emitted early, because the only thing that emits it has already folded.
+This is the same reasoning as ADR 0007, one layer down.
+
+**Why the watch list is seeded lazily.** The first version seeded `m_watched` in the constructor
+from `EventStore::conversations()`. A `LogCache` is constructed as a member of whatever owns it,
+which is *before* `EventStore::open()` runs, so the query answered "none" and the seed was empty.
+A restarted client then showed a permanently stale wave with nothing to prompt a refresh — and
+the cause was invisible, because an empty watch list and a correctly empty one look identical.
+Seeding on the first `catchUp()` is right because that is the first moment the store is open and
+the first moment anything is sent.
+
+**`ConversationWriter::Submission::Failed`, and a crash that was already there.** `judge()` had
+`Q_ASSERT_X(false, "ConversationWriter", "unhandled OperationOutcome alternative")` and
+`Failed` is one of the four alternatives the protocol defines. It was unreachable while every
+write was synchronous and local. `WebSocketTransport` produces exactly `Failed` outcomes for every
+batch submitted while offline, so the first stage-2 client to lose its network would have aborted
+the process. `Refused` was quietly doing two jobs: §7.3's authorisation refusal ("you may not, and
+may not be told why") and "the host erred, nothing was committed, a retry is meaningful". Those
+are phrased very differently by a UI, and conflating them tells a user their paragraph was not
+allowed when in fact the network went away.
+
+**Mutation pass: 7 mutations, 7 caught.** Dropping the `event_id` check in `ingestDelivered`;
+storing without folding; `watch()` not remembering; an offline submit silently dropped;
+`judge()` calling a host error `Applied`; `judge()` asserting on `Failed`; `cacheAdvanced`
+emitted before the fold.
+
+The first mutation **survived**, and the reason is worth more than the mutation. The forged event
+left its `history_hash` describing the pre-substitution body, so the chain check caught it and the
+test passed *with the `event_id` check deleted*. ONBOARDING's trap 19, hit exactly: several
+guards, one assertion. The fix was to assert **which** guard refused it, not merely that one did.
+
+**Three fixture faults that read as product defects.**
+
+1. **`QVERIFY2`'s reason is evaluated on the passing path.** `historyBreakpoint(wave)->value`
+   inside the message dereferences an empty optional exactly when the assertion *succeeds*, and
+   the first run of the suite segfaulted there — in a test whose subject was a passing property.
+   ONBOARDING trap 14, walked straight into.
+2. **`QFile::copy` of a `wave.db` copies the schema and nothing else.** `EventStore::open` sets
+   `journal_mode = WAL`, so committed events live in `wave.db-wal`. The copy was 4096 bytes with
+   no rows in `event`, and the failure read as "the host log holds 0 events" — a product-shaped
+   symptom from a harness-shaped cause. `VACUUM INTO` is the one way to get a complete, consistent
+   copy of a WAL database, and anybody taking a backup of a wave installation needs to know that.
+3. **In an asynchronous test, connect the observers before the socket.** `LogCache::catchUp()`
+   runs on `connectionStateChanged(Online)`, which fires *inside* `connectToHost()`, so the
+   request and the host's answer are both done before `comeOnline()` returns. A `connect(...)`
+   written after it misses them, and the wait times out on a client that is behaving perfectly.
+   The debug output made it obvious once read properly: the server logged
+   `handleRequest afterSeq 3 verify true`, the client logged receiving 214 bytes, and the counter
+   was still zero. `main.cpp` gets this right by construction — `cache.setSource()` while wiring,
+   `connectToHost()` afterwards — so this is a fixture lesson rather than a product one.
+
+**Found by T-204, filed as T-207.** `SocketServer::handleSubscribe` backfills on subscribe
+*without quoting a history hash*, so a forked client re-downloads the whole conversation on every
+reconnect and discards it rather than being told once that the two ends disagree. It fails closed,
+so it is not a disclosure — but it is silent and it is wasted bandwidth.
+
+**Not done.** The stage-2 gate has not been run. The real window has not been driven twice and
+diffed. `tst_optimistic` has not been run under AddressSanitizer.

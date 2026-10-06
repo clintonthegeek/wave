@@ -20,6 +20,7 @@
 #include "wave/EventStore.h"
 #include "wave/LocalStore.h"
 #include "wave/LocalTransport.h"
+#include "wave/LogCache.h"
 #include "wave/Schema.h"
 #include "wave/StoreConversationSource.h"
 
@@ -64,8 +65,9 @@ public:
           dir(seed.path())
         , store(dir.filePath(QStringLiteral("wave.db")))
         , local(dir.path())
-        , transport(store)
-        , source(store, &transport, local)
+        , cache(store)
+        , transport(store, &cache)
+        , source(store, &cache, &transport, local)
     {
         if (!dir.isValid()) {
             qWarning("cannot create a fixture directory: %s", qPrintable(dir.errorString()));
@@ -90,6 +92,7 @@ public:
     EventStore &eventStore() { return store; }
     LocalTransport &localTransport() { return transport; }
     LocalStore &localStore() { return local; }
+    LogCache &logCache() { return cache; }
     StoreConversationSource &conversationSource() { return source; }
 
 private:
@@ -103,6 +106,9 @@ private:
     QTemporaryDir dir;
     EventStore store;
     LocalStore local;
+    /// T-204: the read model, constructed here and shared with the transport and the source,
+    /// so the fixture has one projection rather than two.
+    LogCache cache;
     LocalTransport transport;
     StoreConversationSource source;
     bool m_broken = false;
@@ -1453,10 +1459,12 @@ void tst_store_source::readsProjectionsNotRawEvents()
                  qPrintable(drop.lastError().text()));
     }
 
-    // A fresh transport, because `projectionFor` caches per conversation and the
-    // cached instance still holds the state it read.
-    LocalTransport fresh(fixture.eventStore());
-    StoreConversationSource overDumped(fixture.eventStore(), &fresh, fixture.localStore());
+    // A fresh cache *and* a fresh transport, because `projectionFor` caches per conversation
+    // and the cached instance still holds the state it read.
+    LogCache freshCache(fixture.eventStore());
+    LocalTransport fresh(fixture.eventStore(), &freshCache);
+    StoreConversationSource overDumped(fixture.eventStore(), &freshCache, &fresh,
+                                      fixture.localStore());
     overDumped.setActor(actorFor(QStringLiteral("clinton")));
 
     // `EventStore::open()` recovers projections at startup; the store here was
@@ -1567,8 +1575,10 @@ void tst_store_source::isUnaffectedByADroppedProjectionCache()
              qPrintable(QStringLiteral("reopening after dropping projections failed: %1")
                             .arg(reopen ? reopen->reason : QString())));
 
-    LocalTransport restarted(restartedStore);
-    StoreConversationSource afterRestart(restartedStore, &restarted, fixture.localStore());
+    LogCache restartedCache(restartedStore);
+    LocalTransport restarted(restartedStore, &restartedCache);
+    StoreConversationSource afterRestart(restartedStore, &restartedCache, &restarted,
+                                        fixture.localStore());
     afterRestart.setActor(actorFor(QStringLiteral("clinton")));
 
     // Recovery has to have restored the title, or the second launch shows an empty

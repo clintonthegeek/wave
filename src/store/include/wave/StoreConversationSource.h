@@ -12,7 +12,8 @@ namespace Wave
 {
 
 class EventStore;
-class LocalTransport;
+class LogCache;
+class WaveTransport;
 
 /// The stage-1 `ConversationSource`: reads the read model out of the event log.
 ///
@@ -46,16 +47,42 @@ class LocalTransport;
 /// would be a *lie*, because read state is keyed by actor and a fabricated address
 /// would silently produce an empty inbox rather than an obvious failure. This is
 /// the same reasoning as `SortKey` having no public constructor.
+///
+/// ## It reads a `LogCache` and listens to a `WaveTransport`, and T-204 is why
+///
+/// It used to take a `LocalTransport *` and use it for both: where the projection tables
+/// live, and which signals invalidate the list. Naming a transport here was already the
+/// leak `WaveTransport.h` warns about — "no `LocalTransport` in a header that a widget
+/// includes" was patched at the *seam* while this read side went on naming one — and from
+/// stage 2 it is not merely a leak but a defect: the client's read model is a `LogCache`
+/// filled by whatever the host delivered, and there is no `LocalTransport` in a stage-2 client
+/// at all.
+///
+/// So the two jobs are separated into the two types that can honestly do them. `cache` is
+/// where the read model is; `transport` is the seam whose signals say something changed. They
+/// are separate arguments because they are genuinely different, and a client that can read but
+/// not write is a real configuration.
+///
+/// **The invalidation comes from `LogCache::cacheAdvanced`, not from `operationsDelivered`.**
+/// That is not a preference. Both are listeners on one signal, and two listeners run in
+/// connection order — so a source that re-read on `operationsDelivered` would sometimes be
+/// handed the read model *before* the fold that invalidated it, intermittently, and the
+/// symptom would look like a rendering fault. `cacheAdvanced` cannot be emitted early because
+/// the only thing that emits it has already folded.
 class StoreConversationSource : public ConversationSource
 {
     Q_OBJECT
 
 public:
-    /// Takes stores it does not own; both must outlive this source. `transport` may
-    /// be null, in which case the source reads committed history only and reports
-    /// `describe()` accordingly — a read-only shell is a legitimate configuration.
+    /// Takes what it does not own; all three must outlive this source.
+    ///
+    /// `cache` may be null, in which case the source reads committed history only and reports
+    /// `describe()` accordingly — a read-only shell is a legitimate configuration. `transport`
+    /// may also be null, and then no delivery signal reaches the source at all: a source that
+    /// never hears about a change must not pretend it did.
     StoreConversationSource(EventStore &store,
-                            LocalTransport *transport,
+                            LogCache *cache,
+                            WaveTransport *transport,
                             LocalStore &local,
                             QObject *parent = nullptr);
     ~StoreConversationSource() override;
@@ -145,7 +172,8 @@ private:
     void fillDigests(const QSqlDatabase &db, QList<ConversationSummary> &rows) const;
 
     EventStore &m_store;
-    LocalTransport *m_transport;
+    LogCache *m_cache;
+    WaveTransport *m_transport;
     LocalStore &m_local;
     Actor m_actor;
     mutable QString m_error;

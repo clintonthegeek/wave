@@ -42,14 +42,17 @@ end of the thread, a participant header that is a face strip, and a wave list th
 digest of the newest change each actor may see; Inbox is Done and opening writes nothing.
 Playback is a `ConversationSource` read cut at a sequence, and everything writable is closed
 when the scrubber is off the head. The stage-1 gate passed 2026-10-05 — all seven steps in `ROADMAP.md`,
-one window, offline, against a real `wave.db`, clean under ASan. **Stage 2's first task is
-done:** `waveserver` owns the canonical log and holds users, Argon2id hashes and sessions in
-`server.db`. **T-202 and T-203 are done:** `wavewire` holds the frame codec and the `WaveTransport`
-implementation, `Server::SocketServer` is the other end of the same eleven frames, and revisions
-are assigned by the host with no field in which a client could choose one. **Next: T-204**,
-optimistic local application. **Open and important:** `SocketServer` enforces §3.1 on writes
-(through the store) but checks **hosting only** on reads, so a non-member can pull any
-conversation the server holds. That is T-206.
+one window, offline, against a real `wave.db`, clean under ASan. **Stage 2's first three tasks
+are done:** `waveserver` owns the canonical log and holds users, Argon2id hashes and sessions in
+`server.db`; `wavewire` holds the frame codec and the `WaveTransport` implementation,
+`Server::SocketServer` is the other end of the same eleven frames, and revisions are assigned by
+the host with no field in which a client could choose one. **T-204 is in progress:** the
+optimistic path over a real socket with a real window is built and tested (`Wave::LogCache` is
+the client's read model, `main.cpp` takes `--server`), and `tst_optimistic` drives a real
+`MainWindow` over a real `WebSocketTransport` against a real `SocketServer`. **Next: run the
+stage-2 gate** — two windows, one shared conversation, edits both ways. **Open and important:**
+`SocketServer` enforces §3.1 on writes (through the store) but checks **hosting only** on reads,
+so a non-member can pull any conversation the server holds. That is T-206.
 
 ```bash
 cmake --preset dev
@@ -272,6 +275,22 @@ a plain `-l` order drops `applyConversationFilter` and fails at link time.
     and two single-site mutations reported NOTHING FAILED over a genuinely broken stop. Mutate
     every occurrence or none. And restoring a mutated file is not rebuilding it — the stale
     objects left ctest reporting failures that were not in the tree.
+    **The general form is worse than the example:** a test that asserts "it was refused" is green
+    over *any* refusal. T-204's first mutation — deleting the `event_id` check in
+    `EventStore::ingestDelivered` — survived because the forged event's `history_hash` still
+    described the pre-substitution body and the chain check caught it instead. Assert **which**
+    guard fired, not merely that one did.
+20. **`QVERIFY2`'s reason is evaluated even when the assertion passes** — see trap 14. T-204
+    segfaulted on `historyBreakpoint(wave)->value` inside a passing assertion, in a test whose
+    subject was a passing property.
+21. **Snapshot a `wave.db` with `VACUUM INTO`, never `QFile::copy`.** `EventStore::open` sets
+    `journal_mode = WAL`, so a copy taken while the host holds the file open is a copy of the
+    *schema*: 4096 bytes, no rows in `event`. A fixture fault that read, for a moment, like a
+    product defect.
+22. **In an asynchronous test, connect the observers before the socket.** `LogCache::catchUp()`
+    runs on `connectionStateChanged(Online)`, which fires *inside* `connectToHost()`, so the
+    request and the host's answer are both done before `comeOnline()` returns. A `connect(...)`
+    after it misses them and the wait times out on a client that is behaving perfectly.
 
 These are also summarised in [`PROJECT-STATE.md`](PROJECT-STATE.md) § Carry forward.
 

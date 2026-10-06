@@ -7,13 +7,18 @@
 #include <QDir>
 #include <QIcon>
 #include <QStandardPaths>
+#include <QUrl>
 
 #include "wave/ConversationWriter.h"
 #include "wave/EventStore.h"
 #include "wave/LocalStore.h"
 #include "wave/LocalTransport.h"
+#include "wave/LogCache.h"
 #include "wave/StoreConversationSource.h"
 #include "wave/shell/ShellWindow.h"
+#include "wave/wire/WebSocketTransport.h"
+
+#include <memory>
 
 namespace
 {
@@ -62,19 +67,19 @@ QString dataDirectory()
 
 /// Who this client is.
 ///
-/// Stage 1 is a single local user with no accounts and no server, so there is
-/// nothing to authenticate against — T-201 introduces users and sessions. What
-/// exists here is an *address*, and it has to be explicit rather than defaulted:
+/// Stage 1 was a single local user with no accounts and no server, so there was nothing to
+/// authenticate against and the address came from the environment. T-201 introduced users and
+/// T-204 made the transport a choice, so the address is now half of a login either way: it is
+/// the key read state is stored under (protocol §6) and the account name §7.1's envelope
+/// authenticates.
 ///
-///   * Read state is keyed by actor (protocol §6), so an invented address would
-///     silently produce an empty inbox rather than an obvious failure.
-///   * A conversation's `@host` names its authoritative provider (§1.1), and the
-///     host is fixed at creation.
+/// The value comes from `WAVE_ACTOR` so a developer can run two instances against one store as
+/// two different users — which is the only way to see the unread marker behave like a per-user
+/// thing. If it is unset the program says so and exits rather than inventing an identity.
 ///
-/// The value comes from `WAVE_ACTOR` so a developer can run two instances against
-/// one store as two different users — which is the only way to see the unread
-/// marker behave like a per-user thing before there are accounts. If it is unset the
-/// program says so and exits rather than inventing an identity.
+/// It is **not** a command-line option, on purpose. A `--user` would end up in shell history and
+/// in `ps` output, and the address is half of a credential pair here; the socket mode adds
+/// `WAVE_PASSWORD` for the other half, which has the same objection twice over.
 QString localActorAddress()
 {
     const QString configured = qEnvironmentVariable("WAVE_ACTOR");
@@ -85,9 +90,24 @@ QString localActorAddress()
     // would be empty and the reason would not be visible anywhere.
     qCritical().noquote()
         << i18n("No local actor address configured. Set WAVE_ACTOR to something like 'me@example.net'.\n"
-                "Stage 1 has no accounts yet; an address is needed because read state is keyed by actor\n"
-                "(protocol §6) and a conversation's @host names its provider (§1.1).");
+                "An address is needed because read state is keyed by actor (protocol §6), a\n"
+                "conversation's @host names its provider (§1.1), and from T-201 it is the account\n"
+                "name §7.1's envelope authenticates.");
     return QString();
+}
+
+/// The host to talk to, or nothing for the stage-1 offline path.
+///
+/// `--server ws://host:port` and `WAVE_SERVER` are the same thing; the environment exists so a
+/// developer can start two clients against one server without typing the flag twice, and the
+/// option exists so the address appears in `--help` where somebody will look for it.
+QString serverUrl(const QCommandLineParser &parser, const QCommandLineOption &option)
+{
+    if (parser.isSet(option))
+        return parser.value(option);
+
+    const QString configured = qEnvironmentVariable("WAVE_SERVER");
+    return configured.isEmpty() ? QString() : configured;
 }
 
 } // namespace
@@ -125,10 +145,35 @@ int main(int argc, char *argv[])
     const QCommandLineOption selfTestOption(QStringLiteral("self-test"),
                                             i18n("Show the window, then exit."));
     parser.addOption(selfTestOption);
+    // T-204. Without it the client is stage 1: it is its own host, its `wave.db` is the log
+    // and there is no network at all. With it, the server owns the canonical log and this
+    // process is a cache that submits to it — the same window, the same document, a different
+    // authority. The default is the offline one so a build with no server still runs.
+    const QCommandLineOption serverOption(
+        QStringLiteral("server"),
+        i18n("Talk to this wave server over a WebSocket, e.g. ws://127.0.0.1:8080.\n"
+             "Without it this client is its own host and no network is used."),
+        i18n("url"));
+    parser.addOption(serverOption);
     parser.process(app);
 
     const QString actorAddress = localActorAddress();
     if (actorAddress.isEmpty()) {
+        return 2;
+    }
+
+    const QString host = serverUrl(parser, serverOption);
+    const QString password = qEnvironmentVariable("WAVE_PASSWORD");
+    if (!host.isEmpty() && password.isEmpty()) {
+        // Refused rather than connecting without one. `WebSocketTransport` would answer with
+        // §7.3's constant refusal, which discloses nothing and tells the user nothing either —
+        // and a window that looks logged in while every submission is refused is the least
+        // diagnosable state this program has. The password comes from the environment rather
+        // than the command line so it is not in `ps` output or shell history.
+        qCritical().noquote()
+            << i18n("A server was named with --server but WAVE_PASSWORD is not set.\n"
+                    "The password is not a command-line option on purpose: anything given on the\n"
+                    "command line is visible to every process on the machine and to shell history.");
         return 2;
     }
 
@@ -150,26 +195,47 @@ int main(int argc, char *argv[])
     // §6 says read state is strictly local and never in the log — and it takes the
     // *directory* rather than a path so it cannot be paired with another
     // installation's `wave.db`.
-    Wave::LocalStore local(dataPath);
-    if (const auto failure = local.open()) {
+    Wave::LocalStore localState(dataPath);
+    if (const auto failure = localState.open()) {
         qCritical().noquote() << i18n("Cannot open local state: %1", failure->reason);
         return 4;
     }
 
-    // The transport is the conversation model's way to reach the log. The window
-    // never sees it: at stage 1 nothing is written from the UI yet, so it is here to
-    // own the projections the source reads.
-    Wave::LocalTransport transport(store);
-    transport.setActor(Wave::Actor{actorAddress});
+    // T-204: **the transport is a choice, and the choice lives here.** Everything below this
+    // point is identical either way: the same `LogCache` read model, the same
+    // `ConversationSource`, the same `ConversationWriter`, the same window. That is the claim
+    // T-003 made about `WaveTransport` and T-202 earned the right to test — and the reason
+    // this function may branch on a transport is that it *is* construction policy. No
+    // conversation-model or widget code below is allowed to ask which one it got.
+    //
+    // The cache is constructed first and unconditionally, because it is the read model in both
+    // modes and it is what the source reads. Passing it to `LocalTransport` is what makes the
+    // offline mode share one projection rather than growing a second.
+    Wave::LogCache cache(store);
 
-    Wave::StoreConversationSource source(store, &transport, local);
+    std::unique_ptr<Wave::WaveTransport> transport;
+    if (host.isEmpty()) {
+        auto offline = std::make_unique<Wave::LocalTransport>(store, &cache);
+        offline->setActor(Wave::Actor{actorAddress});
+        transport = std::move(offline);
+    } else {
+        auto socket = std::make_unique<Wave::Wire::WebSocketTransport>(QUrl(host));
+        socket->setCredentials(Wave::Actor{actorAddress}, password);
+        // The cache fills from whatever transport it is given and does not know which. The
+        // order matters: the source is attached *before* `catchUp`, so an event that arrives
+        // during catch-up invalidates a listener that already exists.
+        cache.setSource(socket.get());
+        transport = std::move(socket);
+    }
+
+    Wave::StoreConversationSource source(store, &cache, transport.get(), localState);
     source.setActor(Wave::Actor{actorAddress});
 
     // The write side. §7.1 says a batch carries no actor because the *envelope* is
-    // authenticated; a local transport has no envelope, so the writer is told who it is
-    // speaking for. Same identity the source reads as — two identities in one client
-    // would mean writing as someone you cannot read.
-    Wave::ConversationWriter writer(&transport);
+    // authenticated; the writer is still told who it is speaking for, because it also assembles
+    // the operation and needs an identity to author it locally. Same identity the source reads
+    // as — two identities in one client would mean writing as someone you cannot read.
+    Wave::ConversationWriter writer(transport.get());
     writer.setActor(Wave::Actor{actorAddress});
 
     Wave::MainWindow window(&source, &writer);
@@ -177,6 +243,19 @@ int main(int argc, char *argv[])
     // block's author comes from the log.
     window.setLocalActor(Wave::Actor{actorAddress});
     window.show();
+
+    if (!host.isEmpty()) {
+        // The only mode-specific call left, and it is here because this function is construction
+        // policy. `connectToHost()` is on `WaveTransport`? No — deliberately not: opening a
+        // socket is a transport's business and the seam says so. Hence the cast, confined to
+        // the one place allowed to know what transport it built.
+        static_cast<Wave::Wire::WebSocketTransport *>(transport.get())->connectToHost();
+        // Safe here and repeated by the cache when the connection comes up: asking while
+        // offline is a no-op, so there is no race to lose. What the cache *cannot* do is
+        // decide which conversations to ask about — "which conversations am I in" has no frame
+        // in the closed set, so that stays a caller's job and is T-207.
+        cache.catchUp();
+    }
 
     if (parser.isSet(selfTestOption)) {
         return 0;

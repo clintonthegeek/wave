@@ -372,7 +372,7 @@ never passed it and is gone.
   gap next to it, and corrected a wrong claim in the docs: `SocketServer` checks **hosting
   only** on the read path, so an authenticated non-member can pull any conversation the
   server holds. That is T-206, recorded rather than fixed here.
-- [~] **T-204 — Optimistic local application.** **Half done 2026-10-05.**
+- [~] **T-204 — Optimistic local application.** **In progress 2026-10-06.**
   Local edits render immediately and send immediately. Never block the UI on the server.
   *Done:* `EventStore::ingestDelivered` — the door a **client** uses to store the host's log
   without assigning anything, which is what "the client's store is a cache" means. It verifies
@@ -382,22 +382,57 @@ never passed it and is gone.
   *Found by them, in my own new code:* five of six refusal paths returned without rolling back,
   so a **refused** ingest wrote its rows anyway — Qt commits an open transaction when the
   connection closes. Every refusal now goes through one `refuse()`.
-  *Still to do:* the optimistic path over a real async socket with a real window (the task's
-  actual title), the catch-up wiring that turns the cache into a read model, and `main.cpp`'s
-  transport choice. Not done, and not to be ticked until they are.
+  *Done 2026-10-06:* the optimistic path over a real async socket with a real window, the
+  catch-up wiring, and `main.cpp`'s transport choice. `Wave::LogCache` (`src/store/`) is the
+  client's read model: it owns the connection and the per-conversation projections, ingests
+  delivered events through `ingestDelivered`, and emits `cacheAdvanced` **after** folding.
+  `LocalTransport` folds through a shared cache (optional second ctor arg, defaulting to a
+  private one, so no stage-1 call site changed) and keeps `projectionFor()`/`connection()` as
+  forwards. `StoreConversationSource` now takes `LogCache *` + `WaveTransport *` and no longer
+  names `LocalTransport` at all. `main.cpp` takes `--server <ws url>` (or `WAVE_SERVER`) and
+  `WAVE_PASSWORD`; without them it is the stage-1 offline path.
+  *New suite:* `tst_optimistic` (9 tests) — a real `MainWindow` over a real `WebSocketTransport`
+  against a real `SocketServer`, with a real client cache. The first claim is asserted the only
+  honest way: the gesture is synthesised, the event loop is **not** turned, and the pane is
+  inspected synchronously, so nothing has had a chance to answer.
+  *Mutation pass, 7 mutations, all caught:* dropping the `event_id` check in `ingestDelivered`;
+  storing without folding; `watch()` not remembering; an offline submit silently dropped;
+  `judge()` calling a host error `Applied`; `judge()` asserting on `Failed` (the crash that was
+  there all along); `cacheAdvanced` emitted before the fold.
+  *Still to do:* the stage-2 gate has not been run (two windows, one shared conversation, edits
+  both ways, against a real `wave.db`); the real window has not been driven twice and diffed;
+  `tst_optimistic` has not been run under ASan. Not done, and not to be ticked until they are.
   *Open question for T-206, recorded not resolved:* `WaveTransport` says a `seq` gap is legal
   (§2, an ACL-filtered event), and `ingestDelivered` refuses one. That is right for what the host
   sends today and wrong the moment the host filters per actor — an event after a gap cannot be
   chained onto anything the cache holds, so its `prev_hash` cannot be verified. Refusing fails
   closed, which is why it is allowed to stand for now.
+  *Found by T-204, filed as T-207:* `SocketServer::handleSubscribe` backfills **without quoting a
+  history hash**, so a forked client re-downloads the whole conversation on every reconnect and
+  discards it, rather than being told once that the two ends disagree. It fails closed, so it is
+  not a disclosure — but it is silent and it is wasted bandwidth.
 - [ ] **T-205 — Conflict handling.**
   Stale `expected_revision` → reject and reload, or show the conflict. Crude is
   fine. Notifying the user is not optional.
 - [ ] **T-206 — Server-side ACL enforcement.**
   A user not in the participant set receives nothing. This is the first place the
   security property is actually testable — see T-601.
+- [ ] **T-207 — A client learns which conversations it is in.**
+  Filed by T-204. The closed frame set has no "which conversations am I in", so a client
+  cannot discover a conversation it has never heard of: `LogCache::watch()` is the only way a
+  conversation enters the watch list, and it is caller-driven. `main.cpp` has nothing to watch
+  with, so a brand-new client shows an empty wave list forever.
+  *Found by T-204:* `SocketServer::handleSubscribe` backfills on subscribe **without quoting a
+  history hash**, so a forked client re-downloads the whole conversation on every reconnect and
+  discards it rather than being told once that the two ends disagree. Fails closed, so not a
+  disclosure — but silent, and wasted bandwidth.
+  *Done when:* a client can be told its membership without being handed a conversation id out
+  of band, and the subscribe path quotes §9.1's hash like `handleRequest` does.
 
-**Stage 2 gate:** two users, one shared conversation, edits both ways.
+**Stage 2 gate:** two users, one shared conversation, edits both ways. **Not yet run** —
+T-204's code is in and 13/13 ctest pass, but the gate itself (two windows, one shared
+conversation, edits both ways, against a real `wave.db`, driven twice and diffed) is the next
+thing to do.
 
 ## Stage 3 — Live typing illusion
 

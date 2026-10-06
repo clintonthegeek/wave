@@ -192,3 +192,51 @@ merely non-decreasing.
 - **Do not renumber, rewind, or "fix up" a revision.** §4.6 is a MUST NOT and the reason is
   stated in the spec: a revision that could move backwards lets two clients later mint the same
   revision for different content, which is the exact collision `expected_revision` detects.
+
+---
+
+### T-204, 2026-10-06 — the optimistic path, and the read model it needed
+
+**What the task's title meant.** "Optimistic local application" was never about the pane: T-104
+already rendered before the host answered, and `tst_shell` already covered a late refusal and a
+late acceptance against a scripted transport. What was missing was the *combination* — a real
+window, a real socket, a real server, and a real client store — because optimism is invisible in
+either half alone. `tst_socket` had a socket and no window; `tst_shell` had a window and a
+transport that answered on the spot.
+
+**What had to be built to make that combination possible.** The client's read model could not stay
+inside `LocalTransport`, because from stage 2 there is no `LocalTransport` in a client. So
+`Wave::LogCache` now owns the connection and the projections, ingests through
+`EventStore::ingestDelivered`, and emits `cacheAdvanced` after folding. `StoreConversationSource`
+takes `LogCache *` + `WaveTransport *` and no longer names `LocalTransport` at all — which is the
+leak `WaveTransport.h` warns about, patched at the seam while the read side went on naming one.
+
+**The claim that cannot be asserted after the fact.** "The paragraph is on screen before the
+server has heard of it" is asserted the only honest way: synthesise the gesture, do **not** turn
+the event loop, inspect the pane synchronously. Then assert the host has not been told — not
+"refused", not "rejected", but *not told*, which is the whole of §7.4. Then let the round trip
+happen and assert the optimistic copy is withdrawn exactly once and the paragraph is not shown
+twice.
+
+**`ConversationWriter::Submission::Failed` did not exist, and that was a crash.** `judge()`
+asserted on the fourth `OperationOutcome` alternative. Unreachable while every write was local and
+synchronous; reachable from the first stage-2 client to lose its network, because
+`WebSocketTransport` answers every offline batch with `Failed`. `Refused` was doing two jobs.
+
+**Mutation pass: 7 mutations, 7 caught — and the first one survived.** Dropping the `event_id`
+check in `ingestDelivered` left the test green, because the forged event's `history_hash` still
+described the pre-substitution body and the chain check caught it instead. Several guards, one
+assertion. The fix was to assert *which* guard refused it.
+
+**Three fixture faults that read as product defects**, all in ONBOARDING's trap list and all
+walked into: `QVERIFY2`'s reason evaluated on the passing path (segfaulted in a test whose subject
+was a passing property); `QFile::copy` of a WAL database copying the schema and no rows; and
+connecting the observers after the socket came online, so the wait timed out on a client that was
+behaving perfectly.
+
+**Found by T-204, filed as T-207.** `SocketServer::handleSubscribe` backfills without quoting a
+history hash. A forked client re-downloads the whole conversation on every reconnect and discards
+it. Fails closed, so not a disclosure — but silent and wasted bandwidth.
+
+**Not done.** The stage-2 gate has not been run. The real window has not been driven twice and
+diffed. `tst_optimistic` has not been run under AddressSanitizer.

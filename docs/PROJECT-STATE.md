@@ -5,11 +5,13 @@ has never been that — see § Trim at the bottom, which is the one thing here I
 
 ## Current focus
 
-**Stage 2, three tasks in, T-204 half done.** A server owns the canonical log; clients read and
-write it over a WebSocket. **Next: finish T-204** — the optimistic path over a real async socket
-with a real window, the catch-up wiring, and `main.cpp`'s transport choice. 12/12 ctest (socket 15,
-wire 45, server 18, event-log 54, shell 170, store-source 61, foundation 31, seams 13,
-mainwindow 6); dev and release both build. Counts are a snapshot, not a claim.
+**Stage 2, T-204 in progress.** The optimistic path over a real async socket with a real window
+is built and tested: `Wave::LogCache` is the client's read model, `StoreConversationSource` no
+longer names `LocalTransport`, and `main.cpp` takes `--server`. **Next: run the stage-2 gate** —
+two windows, one shared conversation, edits both ways, against a real `wave.db`, driven twice
+and diffed, under ASan. 13/13 ctest (optimistic 9, socket 15, wire 45, server 18, event-log 54,
+shell 170, store-source 61, foundation 31, seams 13, mainwindow 6); dev and release both build.
+Counts are a snapshot, not a claim.
 
 ## Decisions in force
 
@@ -48,6 +50,35 @@ mainwindow 6); dev and release both build. Counts are a snapshot, not a claim.
   `min(upTo, visible_seq)`.
 - **A digest is the newest event the actor may see**, with the per-conversation ceiling bound in
   `StoreConversationSource`. `visible_seq` is per conversation, not per actor.
+- **The client's read model is a `LogCache`, and it is not a transport.** It owns the connection
+  and the projections, ingests through `EventStore::ingestDelivered`, and emits `cacheAdvanced`
+  *after* folding. `StoreConversationSource` takes `LogCache *` + `WaveTransport *` and names
+  neither `LocalTransport` nor `EventStore`. `LocalTransport` folds through a shared cache and
+  keeps `projectionFor()`/`connection()` as forwards, so no stage-1 call site changed.
+- **`cacheAdvanced` is emitted after the fold, and that is structural.** Two listeners on one
+  signal run in connection order, so a source that re-read on `operationsDelivered` would
+  sometimes be handed the read model *before* the fold that invalidated it — intermittently, and
+  the symptom would read as a rendering fault.
+- **`LogCache` seeds its watch list lazily, on the first `catchUp()`.** Seeding in the
+  constructor reads a store that is not open yet (`LogCache` is a member of whatever owns it,
+  constructed before `EventStore::open()` runs), so it yields nothing and a restarted client
+  shows a permanently stale wave with nothing to prompt a refresh.
+- **`ConversationWriter::Submission::Failed` exists, and `judge()` handles it.** It used to
+  `Q_ASSERT_X` on the fourth `OperationOutcome` alternative and abort the process — reachable
+  from the first stage-2 client to lose its network, because `WebSocketTransport` answers every
+  offline batch with `Failed`. `Refused` was quietly doing two jobs: §7.3's authorisation refusal
+  and "the host erred, retry is meaningful", which a UI phrases very differently.
+- **`SocketServer::handleSubscribe` backfills without quoting a history hash.** A forked client
+  re-downloads the whole conversation on every reconnect and discards it. Fails closed, so not a
+  disclosure — but silent and wasted bandwidth. Filed as **T-207**.
+- **Snapshot a `wave.db` with `VACUUM INTO`, never `QFile::copy`.** `EventStore::open` sets
+  `journal_mode = WAL`, so a copy taken while the host holds the file open is a copy of the
+  *schema*: 4096 bytes, no rows in `event`. A fixture fault that read, for a moment, like a
+  product defect.
+- **In an asynchronous test, connect the observers before the socket.** `LogCache::catchUp()`
+  runs on `connectionStateChanged(Online)`, which fires *inside* `connectToHost()`, so the
+  request and the host's answer are both done before `comeOnline()` returns. A `connect(...)`
+  written after it misses them and the wait times out on a client that is behaving perfectly.
 
 ## Carry forward
 

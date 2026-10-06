@@ -102,6 +102,21 @@ static ConversationWriter::Submission judge(const QList<OperationOutcome> &outco
             return ConversationWriter::Submission::Refused;
         }
 
+        if (std::holds_alternative<Failed>(outcome)) {
+            // T-204. §7.3's "the host erred" is a different answer from "you may not", and it is
+            // the *common* answer from stage 2 on: every batch submitted while the socket is down
+            // arrives here, and so does every batch whose answer was lost with the connection.
+            //
+            // This used to fall through to the assertion below and abort the process — a
+            // reachable path, not a defensive one. `tst_optimistic` found it in its first run,
+            // because `judge` enumerates three of the four alternatives the protocol defines.
+            //
+            // The reason *is* reported: `Failed` is the one outcome that carries a free-form
+            // string precisely because it discloses nothing about the conversation.
+            message = QStringLiteral("the host reported an error: %1").arg(std::get<Failed>(outcome).reason);
+            return ConversationWriter::Submission::Failed;
+        }
+
         Q_ASSERT_X(false, "ConversationWriter", "unhandled OperationOutcome alternative");
         message = QStringLiteral("the host returned an outcome this build does not understand");
         return ConversationWriter::Submission::Refused;
@@ -184,9 +199,10 @@ void ConversationWriter::onBatchResolved(const ConversationId &conversation,
         return;
     }
 
-    // A late answer for something the caller was told was refused would be confusing, so
-    // this is only emitted for a submission the caller is still holding open.
-    if (m_lastSubmission != Submission::Refused)
+    // A late answer for something the caller was already told did not land would be confusing,
+    // so this is only emitted for a submission the caller is still holding open. `Failed` counts
+    // as told: an offline submit is answered synchronously and the caller withdraws on it.
+    if (m_lastSubmission != Submission::Refused && m_lastSubmission != Submission::Failed)
         Q_EMIT submissionFailed(conversation, m_error);
 }
 

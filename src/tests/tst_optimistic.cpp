@@ -1,0 +1,891 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// T-204 — the optimistic path over a **real** socket, with a **real** window.
+//
+// Everything stage 1 and T-202 already covered, and what this does not duplicate: they used a
+// scripted transport that answered on the spot (tst_shell) or a real socket with no window and no
+// read model (tst_socket). The claim under test is the *combination*, and the combination is where
+// optimism actually lives:
+//
+//   * the window renders the paragraph **before** anything has crossed the socket,
+//   * the host's answer arrives later, through `operationsDelivered`, and the client's `EventStore`
+//     accepts it as a **cache** rather than authoring it,
+//   * the optimistic copy is withdrawn exactly once, and the document does not show the paragraph
+//     twice,
+//   * a second window, on a second cache, sees the same paragraph by the same route.
+//
+// The first claim is the one that cannot be asserted after the fact, and it is asserted the only
+// way it honestly can be: the gesture is synthesised, the event loop is **not** turned, and the
+// pane is inspected synchronously. Nothing has had a chance to answer, so whatever is on screen
+// was put there by this process. (`ONBOARDING`: a test that waits 20 ms for a 5 ms timer is
+// asserting about the scheduler. Here the answer is that no time passes at all.)
+//
+// The second claim is the boundary: `EventStore::append` assigns `seq`, `event_id` and the hash
+// chain, so a client that called it would be authoring a second history beside the host's. Every
+// event this client holds is compared to the host's as canonical bytes.
+//
+// Lambdas, not `QSignalSpy`, for the reason tst_socket gives: these payload types are not
+// registered metatypes and there is no `Q_DECLARE_METATYPE` in this codebase.
+
+#include "wave/Canonical.h"
+#include "wave/ConversationWriter.h"
+#include "wave/EventStore.h"
+#include "wave/LocalStore.h"
+#include "wave/LocalTransport.h"
+#include "wave/LogCache.h"
+#include "wave/StoreConversationSource.h"
+#include "wave/shell/ShellWindow.h"
+#include "wave/server/SocketServer.h"
+#include "wave/server/UserStore.h"
+#include "wave/wire/WebSocketTransport.h"
+
+// The pane headers are private to the shell library and this test includes them the way
+// `tst_shell` does. The reason to assert on `rendered()` rather than on object names is ONBOARDING
+// trap 11: a test that counts children by name cannot fail once the widgets are renamed, and the
+// claim here is about what was *rendered*, which is a thing the widget can answer for itself.
+#include "ConversationBody.h"
+#include "ConversationComposer.h"
+#include "ConversationPane.h"
+
+#include <QElapsedTimer>
+#include <QFile>
+#include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QTemporaryDir>
+#include <QtTest>
+#include <QUrl>
+
+#include <optional>
+
+using namespace Wave;
+
+namespace
+{
+
+const Actor kClinton{Actor(QStringLiteral("clinton@waves.local"))};
+const Actor kSam{Actor(QStringLiteral("sam@waves.local"))};
+const QString kClintonPassword = QStringLiteral("clinton-password");
+const QString kSamPassword = QStringLiteral("sam-password");
+
+QString reasonText(const std::optional<Failed> &failure)
+{
+    return failure.has_value() ? failure->reason : QStringLiteral("opened cleanly");
+}
+
+/// One whole client: its own cache `wave.db`, its own `local.db`, its own socket, and a real
+/// window over them.
+///
+/// Built as a struct rather than a base class because each field's destruction order is load
+/// bearing — the window holds raw pointers to the source and the writer, and the cache owns a
+/// SQLite connection the source reads through — and a base class would make that order implicit.
+struct Client
+{
+    explicit Client(const QString &directory, const Actor &actor, const QString &password, quint16 port)
+        : store(QDir(directory).filePath(QStringLiteral("wave.db")))
+        , local(directory)
+        , cache(store)
+        , transport(QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(port)))
+        , source(store, &cache, &transport, local)
+        , writer(&transport)
+        , window(&source, &writer)
+    {
+        // `LocalStore::open` will not create its directory, and a client that silently fails to
+        // open its own cache would be a fixture bug wearing a product bug's clothes — which is
+        // ONBOARDING trap 8 exactly. `openedCleanly` exists so every test asserts on it with a
+        // message naming what failed rather than on a wave list that is empty for a reason.
+        QDir().mkpath(directory);
+        QString problem;
+        if (const auto failure = store.open())
+            problem = QStringLiteral("the cache: %1").arg(failure->reason);
+        else if (const auto failure = local.open())
+            problem = QStringLiteral("local state: %1").arg(failure->reason);
+        openProblem = problem;
+
+        cache.setSource(&transport);
+        transport.setCredentials(actor, password);
+        writer.setActor(actor);
+        source.setActor(actor);
+        window.setLocalActor(actor);
+    }
+
+    /// Connects and shows. Returns false when the client never reached `Online`, which every test
+    /// below needs and none of them should assume.
+    bool comeOnline()
+    {
+        transport.connectToHost();
+        window.show();
+        // ONBOARDING trap 10: an unshown window puts every child at (0, 0), so anything comparing
+        // geometry would be comparing zeroes. Give the dispatcher one turn before anybody looks.
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        QElapsedTimer timer;
+        timer.start();
+        while (transport.isOffline() && timer.elapsed() < 5000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        return !transport.isOffline();
+    }
+
+    /// The bodies the open window is showing, in rendering order.
+    QStringList shownBodies() const
+    {
+        QStringList bodies;
+        const QList<RenderedBlock> blocks = window.conversationPane()->body()->rendered();
+        for (const RenderedBlock &block : blocks)
+            bodies.append(block.body);
+        return bodies;
+    }
+
+    EventStore store;
+    LocalStore local;
+    LogCache cache;
+    Wire::WebSocketTransport transport;
+    StoreConversationSource source;
+    ConversationWriter writer;
+    MainWindow window;
+    /// Empty when both files opened. Named rather than a bare bool so a failure says *what* did
+    /// not open: `LocalStore` refusing a directory and `EventStore` refusing a file produce
+    /// completely different bugs and the same empty wave list.
+    QString openProblem;
+    bool openedCleanly() const { return openProblem.isEmpty(); }
+};
+
+} // namespace
+
+class tst_optimistic : public QObject
+{
+    Q_OBJECT
+
+private Q_SLOTS:
+    void initTestCase();
+    void cleanupTestCase();
+
+    void aParagraphIsOnScreenBeforeTheServerHasHeardOfIt();
+    void theHostsEventReplacesTheOptimisticCopyAndTheCacheHoldsExactlyWhatTheHostCommitted();
+    void theSecondWindowSeesItThroughItsOwnCache();
+    void aClientWithNoCacheCatchesUpFromTheHostOnReconnect();
+    void anOfflineClientWithdrawsRatherThanLeavingAParagraphOnScreen();
+    void aStaleCacheIsRefusedRatherThanPatchedOver();
+    void aTamperedEventIsRefusedAndTheCacheKeepsWhatItHad();
+
+private:
+    bool waitFor(std::function<bool()> predicate, int timeoutMs = 5000);
+
+    /// The host's own writer, over the server's log. This is the *other* writer — the one whose
+    /// `LocalTransport` is `m_hostTransport`, and which exists so the tests can create waves and
+    /// add participants without a second window having to do it through the socket.
+    ConversationWriter *hostWriter();
+
+    /// A second client on the host, added to the conversation. §3.1 is enforced on writes, so a
+    /// client that is not a participant is *refused* — which is T-203's hard-won lesson and the
+    /// reason this helper exists at all.
+    void admitSam(const ConversationId &conversation);
+
+    /// A conversation the host created, with `clinton` as its owner, titled `title`.
+    ///
+    /// Returns an optional rather than asserting inside: `QVERIFY` expands to a bare `return`,
+    /// which does not compile in a function with a return type — and a helper that quietly
+    /// returns a default-constructed id would hand every later assertion a wave nobody created.
+    std::optional<ConversationId> makeWave(const QString &title);
+
+    QTemporaryDir m_dir;
+    EventStore *m_hostStore = nullptr;
+    LocalTransport *m_hostTransport = nullptr;
+    Server::UserStore *m_users = nullptr;
+    Server::SocketServer *m_server = nullptr;
+    ConversationWriter *m_writer = nullptr;
+    quint16 m_port = 0;
+};
+
+void tst_optimistic::initTestCase()
+{
+    QVERIFY(m_dir.isValid());
+
+    m_hostStore = new EventStore(QDir(m_dir.path()).filePath(QStringLiteral("host/wave.db")));
+    QVERIFY(QDir(m_dir.path()).mkpath(QStringLiteral("host")));
+    const auto storeFailure = m_hostStore->open();
+    QVERIFY2(!storeFailure.has_value(), qPrintable(reasonText(storeFailure)));
+
+    m_users = new Server::UserStore(m_dir.path());
+    const auto usersFailure = m_users->open();
+    QVERIFY2(!usersFailure.has_value(), qPrintable(reasonText(usersFailure)));
+    // `createUser` returns the outcome, so `has_value()` is "it worked" — a *failure* is the
+    // empty optional and a duplicate is a `Rejected` inside the value. Asserting on the optional
+    // rather than on a bool is what makes the two answers distinguishable.
+    QVERIFY2(m_users->createUser(kClinton, QStringLiteral("Clinton"), kClintonPassword).has_value(),
+             qPrintable(QStringLiteral("cannot provision clinton: %1").arg(m_users->lastError())));
+    QVERIFY2(m_users->createUser(kSam, QStringLiteral("Sam"), kSamPassword).has_value(),
+             qPrintable(QStringLiteral("cannot provision sam: %1").arg(m_users->lastError())));
+
+    m_hostTransport = new LocalTransport(*m_hostStore);
+    m_server = new Server::SocketServer(*m_hostStore, *m_users, *m_hostTransport);
+    quint16 port = 0;
+    const auto listenFailure = m_server->listen(0, &port);
+    QVERIFY2(!listenFailure.has_value(), qPrintable(reasonText(listenFailure)));
+    QVERIFY2(port != 0, "the server was asked for an ephemeral port and reported port 0");
+    m_port = port;
+
+    m_writer = new ConversationWriter(m_hostTransport);
+    m_writer->setActor(kClinton);
+}
+
+void tst_optimistic::cleanupTestCase()
+{
+    delete m_writer;
+    delete m_server;
+    delete m_users;
+    delete m_hostTransport;
+    delete m_hostStore;
+}
+
+bool tst_optimistic::waitFor(std::function<bool()> predicate, int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!predicate()) {
+        if (timer.elapsed() > timeoutMs)
+            return false;
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    return true;
+}
+
+ConversationWriter *tst_optimistic::hostWriter()
+{
+    // The host's transport is told who it is speaking as before every host-side write, and that
+    // is not a formality. `SocketServer`'s constructor sets the transport's actor to a **null**
+    // `Actor{}` and overwrites it per authenticated submit, because on a socket the actor comes
+    // from the envelope and never from the batch. So a host-side write through a plain
+    // `ConversationWriter` is admitted against a null actor, §3.1 refuses it, and the test
+    // measures a refusal instead of what it meant to measure.
+    //
+    // Found by the first run of this suite: `createConversation` came back as
+    // `conversation.create` did not validate, and the writer reported a refusal with no
+    // explanation — which is exactly §7.3 doing its job on a fixture that was wrong.
+    m_hostTransport->setActor(kClinton);
+    return m_writer;
+}
+
+std::optional<ConversationId> tst_optimistic::makeWave(const QString &title)
+{
+    return hostWriter()->createConversation(Host{QStringLiteral("waves.local")}, title);
+}
+
+void tst_optimistic::admitSam(const ConversationId &conversation)
+{
+    // §4.3 over the host's own log. Adding sam *through a socket* would exercise the same
+    // operation through a slower path and prove nothing extra; what it would prove is that the
+    // fixture is right, which is worth doing once and not on every test.
+    const bool added = hostWriter()->addParticipant(conversation, kSam, Role::Participant);
+    QVERIFY2(added, "sam could not be admitted, so every later write would be §3.1-refused and the "
+                    "test would be measuring the refusal instead of the optimism");
+}
+
+// ---------------------------------------------------------------------------
+
+void tst_optimistic::aParagraphIsOnScreenBeforeTheServerHasHeardOfIt()
+{
+    const std::optional<ConversationId> made = makeWave(QStringLiteral("Optimistic"));
+    QVERIFY2(made.has_value(), "the host could not create a conversation, so everything below is asserting against nothing");
+    const ConversationId wave = *made;
+    admitSam(wave);
+
+    Client client(QDir(m_dir.path()).filePath(QStringLiteral("client-a")), kClinton, kClintonPassword,
+                  m_port);
+    QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
+    QVERIFY2(client.comeOnline(),
+             "a client with correct credentials never came Online, so nothing below would be a "
+             "test of the socket at all");
+
+    // The conversation arrives by the route a real client has: it is told to watch it. There is no
+    // "which conversations am I in" frame — that is T-207 — so the cache cannot work it out and
+    // does not pretend to.
+    client.cache.watch(wave);
+    QVERIFY2(waitFor([&] { return !client.source.conversations().isEmpty(); }),
+             "the client never received the conversation the host had already created, so the "
+             "read model is not being filled by what arrives over the socket");
+    client.window.openConversationIn(wave);
+    QVERIFY(client.window.conversationPane()->hasConversation());
+
+    // One committed paragraph first, so the one under test is not the first thing on screen and a
+    // body that only ever showed a single row could not pass.
+    client.writer.appendToRoot(wave, QStringLiteral("Written over the socket."));
+    QVERIFY2(waitFor([&] { return client.window.conversationPane()->body()->blockCount() == 1; }),
+             "the first paragraph never came back from the host and through the cache");
+
+    // create, add_participant, insert — and the client's cache must be holding the same count,
+    // which is the "it is a copy, not a second history" claim in one number.
+    const Seq hostBefore = m_hostStore->committedSeq(wave);
+    QVERIFY2(hostBefore == Seq{3},
+             qPrintable(QStringLiteral("the host is at seq %1 after create + add_participant + "
+                                       "insert; a different number means the fixture is not the "
+                                       "conversation it thinks it is")
+                            .arg(hostBefore.value)));
+    QCOMPARE(client.store.committedSeq(wave), hostBefore);
+
+    // **The gesture.** A real send through the real composer, and then *nothing*: no event loop,
+    // no waiting, no qWait. If this test needed a round trip it could not distinguish "rendered
+    // optimistically" from "rendered because the answer came back", which is the only thing it is
+    // for.
+    client.window.conversationPane()->composer()->restoreText(QStringLiteral("Typed locally first."));
+    QVERIFY(client.window.conversationPane()->composer()->requestSend());
+
+    QCOMPARE(client.window.conversationPane()->pendingCount(), 1);
+    QVERIFY2(client.shownBodies().contains(QStringLiteral("Typed locally first.")),
+             qPrintable(QStringLiteral("immediately after Enter the pane shows [%1], so the "
+                                       "paragraph was waiting for the server to come back")
+                            .arg(client.shownBodies().join(QStringLiteral(", ")))));
+
+    // And the host has not heard of it. Not "the host refused it" and not "the host rejected it":
+    // the host has not been told, which is the whole of §7.4.
+    QCOMPARE(m_hostStore->committedSeq(wave), hostBefore);
+    QVERIFY2(client.store.committedSeq(wave) == hostBefore,
+             qPrintable(QStringLiteral("the client's cache is at seq %1 while the host is at %2: "
+                                       "the client advanced its own history, which is the writer's "
+                                       "door and not the cache's")
+                            .arg(client.store.committedSeq(wave).value)
+                            .arg(hostBefore.value)));
+
+    // Now let the round trip happen.
+    QVERIFY2(waitFor([&] { return client.window.conversationPane()->pendingCount() == 0; }),
+             "the optimistic paragraph was never withdrawn, so either the host never answered or "
+             "the answer was not routed to the pane");
+    QVERIFY2(waitFor([&] { return client.shownBodies().contains(QStringLiteral("Typed locally first.")); }),
+             qPrintable(QStringLiteral("after the host answered the pane shows [%1]; the paragraph "
+                                       "the user typed is not there")
+                            .arg(client.shownBodies().join(QStringLiteral(", ")))));
+}
+
+void tst_optimistic::theHostsEventReplacesTheOptimisticCopyAndTheCacheHoldsExactlyWhatTheHostCommitted()
+{
+    const std::optional<ConversationId> made = makeWave(QStringLiteral("Exactly once"));
+    QVERIFY2(made.has_value(), "the host could not create a conversation, so everything below is asserting against nothing");
+    const ConversationId wave = *made;
+    admitSam(wave);
+
+    Client client(QDir(m_dir.path()).filePath(QStringLiteral("client-b")), kClinton, kClintonPassword,
+                  m_port);
+    QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
+    QVERIFY(client.comeOnline());
+    client.cache.watch(wave);
+    QVERIFY(waitFor([&] { return !client.source.conversations().isEmpty(); }));
+    client.window.openConversationIn(wave);
+    QVERIFY(client.window.conversationPane()->hasConversation());
+
+    client.writer.appendToRoot(wave, QStringLiteral("Only once, please."));
+    QVERIFY2(waitFor([&] { return client.window.conversationPane()->body()->blockCount() == 1; }),
+             "the host's event never reached this client's document");
+
+    // **The claim this test exists for.** One paragraph, not two. A cache that folded the host's
+    // event *and* left the optimistic copy in place would render it twice, and a pane that
+    // withdrew the optimistic copy a second time when the delivery arrived would show nothing.
+    // Neither is detectable by counting pending blocks.
+    QCOMPARE(client.window.conversationPane()->body()->blockCount(), 1);
+    QCOMPARE(client.shownBodies(), QStringList{QStringLiteral("Only once, please.")});
+
+    // And the client's log is a *copy*: every event it holds is the host's event, byte for byte,
+    // with the host's own `seq` and `event_id`. A client that assigned its own sequence numbers
+    // would produce a log that reads correctly and disagrees with the authority about everything.
+    const QList<Event> theirs = m_hostStore->eventsAfter(wave, Seq{0});
+    const QList<Event> ours = client.store.eventsAfter(wave, Seq{0});
+    QVERIFY2(!theirs.isEmpty(), "the host committed nothing, so there is nothing to compare");
+    QCOMPARE(ours.size(), theirs.size());
+    for (int i = 0; i < theirs.size(); ++i) {
+        QCOMPARE(ours.at(i).seq, theirs.at(i).seq);
+        QCOMPARE(Canonical::eventId(ours.at(i)), theirs.at(i).id);
+        QCOMPARE(ours.at(i).historyHash.bytes(), theirs.at(i).historyHash.bytes());
+    }
+
+    // The client's store never grew a conversation row of its own accord either: §0 rule 2 says
+    // the identity is materialised from the `conversation.create` event, and it was.
+    QCOMPARE(client.store.conversations(), QList<ConversationId>{wave});
+    QCOMPARE(client.store.committedSeq(wave), theirs.last().seq);
+
+    // §9.1's whole point: what the client holds verifies against its own bytes. Not "the events
+    // arrived" — that the chain it is trusting is one it could check.
+    //
+    // The breakpoint is taken into a local **before** the assertion, and that is trap 14 in this
+    // repo's own onboarding notes: `QVERIFY2`'s reason is a function argument, so it is evaluated
+    // on the passing path too. `historyBreakpoint(wave)->value` inside the message dereferences an
+    // empty optional exactly when the assertion *succeeds*, and the first run of this suite
+    // segfaulted there — in a test whose subject was a passing property.
+    const std::optional<Seq> broken = client.store.historyBreakpoint(wave);
+    QVERIFY2(!broken.has_value(),
+             qPrintable(QStringLiteral("the client's cached chain breaks at seq %1, so its "
+                                       "playback would be trusting history it cannot verify")
+                            .arg(broken ? broken->value : 0)));
+}
+
+void tst_optimistic::theSecondWindowSeesItThroughItsOwnCache()
+{
+    const std::optional<ConversationId> made = makeWave(QStringLiteral("Two windows"));
+    QVERIFY2(made.has_value(), "the host could not create a conversation, so everything below is asserting against nothing");
+    const ConversationId wave = *made;
+    admitSam(wave);
+
+    Client clinton(QDir(m_dir.path()).filePath(QStringLiteral("client-c")), kClinton, kClintonPassword,
+                   m_port);
+    Client sam(QDir(m_dir.path()).filePath(QStringLiteral("client-d")), kSam, kSamPassword, m_port);
+    QVERIFY2(clinton.openedCleanly(), qPrintable(clinton.openProblem));
+    QVERIFY2(sam.openedCleanly(), qPrintable(sam.openProblem));
+    QVERIFY2(clinton.comeOnline(), "clinton's window never came online");
+    QVERIFY2(sam.comeOnline(), "sam's window never came online");
+
+    clinton.cache.watch(wave);
+    sam.cache.watch(wave);
+    QVERIFY2(waitFor([&] {
+                 return !clinton.source.conversations().isEmpty()
+                        && !sam.source.conversations().isEmpty();
+             }),
+             "one or both windows never received the conversation over the socket");
+
+    clinton.window.openConversationIn(wave);
+    sam.window.openConversationIn(wave);
+
+    clinton.window.conversationPane()->composer()->restoreText(QStringLiteral("From clinton."));
+    QVERIFY(clinton.window.conversationPane()->composer()->requestSend());
+
+    QVERIFY2(waitFor([&] { return sam.window.conversationPane()->body()->blockCount() == 1; }),
+             qPrintable(QStringLiteral("sam's window shows %1 blocks after clinton wrote one; "
+                                       "two windows over one conversation is the stage 2 gate and "
+                                       "this is the step it turns on")
+                            .arg(sam.window.conversationPane()->body()->blockCount())));
+    QCOMPARE(sam.shownBodies(), QStringList{QStringLiteral("From clinton.")});
+
+    // The interesting half of the gate is the other direction, and it is a *different* path:
+    // sam has never submitted anything, so nothing in sam's window is optimistic. Every row on
+    // sam's screen arrived from the host and was ingested.
+    sam.window.conversationPane()->composer()->restoreText(QStringLiteral("From sam."));
+    QVERIFY(sam.window.conversationPane()->composer()->requestSend());
+
+    QVERIFY2(waitFor([&] { return clinton.window.conversationPane()->body()->blockCount() == 2; }),
+             qPrintable(QStringLiteral("clinton's window shows %1 blocks after sam wrote one, so an "
+                                       "edit does not travel back the other way")
+                            .arg(clinton.window.conversationPane()->body()->blockCount())));
+    QCOMPARE(clinton.shownBodies(),
+             QStringList({QStringLiteral("From clinton."), QStringLiteral("From sam.")}));
+
+    // Both windows' caches hold the same history as the host's, which is the "the wire is a view
+    // of the log and not a second history" claim over three processes rather than two.
+    const QList<Event> host = m_hostStore->eventsAfter(wave, Seq{0});
+    QCOMPARE(clinton.store.eventsAfter(wave, Seq{0}).size(), host.size());
+    QCOMPARE(sam.store.eventsAfter(wave, Seq{0}).size(), host.size());
+}
+
+void tst_optimistic::aClientWithNoCacheCatchesUpFromTheHostOnReconnect()
+{
+    const std::optional<ConversationId> made = makeWave(QStringLiteral("Catch up"));
+    QVERIFY2(made.has_value(), "the host could not create a conversation, so everything below is asserting against nothing");
+    const ConversationId wave = *made;
+    admitSam(wave);
+    QVERIFY(hostWriter()->appendToRoot(wave, QStringLiteral("Written before this client existed."))
+                .has_value());
+
+    const QString directory = QDir(m_dir.path()).filePath(QStringLiteral("client-e"));
+
+    // First run: come online, watch, catch up, then go away. Nothing is asserted about the
+    // window — this run exists to leave a populated cache behind.
+    {
+        Client client(directory, kClinton, kClintonPassword, m_port);
+        QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
+        QVERIFY(client.comeOnline());
+        client.cache.watch(wave);
+        QVERIFY2(waitFor([&] { return client.store.committedSeq(wave).value >= 3; }),
+                 "the first run never caught up to the conversation the host already held");
+        client.transport.disconnectFromHost();
+        QVERIFY(waitFor([&] { return client.transport.isOffline(); }));
+    }
+
+    // While it was away, sam said something.
+    const std::optional<BlockId> said =
+        hostWriter()->appendToRoot(wave, QStringLiteral("Said while clinton was away."));
+    QVERIFY2(said.has_value(), "the host could not write a second paragraph, so there is no gap to catch up");
+
+    // Second run: a **new** client object over the same cache file. `LogCache` seeds its watch
+    // list from what the store already holds, so it re-asks without anybody telling it the
+    // conversation id — which is the stage-5 reconnect sweep in miniature, and the only thing that
+    // makes "offline read" worth having.
+    Client client(directory, kClinton, kClintonPassword, m_port);
+    QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
+    QVERIFY2(client.comeOnline(),
+             "the restarted client never came online, so a disconnect sweep could not have been "
+             "tested at all");
+
+    QVERIFY2(client.cache.watched().contains(wave),
+             "a cache that already held this conversation did not remember watching it, so a "
+             "restart would show a permanently stale wave with nothing to prompt a refresh");
+    QVERIFY2(waitFor([&] { return client.store.committedSeq(wave).value >= 4; }),
+             qPrintable(QStringLiteral("after reconnecting the cache is at seq %1 of the host's %2; "
+                                       "the conversation it already knew about was never re-asked")
+                            .arg(client.store.committedSeq(wave).value)
+                            .arg(m_hostStore->committedSeq(wave).value)));
+
+    client.window.openConversationIn(wave);
+    QVERIFY(waitFor([&] { return client.window.conversationPane()->body()->blockCount() == 2; }));
+    QCOMPARE(client.shownBodies(),
+             QStringList({QStringLiteral("Written before this client existed."),
+                          QStringLiteral("Said while clinton was away.")}));
+}
+
+void tst_optimistic::anOfflineClientWithdrawsRatherThanLeavingAParagraphOnScreen()
+{
+    const std::optional<ConversationId> made = makeWave(QStringLiteral("Offline"));
+    QVERIFY2(made.has_value(),
+             "the host could not create a conversation, so everything below is asserting against "
+             "nothing");
+    const ConversationId wave = *made;
+    admitSam(wave);
+
+    Client client(QDir(m_dir.path()).filePath(QStringLiteral("client-f")), kClinton, kClintonPassword,
+                  m_port);
+    QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
+    QVERIFY(client.comeOnline());
+    client.cache.watch(wave);
+    QVERIFY(waitFor([&] { return !client.source.conversations().isEmpty(); }));
+    client.window.openConversationIn(wave);
+
+    // The socket dies. §7.1's "must not silently drop": every batch in flight is answered, so the
+    // pane has something to withdraw rather than a paragraph that will never resolve.
+    client.transport.disconnectFromHost();
+    QVERIFY(waitFor([&] { return client.transport.isOffline(); }));
+
+    const Seq hostBefore = m_hostStore->committedSeq(wave);
+    client.window.conversationPane()->composer()->restoreText(QStringLiteral("Into the void."));
+    client.window.conversationPane()->composer()->requestSend();
+
+    QVERIFY2(waitFor([&] { return client.window.conversationPane()->pendingCount() == 0; }),
+             "a paragraph typed while offline is still on screen: the user is looking at content "
+             "the log never heard about and will never hear about");
+    QVERIFY2(client.shownBodies().isEmpty(),
+             qPrintable(QStringLiteral("after an offline send the pane shows [%1]; nothing was "
+                                       "committed, so nothing should be there")
+                            .arg(client.shownBodies().join(QStringLiteral(", ")))));
+    QVERIFY2(!client.window.conversationPane()->composer()->errorText().isEmpty(),
+             "the withdrawal happened silently, so the user typed a paragraph and was told "
+             "nothing at all");
+    QCOMPARE(m_hostStore->committedSeq(wave), hostBefore);
+}
+
+void tst_optimistic::aStaleCacheIsRefusedRatherThanPatchedOver()
+{
+    const std::optional<ConversationId> made = makeWave(QStringLiteral("Divergence"));
+    QVERIFY2(made.has_value(),
+             "the host could not create a conversation, so everything below is asserting against "
+             "nothing");
+    const ConversationId wave = *made;
+    admitSam(wave);
+    QVERIFY(hostWriter()->appendToRoot(wave, QStringLiteral("First paragraph.")).has_value());
+
+    const QString directory = QDir(m_dir.path()).filePath(QStringLiteral("client-g"));
+    const QString hostPath = QDir(m_dir.path()).filePath(QStringLiteral("host/wave.db"));
+
+    // A first run whose only job is to leave a populated cache behind.
+    {
+        Client client(directory, kClinton, kClintonPassword, m_port);
+        QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
+        QVERIFY(client.comeOnline());
+        client.cache.watch(wave);
+        QVERIFY2(waitFor([&] { return client.store.committedSeq(wave).value >= 2; }),
+                 "the first run never caught up, so there is no cache to fork");
+        client.transport.disconnectFromHost();
+        QVERIFY(waitFor([&] { return client.transport.isOffline(); }));
+    }
+
+    // While it was away, the host's history was *rewritten*. Not a mistake a well-behaved server
+    // makes — this is the adversarial case, and it is the one that has to fail closed, because the
+    // alternative is two histories folded into one document and presented as a wave.
+    //
+    // The rewrite is **self-consistent**: the forged last event takes its `prev_hash` from the
+    // real event before it and computes its own `history_hash` from that, so the forged cache
+    // *passes its own verification*. That is the whole difficulty, and it is why "verify against
+    // yourself" is not enough. The only thing that can catch this is the other end: §9.1's quoted
+    // hash.
+    //
+    // A fork with an inconsistent chain would have been far easier to write and would have proved
+    // nothing — the cache would break its own verification and `EventStore` would say so before a
+    // socket was involved. This test asserts the forged log verifies, so that a mismatch below is
+    // attributable to §9.1 and nothing else.
+    const QString forgedPath = QDir(directory).filePath(QStringLiteral("wave.db"));
+    {
+        QVERIFY2(QFile::remove(forgedPath), "cannot clear the client's previous cache");
+        //
+        // **Snapshot with `VACUUM INTO`, not `QFile::copy`.** `EventStore::open` sets
+        // `journal_mode = WAL`, so a copy taken while the host holds the file open is a copy of
+        // the *schema*: the committed events are still in `wave.db-wal`, and `QFile::copy`
+        // produced a 4096-byte database with no rows in `event` at all. The first version of this
+        // test did exactly that and failed with "the host log holds 0 events" — a fixture fault
+        // that read, for a moment, like a product defect. `VACUUM INTO` is the one way to get a
+        // complete, consistent copy of a WAL database, and anybody taking a backup of a wave
+        // installation needs to know that.
+        {
+            QSqlDatabase db = QSqlDatabase::database(QStringLiteral("wave.t204.snapshot"), false);
+            if (!db.isOpen()) {
+                db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                               QStringLiteral("wave.t204.snapshot"));
+                db.setDatabaseName(hostPath);
+                db.open();
+            }
+            QSqlQuery snapshot(db);
+            QVERIFY2(snapshot.exec(QStringLiteral("VACUUM INTO '%1'").arg(forgedPath)),
+                     qPrintable(QStringLiteral("cannot snapshot %1: %2")
+                                    .arg(hostPath)
+                                    .arg(snapshot.lastError().text())));
+        }
+
+        EventStore forged(forgedPath);
+        QVERIFY2(!forged.open().has_value(),
+                 "the copy would not open, so it is not a log this build produces and the test "
+                 "is invalid");
+
+        const QList<Event> real = forged.eventsAfter(wave, Seq{0});
+        // create, add_participant, insert. Pinned so a fixture that silently gained or lost an
+        // operation fails here rather than three assertions later with a wrong number in it.
+        QVERIFY2(real.size() == 3,
+                 qPrintable(QStringLiteral("the host log holds %1 events in this conversation, "
+                                           "expected 3 (create, add_participant, insert)")
+                                .arg(real.size())));
+
+        // The **last** event is the one that is replaced, not the second one. Replacing an event in
+        // the middle would leave its successor's `prev_hash` pointing at a history that no longer
+        // exists, and the forged log would break its own chain at the next `seq` — which is how the
+        // first two attempts at this test failed, both times with "the forged log does not
+        // verify", for a reason that had nothing to do with §9.1.
+        const Event predecessor = real.at(real.size() - 2);
+        const Event replaced = real.last();
+
+        Event substitute;
+        substitute.conversation = wave;
+        substitute.actor = replaced.actor;
+        substitute.seq = replaced.seq;
+        substitute.occurredAt = replaced.occurredAt;
+        substitute.recordedAt = replaced.recordedAt;
+        InsertBlock insert;
+        insert.block = BlockId{QStringLiteral("b").rightJustified(32, QLatin1Char('0'))
+                               + QStringLiteral("-4000-4000-8000-000000000000")};
+        insert.parentThread = ThreadId{QStringLiteral("root")};
+        insert.body = QStringLiteral("A history this host never committed.");
+        substitute.operation = insert;
+        substitute.prevHash = predecessor.historyHash;
+        // `chainHash` takes the canonical **event** bytes, not the payload bytes — the chain covers
+        // the whole envelope. Passing `payloadBytes` produces a `history_hash` that no `EventStore`
+        // would ever have written, so the "self-consistent fork" would have been a broken log
+        // wearing that label. `EventStore::historyBreakpoint` is what caught it.
+        substitute.historyHash =
+            Canonical::chainHash(substitute.prevHash, Canonical::eventBytes(substitute));
+        substitute.id = Canonical::eventId(substitute);
+
+        QSqlDatabase db = QSqlDatabase::database(QStringLiteral("wave.t204.rewrite"), false);
+        if (!db.isOpen()) {
+            db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                           QStringLiteral("wave.t204.rewrite"));
+            db.setDatabaseName(forgedPath);
+            db.open();
+        }
+
+        // §7.1's receipts go too, or a retry of the batch that wrote that `seq` would be answered
+        // from a receipt naming an event this log no longer holds.
+        QSqlQuery drop(db);
+        QVERIFY2(drop.exec(QStringLiteral("DELETE FROM applied_batch")),
+                 qPrintable(drop.lastError().text()));
+        drop.prepare(QStringLiteral(
+            "DELETE FROM event WHERE conversation_id = :conversation AND seq = :seq"));
+        drop.bindValue(QStringLiteral(":conversation"), wave.value);
+        drop.bindValue(QStringLiteral(":seq"), QVariant::fromValue<qint64>(replaced.seq.value));
+        QVERIFY2(drop.exec(),
+                 qPrintable(QStringLiteral("cannot remove seq %1: %2")
+                                .arg(replaced.seq.value)
+                                .arg(drop.lastError().text())));
+
+        QSqlQuery put(db);
+        put.prepare(QStringLiteral(
+            "INSERT INTO event (conversation_id, seq, event_id, type, actor, occurred_at, "
+            "recorded_at, payload, prev_hash, history_hash, origin_host) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        put.addBindValue(wave.value);
+        put.addBindValue(QVariant::fromValue<qint64>(substitute.seq.value));
+        put.addBindValue(substitute.id.value);
+        put.addBindValue(Canonical::operationTypeId(substitute.type()));
+        put.addBindValue(kClinton.address);
+        put.addBindValue(QVariant::fromValue<qint64>(substitute.occurredAt));
+        put.addBindValue(QVariant::fromValue<qint64>(substitute.recordedAt));
+        put.addBindValue(QString::fromUtf8(Canonical::payloadBytes(substitute.operation)));
+        put.addBindValue(substitute.prevHash.bytes());
+        put.addBindValue(substitute.historyHash.bytes());
+        put.addBindValue(Host{QStringLiteral("waves.local")}.domain);
+        QVERIFY2(put.exec(), qPrintable(put.lastError().text()));
+
+        // The forged log verifies against itself. Asserted, not assumed.
+        const std::optional<Seq> forkedBreak = forged.historyBreakpoint(wave);
+        QVERIFY2(!forkedBreak.has_value(),
+                 qPrintable(QStringLiteral("the forged log does not verify against its own bytes "
+                                           "(breaks at seq %1), so a §9.1 mismatch below would "
+                                           "prove nothing")
+                                .arg(forkedBreak ? forkedBreak->value : 0)));
+    }
+
+    Client client(directory, kClinton, kClintonPassword, m_port);
+    QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
+
+    // **Observers first, then the socket.** This ordering is the whole difference between this
+    // test passing and not.
+    //
+    // `LogCache::catchUp()` runs on `connectionStateChanged(Online)`, which fires *inside*
+    // `connectToHost()` — so the request and subscription are on the wire, and the host has
+    // answered, before `comeOnline()` returns. A `connect(...)` written after `comeOnline()`
+    // therefore misses the mismatch frame and the backfill entirely, and the wait below times out
+    // on a client that is behaving perfectly. The debug output made it obvious once read properly:
+    // the server logged `handleRequest afterSeq 3 verify true`, the client logged receiving 214
+    // bytes, and the counter was still zero.
+    //
+    // `main.cpp` gets this right by construction — it calls `cache.setSource()` while wiring and
+    // `connectToHost()` afterwards — so this is a fixture lesson rather than a product one. But it
+    // is the shape of every asynchronous test in this project, and it is exactly the sort of thing
+    // that reads as "the feature is broken" when it is the harness that is late.
+    int mismatches = 0;
+    connect(&client.cache, &LogCache::historyMismatch, this,
+            [&mismatches](const ConversationId &, Seq, const HistoryHash &, const HistoryHash &) {
+                ++mismatches;
+            });
+    int refusals = 0;
+    connect(&client.cache, &LogCache::ingestRefused, this,
+            [&refusals](const ConversationId &, const QString &) { ++refusals; });
+
+    QVERIFY2(client.comeOnline(),
+             "the forked cache's client never came online, so the §9.1 request was never sent");
+
+    // The cache holds a `seq 3` it verifies, whose `history_hash` is not the one the host computes.
+    // §9.1's quote is therefore false, and the host must answer with a mismatch rather than with
+    // events to be merged. A client that patched over the divergence would be folding two
+    // histories into one document and calling it a wave.
+    QVERIFY2(waitFor([&] { return mismatches >= 1; }),
+             "a self-consistent cache whose history disagrees with the host's got events instead "
+             "of a mismatch, so the two ends can diverge about the past without either noticing");
+
+    // **And whatever else arrives is refused rather than taken.** This is a separate claim from the
+    // mismatch and it is the one that keeps the cache honest: `SocketServer::handleSubscribe`
+    // backfills on subscribe *without quoting a history hash*, so the host does deliver its own
+    // events here even though the quoted request was refused. `ingestDelivered` is what stops
+    // them — a `seq 3` that is not the `seq 3` this cache holds, however well formed.
+    //
+    // Found by writing this test, and worth stating plainly: **the subscribe path has no §9.1
+    // check at all.** A forked client therefore re-downloads the whole conversation on every
+    // reconnect and discards it, rather than being told once that the two ends disagree. It fails
+    // closed, so it is not a disclosure — but it is wasted bandwidth and a silent one, and it
+    // belongs with T-206.
+    QVERIFY2(waitFor([&] { return refusals >= 1; }),
+             qPrintable(QStringLiteral("%1 of the host's events were offered and the cache took "
+                                       "none of them; a cache holding a forked seq 3 must refuse "
+                                       "a host's different seq 3, however well formed")
+                            .arg(refusals)));
+
+    // And nothing was taken on trust from it. The forged event is still exactly where it was,
+    // because "refused" has to mean the cache did not advance — and it is *still* the forged one,
+    // because the client's earlier events are real and the host will not re-send them.
+    QCOMPARE(client.store.committedSeq(wave), Seq{3});
+    const QList<Event> kept = client.store.eventsAfter(wave, Seq{2});
+    QVERIFY2(kept.size() == 1,
+             qPrintable(QStringLiteral("the cache holds %1 events after seq 2; it should hold only "
+                                       "the one it was given")
+                            .arg(kept.size())));
+    QVERIFY2(std::get<InsertBlock>(kept.first().operation).body
+                 == QStringLiteral("A history this host never committed."),
+             "the cache's last event is not the forged one, so the refusal test did not put the "
+             "forged file where it thought it did");
+    const std::optional<Seq> broken = client.store.historyBreakpoint(wave);
+    QVERIFY2(!broken.has_value(),
+             qPrintable(QStringLiteral("the client's cache does not verify (breaks at seq %1); a "
+                                       "document folded from it would be trusting a chain that "
+                                       "was never checked")
+                            .arg(broken ? broken->value : 0)));
+}
+
+void tst_optimistic::aTamperedEventIsRefusedAndTheCacheKeepsWhatItHad()
+{
+    // §9.1 is checked at two layers and T-202 already checks the wire one: a frame whose payload
+    // disagrees with its own `event_id` is refused by `Wire::decode` before it is ever delivered.
+    //
+    // This is the layer above it, and the reason `ingestDelivered` exists at all: a client that
+    // trusted the transport would store whatever arrived, and a cache is permanent enough that
+    // writing a bad event once is writing it forever.
+    const std::optional<ConversationId> made = makeWave(QStringLiteral("Tampered"));
+    QVERIFY2(made.has_value(), "the host could not create a conversation, so everything below is asserting against nothing");
+    const ConversationId wave = *made;
+    admitSam(wave);
+    QVERIFY(hostWriter()->appendToRoot(wave, QStringLiteral("Genuine.")).has_value());
+
+    Client client(QDir(m_dir.path()).filePath(QStringLiteral("client-h")), kClinton, kClintonPassword,
+                  m_port);
+    QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
+    QVERIFY(client.comeOnline());
+    client.cache.watch(wave);
+    QVERIFY(waitFor([&] { return client.store.committedSeq(wave).value >= 2; }));
+    client.window.openConversationIn(wave);
+    QVERIFY(waitFor([&] { return client.window.conversationPane()->body()->blockCount() == 1; }));
+
+    const Seq good = client.store.committedSeq(wave);
+
+    // An event that claims the next `seq` and carries a body the host never sent, delivered by a
+    // transport this cache trusts.
+    Event forged;
+    forged.conversation = wave;
+    forged.actor = kSam;
+    forged.seq = Seq{good.value + 1};
+    InsertBlock insert;
+    insert.block = BlockId{QStringLiteral("f").rightJustified(32, QLatin1Char('0'))
+                           + QStringLiteral("-4000-4000-8000-000000000000")};
+    insert.parentThread = ThreadId{QStringLiteral("root")};
+    insert.body = QStringLiteral("Never sent.");
+    forged.operation = insert;
+    forged.prevHash = client.store.historyHashAt(wave, good).value_or(HistoryHash{});
+    forged.historyHash = Canonical::chainHash(forged.prevHash, Canonical::eventBytes(forged));
+    // **The one and only thing wrong with it.** Everything else about `forged` is exactly what a
+    // well-behaved host would have sent: a contiguous `seq`, a `prev_hash` this cache already
+    // holds, a `history_hash` this cache can reproduce from its own bytes. Only `id` was taken
+    // from a *different* body, which is what a re-encoded or edited event looks like in flight.
+    //
+    // That precision is the point. A forgery that merely failed its own `history_hash` would be
+    // caught by the chain check, and removing the `event_id` check would then change nothing —
+    // the test would be green over a codec that never checked anything. Here the chain verifies
+    // and the id does not, so the `event_id` check is the only thing standing between this event
+    // and the client's permanent history.
+    insert.body = QStringLiteral("Something else entirely.");
+    forged.operation = insert;
+    // The chain follows the body it actually carries, and `id` is deliberately **not** recomputed:
+    // it still belongs to the event above. That leaves exactly one thing wrong with this event.
+    forged.historyHash = Canonical::chainHash(forged.prevHash, Canonical::eventBytes(forged));
+
+    int refusals = 0;
+    connect(&client.cache, &LogCache::ingestRefused, this,
+            [&refusals](const ConversationId &, const QString &) { ++refusals; });
+
+    const StoreResult result = client.cache.ingest(wave, {forged});
+    const auto *failure = std::get_if<Failed>(&result);
+    QVERIFY2(failure != nullptr,
+             "an event whose recorded history hash does not match its own canonical bytes was "
+             "accepted into the cache");
+    QVERIFY2(!failure->reason.isEmpty(),
+             "the ingest was refused without a reason, so the next reader cannot tell a corrupt "
+             "host from a bug in the cache");
+    // **Which** guard refused it. Without this, the test is green for the wrong reason: an earlier
+    // version left the `history_hash` describing the pre-substitution body, so the chain check
+    // caught the forgery and the test passed *with the `event_id` check deleted* — a mutation
+    // that survived. ONBOARDING's trap 19, hit exactly: several guards, one assertion.
+    QVERIFY2(failure->reason.contains(QStringLiteral("does not match its own canonical bytes")),
+             qPrintable(QStringLiteral("refused for '%1'; this event's history hash verifies, so "
+                                       "the event_id check is the only thing that can have caught "
+                                       "it, and the test is not testing that")
+                            .arg(failure->reason)));
+    QVERIFY2(refusals >= 1, "the refusal was not reported to anybody, so a client silently stopped "
+                            "advancing");
+    QCOMPARE(client.store.committedSeq(wave), good);
+    // The window still shows what it legitimately held. A cache that refused the bad event by
+    // throwing the conversation away would pass the assertion above and lose a paragraph off the
+    // screen — refusing is not the same as forgetting.
+    QVERIFY2(client.shownBodies() == QStringList{QStringLiteral("Genuine.")},
+             qPrintable(QStringLiteral("after refusing a tampered event the window shows [%1]; the "
+                                       "one paragraph it legitimately held was discarded with it")
+                            .arg(client.shownBodies().join(QStringLiteral(", ")))));
+}
+
+QTEST_MAIN(tst_optimistic)
+#include "tst_optimistic.moc"

@@ -3,7 +3,7 @@
 
 #include "wave/Bind.h"
 #include "wave/EventStore.h"
-#include "wave/LocalTransport.h"
+#include "wave/LogCache.h"
 
 #include <algorithm>
 
@@ -402,24 +402,33 @@ bool assembleView(const ProjectionState &state,
 } // namespace
 
 StoreConversationSource::StoreConversationSource(EventStore &store,
-                                                 LocalTransport *transport,
+                                                 LogCache *cache,
+                                                 WaveTransport *transport,
                                                  LocalStore &local,
                                                  QObject *parent)
     : ConversationSource(parent)
     , m_store(store)
+    , m_cache(cache)
     , m_transport(transport)
     , m_local(local)
 {
     // The invalidation rule ADR 0007 requires, and the one a screenshot caught being
-    // missing: without it a contribution written through the writer did not appear in
-    // the conversation that had just been read. The read model is a cache over the log,
+    // missing: without it a contribution written through the writer did not appear in the
+    // conversation that had just been read. The read model is a cache over the log,
     // and a cache with no rule for "something was written" is a second source of truth
     // wearing a cache's name.
     //
-    // Connected to the *seam's* signals, not to `LocalTransport`'s: `batchResolved`
-    // covers a submission this client made, and `operationsDelivered` covers events
-    // arriving from anywhere. A source that only listened to its own writes would miss
-    // the second, which is the case stage 2 makes ordinary.
+    // Two sources, on purpose, and neither of them is `operationsDelivered`:
+    //
+    //   * `batchResolved` on the **seam**, for a submission this client made. Only an applied
+    //     outcome invalidates: a rejection is reported to whoever submitted it and leaves the
+    //     log alone, and re-reading the whole list because a submission failed would be a
+    //     write amplification bug in exchange for nothing.
+    //   * `LogCache::cacheAdvanced`, for events arriving from anywhere. This is the one that
+    //     matters from stage 2 on, and it is the cache's signal rather than the transport's
+    //     so that the fold has already happened. See the header: two listeners on one signal
+    //     run in connection order, and a source that re-read before the fold would be
+    //     intermittently stale in a way that reads as a rendering bug.
     //
     // No subscription is requested. A conversation list is derived from *every*
     // conversation the user is in, so subscribing to each one would be both wasteful and
@@ -429,10 +438,6 @@ StoreConversationSource::StoreConversationSource(EventStore &store,
         connect(m_transport, &WaveTransport::batchResolved, this,
                 [this](const ConversationId &conversation, const QString &,
                        const QList<OperationOutcome> &outcomes) {
-                    // Only an applied outcome changes anything. A rejection is reported
-                    // to whoever submitted it and leaves the log alone, and re-reading
-                    // the whole list because a submission failed would be a write
-                    // amplification bug in exchange for nothing.
                     const bool applied = std::any_of(outcomes.cbegin(), outcomes.cend(),
                                                       [](const OperationOutcome &outcome) {
                                                           return std::holds_alternative<Applied>(outcome);
@@ -440,18 +445,17 @@ StoreConversationSource::StoreConversationSource(EventStore &store,
                     if (!applied)
                         return;
                     // Both, and the second is not implied by the first: the *list* may
-                    // have moved, and the conversation this batch touched certainly
+                    // have moved, and the conversation this batch touched certainly has
                     // changed content. A listener that only watched the list would
                     // refresh the wave list and leave the open conversation stale.
                     Q_EMIT conversationsChanged();
                     Q_EMIT conversationChanged(conversation);
                 });
+    }
 
-        connect(m_transport, &WaveTransport::operationsDelivered, this,
-                [this](const ConversationId &conversation, Seq, Seq, const QList<Event> &events,
-                       const HistoryHash &) {
-                    if (events.isEmpty())
-                        return;
+    if (m_cache) {
+        connect(m_cache, &LogCache::cacheAdvanced, this,
+                [this](const ConversationId &conversation, Seq) {
                     // The list may have moved — a rename, a participant change, a new
                     // conversation — and the open conversation's content certainly has.
                     // Coarse on purpose, for the reason the header gives.
@@ -561,7 +565,7 @@ QList<ConversationSummary> StoreConversationSource::conversations() const
         return {};
     }
 
-    QSqlDatabase db = m_transport ? m_transport->connection() : QSqlDatabase();
+    QSqlDatabase db = m_cache ? m_cache->connection() : QSqlDatabase();
 
     QList<ConversationSummary> rows;
 
@@ -711,12 +715,12 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
         return std::nullopt;
     }
 
-    if (!m_transport) {
+    if (!m_cache) {
         m_error = QStringLiteral("cannot read conversation %1: no projection attached").arg(id.value);
         return std::nullopt;
     }
 
-    ConversationProjection &projection = m_transport->projectionFor(id);
+    ConversationProjection &projection = m_cache->projectionFor(id);
     if (!projection.lastError().isEmpty()) {
         m_error = QStringLiteral("projection for %1 is unusable: %2")
                       .arg(id.value, projection.lastError());
@@ -769,7 +773,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
     });
     view.participants = members;
 
-    QSqlDatabase db = m_transport->connection();
+    QSqlDatabase db = m_cache->connection();
 
     QList<ThreadRow> threadRows;
     QList<BlockRow> blockRows;
@@ -800,7 +804,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
         return std::nullopt;
     }
 
-    if (!m_transport) {
+    if (!m_cache) {
         m_error = QStringLiteral("cannot replay %1: no projection attached").arg(id.value);
         return std::nullopt;
     }
@@ -819,7 +823,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
     // projection maintains — so this is belt and braces rather than a fix for a reachable state.
     // It is here because the guard's soundness depended on an argument about two columns being
     // the same column, and a one-comparison check is worth more than the argument.
-    const ProjectionState &live = m_transport->projectionFor(id).state();
+    const ProjectionState &live = m_cache->projectionFor(id).state();
     if (upTo.value >= visible->value && live.seqHighWater.value == visible->value)
         return conversation(id);
 
@@ -922,8 +926,8 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
 QString StoreConversationSource::describe() const
 {
     // A diagnostic string, printed and never branched on.
-    return m_transport ? QStringLiteral("local event log (%1)").arg(m_store.path())
-                       : QStringLiteral("local event log, no projections (%1)").arg(m_store.path());
+    return m_cache ? QStringLiteral("local event log (%1)").arg(m_store.path())
+                   : QStringLiteral("local event log, no projections (%1)").arg(m_store.path());
 }
 
 std::optional<Seq> StoreConversationSource::visibleSeqFor(const ConversationId &conversation) const
@@ -931,7 +935,7 @@ std::optional<Seq> StoreConversationSource::visibleSeqFor(const ConversationId &
     if (!m_store.isOpen())
         return std::nullopt;
 
-    QSqlDatabase db = m_transport ? m_transport->connection() : QSqlDatabase();
+    QSqlDatabase db = m_cache ? m_cache->connection() : QSqlDatabase();
 
     // Without a projection connection there is no membership check available, and
     // answering "visible" without one would be exactly the server-sends-to-a-

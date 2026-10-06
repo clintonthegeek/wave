@@ -122,3 +122,35 @@ target_link_libraries(tst_socket PRIVATE
 )
 add_test(NAME tst_socket COMMAND tst_socket)
 set_tests_properties(tst_socket PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# T-204: the optimistic path over a real socket, with a real window.
+#
+# The suite that could not exist before this task, and it is not a bigger `tst_socket`. `tst_socket`
+# has a socket and no window; `tst_shell` has a window and a transport that answers on the spot —
+# so between them, "the pane renders before the host answers" had never been exercised against
+# something that had not already answered. Optimism is invisible in both halves.
+#
+# It links all four libraries at once. `Wave::Server` and `Wave::Wire` are the two ends of the
+# protocol, `Wave::Store` is the client's cache, and `Wave::Shell` is the window reading through
+# `ConversationSource`. Nothing else in the build asserts across that seam, so nothing else in the
+# build can catch a boundary that moved.
+add_executable(tst_optimistic tst_optimistic.cpp)
+target_link_libraries(tst_optimistic PRIVATE
+    Wave::Shell
+    Wave::Server
+    Wave::Store
+    Wave::Wire
+    Qt6::Sql
+    Qt6::Test
+    Qt6::WebSockets
+)
+# The pane headers are private to the shell library by design; this test reads what the window
+# *rendered*, so it includes them the same way `tst_shell` does rather than reaching for object
+# names — ONBOARDING trap 11 is a test that counts widgets by name and cannot fail once they are
+# renamed.
+target_include_directories(tst_optimistic PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/shell/src
+    ${CMAKE_SOURCE_DIR}/src/shell/include/wave/shell
+)
+add_test(NAME tst_optimistic COMMAND tst_optimistic)
+set_tests_properties(tst_optimistic PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

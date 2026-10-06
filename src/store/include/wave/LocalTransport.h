@@ -3,13 +3,14 @@
 
 #include "wave/ConversationProjection.h"
 #include "wave/EventStore.h"
+#include "wave/LogCache.h"
 #include "wave/WaveTransport.h"
 
 #include <QHash>
 #include <QSqlDatabase>
 #include <QList>
 #include <QObject>
-#include <map>
+#include <memory>
 
 namespace Wave
 {
@@ -40,6 +41,21 @@ namespace Wave
 /// provide asynchronous submission and the UI must render its optimistic overlay
 /// before sending. Synchronous completion is not a nonblocking guarantee.
 ///
+/// ## The read model is not this class's, since T-204
+///
+/// It used to own the projections, and that was true while the client *was* the host: one
+/// process committed and one object folded, so one object doing both was not two answers to
+/// anything. From stage 2 they are different processes — `LocalTransport` is then on the
+/// **server**, and the client's read model is a `LogCache` filled by what this host (or another)
+/// delivered. A read model reachable only through `LocalTransport` is a read model no stage-2
+/// client can have.
+///
+/// So `cache` is optional and defaults to a private one, which is what keeps every stage-1 caller
+/// unchanged and honest: with no cache given, this transport is the whole of its own read model.
+/// When one *is* given, this class folds through it and the projections are shared rather than
+/// duplicated — two copies of a projection would be two answers to "what is in this conversation",
+/// which is the thing §0 rule 1 exists to prevent.
+///
 /// ## What a caller must still do
 ///
 /// Apply its own optimistic application before calling `submit`, and roll back or
@@ -52,7 +68,11 @@ class LocalTransport : public WaveTransport
 
 public:
     /// Takes a store it does not own. `store` must outlive this.
-    explicit LocalTransport(EventStore &store, QObject *parent = nullptr);
+    ///
+    /// `cache` is the read model to fold through; null means this transport owns a private
+    /// `LogCache`. Either way the cache is owned here unless the caller kept it, so a stage-1
+    /// caller has nothing to keep and a stage-2 caller has exactly one.
+    explicit LocalTransport(EventStore &store, LogCache *cache = nullptr, QObject *parent = nullptr);
     ~LocalTransport() override;
 
     void submit(const OperationBatch &batch) override;
@@ -73,15 +93,17 @@ public:
 
     EventStore &store() { return m_store; }
 
-    /// The live projection for `conversation`, created on first use and owned here.
+    /// The read model this transport folds through. Never null: a private one is created when
+    /// the caller supplies none.
+    LogCache &cache() { return *m_cache; }
+
+    /// The live projection for `conversation`, created on first use.
     ///
-    /// Deliberately a plain `QSqlDatabase` connection of its own rather than the
-    /// store's: the store is the log, and the projection is a cache over it. Sharing
-    /// a connection would make "the projection does not write to the log" a matter of
-    /// which statements somebody remembered.
+    /// A forward onto `LogCache`, kept because a caller that wants to *validate against* a
+    /// conversation it holds should not have to know that the holder is a cache now.
     ConversationProjection &projectionFor(const ConversationId &conversation);
 
-    /// This transport's own connection to the store's file, opened on demand.
+    /// This transport's cache's connection to the store's file, opened on demand.
     QSqlDatabase connection() const;
 
     /// The host's clock. Everything authoritative about time comes from here (§2), and
@@ -108,10 +130,11 @@ private:
     void announceAppended(const ConversationId &conversation, Seq firstSeq, Seq lastSeq);
 
     EventStore &m_store;
-    QString m_connectionName;
-    /// `std::map` rather than `QHash`: a QHash of `unique_ptr` cannot be
-    /// instantiated, because QHash requires its values to be copyable.
-    std::map<QString, std::unique_ptr<ConversationProjection>> m_projections;
+    /// The read model. Never null; owned here only when the caller supplied none. A raw pointer
+    /// rather than a `unique_ptr` alongside it because exactly one of the two owns it and a second
+    /// owner would be a double free — the rule is written here so nobody has to infer it.
+    LogCache *m_cache = nullptr;
+    std::unique_ptr<LogCache> m_ownedCache;
     QList<ConversationId> m_subscriptions;
     /// What each subscriber has already been told, so `operationsDelivered` never
     /// re-sends and never skips. §9.1's `from_seq` in other words.
