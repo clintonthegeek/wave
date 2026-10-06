@@ -170,9 +170,21 @@ public:
     // -----------------------------------------------------------------------
 
     /// Events with `seq` strictly greater than `afterSeq`, in `seq` order.
-    /// Gaps are normal and are not reported: a gap is what an ACL-filtered event
-    /// looks like to an actor who cannot see it (§2).
+    ///
+    /// This read is not an authorisation check. A current member is sent the whole
+    /// contiguous log; someone who is not is refused before this is called (T-206).
+    /// The table itself has no holes. §2 allows a gap for an ACL-filtered event, and
+    /// `ingestDelivered` still refuses one, because this host does not emit one.
     QList<Event> eventsAfter(const ConversationId &conversation, Seq afterSeq) const;
+
+    /// §3.1: `actor` is a current member of `conversation` and may therefore read it.
+    ///
+    /// `owner`, `participant` and `reader` all may. A missing conversation, a member
+    /// who has left (`left_seq` set), and a query that failed all answer false — the
+    /// same answer, so a caller cannot tell those cases apart. That is what the
+    /// socket needs: the refusal for "not yours" and the refusal for "not held" are
+    /// one refusal.
+    bool actorMayRead(const ConversationId &conversation, const Actor &actor) const;
 
     /// §6 and T-204: stores events the **host** assigned, without assigning anything.
     ///
@@ -186,21 +198,13 @@ public:
     ///   * `seq` must be the immediate successor of what is already held, or the event is
     ///     already present — which is §7.1's idempotent retry, not an error;
     ///
-    /// **A gap is refused, and that is a deliberate deferral, not an oversight.**
-    /// `WaveTransport` says gaps in `seq` "are legal in the result and must not be treated as
-    /// corruption: a gap is what an ACL-filtered event looks like to an actor who cannot see it"
-    /// (§2). So once T-206 makes the host filter per actor, this method will be handed ranges
-    /// with holes in them and will refuse everything after the first hole.
-    ///
-    /// Refusing is the safe direction — it fails closed and writes nothing — and it is correct for
-    /// what the host sends *today*, which is contiguous. Relaxing it is not a small change, and
-    /// the reason is the chain: an event after a gap cannot be chained onto anything this cache
-    /// holds, so its `prev_hash` cannot be verified and its `history_hash` cannot be reproduced.
-    /// Accepting it means the cache holds a history it cannot check, and something must then say
-    /// so out loud rather than leaving playback trusting a chain that was never verified.
-    ///
-    /// **T-206 must settle this**, and the shape of the answer is: an unverifiable link is a fact
-    /// the cache records, and playback reports where its chain stops being checkable.
+    /// **A gap is refused.** §2 says a gap is what an ACL-filtered event looks like, and
+    /// a reader must tolerate one. T-206 settled which filter this host applies: membership
+    /// is the whole conversation or nothing. A current member is sent every event, in order,
+    /// with no holes. Someone who is not a member is refused and sent none. So this cache is
+    /// not handed a range it cannot chain, and an event whose `prev_hash` does not meet the
+    /// one it already holds is still a host to stop talking to. Recording an unverifiable
+    /// link would be the other settlement, and it is not this one.
     ///   * `prev_hash` must be the chain hash this store already holds at `seq - 1` (genesis
     ///     for the first), and `history_hash` must be `chainHash` of that and these bytes.
     ///

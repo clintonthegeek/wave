@@ -2226,3 +2226,48 @@ and `wave-server` build.
 
 What this does not do: T-206, the read-path disclosure, and T-207, membership discovery
 and the subscribe backfill. Neither was touched.
+
+## 2026-10-06 — T-206: a non-member receives nothing, and a member receives the whole log
+
+The disclosure was narrow and real. Writes already went through `HostValidator`, which
+refuses a non-member. `StoreConversationSource::visibleSeqFor` already hides a
+conversation from one. `SocketServer::handleRequest` and `handleSubscribe` checked
+whether this server *held* the conversation, and then sent every event. An authenticated
+peer could pull any wave the host had.
+
+The predicate is `EventStore::actorMayRead`: one row in `participant` with `left_seq`
+unset. Owner, participant and reader all may read. A missing conversation, a member who
+has left, and a query that failed are the same false, so the caller cannot tell them
+apart. The socket sends §7.3's constant refusal for all of them. The detail string stays
+on `refusedFrame`.
+
+`handleRequest` asks before it checks a quoted history hash. The mismatch frame carries
+the host's hash. A non-member who sent a guess would otherwise learn that the
+conversation exists and where its chain stands.
+
+A subscriber who is removed is taken off the delivery list the next time that
+conversation appends, and is sent nothing — not the removal, and not what comes after.
+Their next explicit read is refused. Pushing a refusal at the moment of removal would
+drop their whole session, which is a bigger answer than "this conversation is no longer
+yours", and the session may still be good for waves they remain in.
+
+**No per-event filter.** §2 says a gap is what an ACL-filtered event looks like, and
+`ingestDelivered` refuses one because an event after a hole cannot be chained onto
+anything the cache holds. T-204 left that as T-206's question and guessed the answer
+would be to record an unverifiable link. The filter this host applies is coarser than
+that: membership is the conversation. A current member is sent every event, in order. A
+non-member is sent none. The cache is not handed a range it cannot check, and it still
+refuses one. A finer filter, when a conversation has events a member must not see, has
+to bring that chain question back with it. It is not this task.
+
+`twoClientsShareOneConversation` subscribed sam before anyone had added him. That was
+the disclosure, used as a fixture. He is added first now.
+
+Validation: `tst_socket` 18 QtTest results, run twice. The three new ones are a
+non-member subscribe, a non-member request that quotes a hash and must not get a
+mismatch, and a reader who can read until he is removed. Dev `ctest` 13/13. Release
+`wave` and `wave-server` build.
+
+What this does not do: T-207. A client still cannot discover a conversation it has
+never been handed an id for, and `handleSubscribe` still backfills without quoting a
+history hash.

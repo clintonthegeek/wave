@@ -408,11 +408,10 @@ never passed it and is gone.
   copy, because `onSubmissionResolved` withdrew root contributions and returned when that list
   was empty. It now withdraws replies too, and a late refusal reopens the reply editor on the
   same anchor. `pendingCount()` counts both.
-  *Open question for T-206, recorded not resolved:* `WaveTransport` says a `seq` gap is legal
-  (§2, an ACL-filtered event), and `ingestDelivered` refuses one. That is right for what the host
-  sends today and wrong the moment the host filters per actor — an event after a gap cannot be
-  chained onto anything the cache holds, so its `prev_hash` cannot be verified. Refusing fails
-  closed, which is why it is allowed to stand for now.
+  *Settled by T-206:* `WaveTransport` says a `seq` gap is legal (§2, an ACL-filtered event), and
+  `ingestDelivered` refuses one. The host does not filter single events out of a member's log.
+  A current member is sent the whole contiguous history. A non-member is sent nothing. No gap
+  is produced, and the cache keeps refusing one.
   *Found by T-204, filed as T-207:* `SocketServer::handleSubscribe` backfills **without quoting a
   history hash**, so a forked client re-downloads the whole conversation on every reconnect and
   discards it, rather than being told once that the two ends disagree. It fails closed, so it is
@@ -427,9 +426,15 @@ never passed it and is gone.
   with. A late rejection is reported; one that arrives while another wave is open is
   shown when its wave comes back. A rejection that is not a stale revision leaves
   the host's paragraph and does not reopen the editor.
-- [ ] **T-206 — Server-side ACL enforcement.**
+- [x] **T-206 — Server-side ACL enforcement.** **Done 2026-10-06.**
   A user not in the participant set receives nothing. This is the first place the
   security property is actually testable — see T-601.
+  *Done:* `EventStore::actorMayRead` is the predicate (`left_seq IS NULL`, any role).
+  `handleRequest` asks it before the history-hash check. `handleSubscribe` uses it for
+  both "not held" and "not a member", so the refusal is one frame. A subscriber who is
+  removed is dropped from delivery and sent nothing further; their next explicit read is
+  refused. A reader may read. The log a member receives stays contiguous, so
+  `ingestDelivered` still refuses a gap and is not asked to store a chain it cannot check.
 - [ ] **T-207 — A client learns which conversations it is in.**
   Filed by T-204. The closed frame set has no "which conversations am I in", so a client
   cannot discover a conversation it has never heard of: `LogCache::watch()` is the only way a
@@ -444,7 +449,7 @@ never passed it and is gone.
 
 **Stage 2 gate: PASSED 2026-10-06.** Two windows, one shared conversation, edits both ways,
 against a real `wave.db`, driven twice and diffed. The transcript is in the archive. T-205,
-the gate's crude conflict, is done. T-206 is next.
+the gate's crude conflict, is done. T-206 is done. T-207 is next.
 
 ## Stage 3 — Live typing illusion
 

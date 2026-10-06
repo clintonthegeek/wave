@@ -65,6 +65,9 @@ private Q_SLOTS:
     void twoClientsEditingOneBlockProduceOneWinnerAndOneLoser();
     void twoClientsEditingDifferentBlocksBothSucceed();
     void aRevisionArrivesToTheClientThatLostTheEdit();
+    void aNonMemberReceivesNothingForAConversationTheServerHolds();
+    void aNonMemberRequestIsRefusedBeforeAnyHistory();
+    void aReaderMayReadAndARemovedMemberMayNot();
 
 private:
     /// Spins the event loop until `predicate` holds or the deadline passes.
@@ -259,10 +262,8 @@ void TestSocket::aSubscriptionToSomethingThisServerDoesNotHoldIsRefused()
              "subscribing to a conversation this server does not hold produced no refusal on the "
              "server, so the answer was silence");
 
-    // **What is NOT tested here, and must not be assumed:** membership. §3.1's ACL is T-206 and
-    // is not implemented; today the check is *hosting*, so a client that is not a member of a
-    // conversation this server does hold would still be served. Two users over one conversation
-    // is the stage 2 gate and T-206 is what closes this.
+    // Membership is a different test. This one is only "the id names nothing", and the
+    // refusal it sees is the same frame a non-member gets for a conversation that exists.
     const auto wave = writerFor(Actor{QStringLiteral("clinton@waves.local")})
                           ->createConversation(Host{QStringLiteral("waves.local")},
                                                QStringLiteral("Not joined"));
@@ -275,6 +276,10 @@ void TestSocket::twoClientsShareOneConversation()
     const auto wave = writer->createConversation(Host{QStringLiteral("waves.local")},
                                                 QStringLiteral("Shared"));
     QVERIFY2(wave.has_value(), "cannot create a conversation, so nothing below is a real test");
+    // Sam reads because he was added, not because the socket serves every authenticated
+    // peer. Without this, T-206's check refuses the subscribe and the rest of the test
+    // is measuring that refusal.
+    QVERIFY(writer->addParticipant(*wave, Actor{QStringLiteral("sam@waves.local")}, Role::Participant));
 
     Wire::WebSocketTransport *clinton =
         loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("clinton-password"));
@@ -717,6 +722,178 @@ void TestSocket::aRevisionArrivesToTheClientThatLostTheEdit()
              }),
              "the client that lost the edit was never sent the edit that beat it, so it has a "
              "rejection and nothing to reload from — which is the state T-205 cannot present");
+}
+
+void TestSocket::aNonMemberReceivesNothingForAConversationTheServerHolds()
+{
+    ConversationWriter *writer = writerFor(Actor{QStringLiteral("clinton@waves.local")});
+    const auto wave = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                 QStringLiteral("Private"));
+    QVERIFY(wave.has_value());
+    QVERIFY(writer->appendToRoot(*wave, QStringLiteral("a sentence sam must not receive")).has_value());
+    QVERIFY2(!m_store->actorMayRead(*wave, Actor{QStringLiteral("sam@waves.local")}),
+             "sam can read a conversation he was never added to, so the predicate T-206 asks is "
+             "already wrong");
+
+    Wire::WebSocketTransport *sam =
+        loggedIn(Actor{QStringLiteral("sam@waves.local")}, QStringLiteral("sam-password"));
+    QVERIFY(waitFor([&] { return !sam->isOffline(); }));
+
+    int refusals = 0;
+    QList<Event> delivered;
+    // The connection dies with `guard`. A lambda connected to `this` outlives the
+    // function, and the next test's stack is where it writes.
+    QObject guard;
+    connect(m_server, &Server::SocketServer::refusedFrame, &guard,
+            [&refusals](const QString &) { ++refusals; });
+    connect(sam, &WaveTransport::operationsDelivered, &guard,
+            [&delivered](const ConversationId &, Seq, Seq, const QList<Event> &events,
+                         const HistoryHash &) { delivered += events; });
+
+    sam->subscribe(*wave);
+
+    QVERIFY2(waitFor([&] { return refusals >= 1; }),
+             "subscribing to a conversation this server holds, as someone who is not in it, "
+             "produced no refusal");
+    QVERIFY2(delivered.isEmpty(),
+             "a non-member was sent events, which is the disclosure T-206 exists to close");
+    QVERIFY2(waitFor([&] { return sam->isOffline(); }),
+             "the non-member's subscribe was refused on the server and the client stayed Online, "
+             "so the refusal never reached the peer");
+}
+
+void TestSocket::aNonMemberRequestIsRefusedBeforeAnyHistory()
+{
+    // A request quotes a history hash. The mismatch answer carries the host's own hash,
+    // which is how a non-member would learn the conversation exists and where its chain
+    // stands. The membership check has to run first, and the answer has to be a refusal.
+    ConversationWriter *writer = writerFor(Actor{QStringLiteral("clinton@waves.local")});
+    const auto wave = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                 QStringLiteral("Hashed"));
+    QVERIFY(wave.has_value());
+    QVERIFY(writer->appendToRoot(*wave, QStringLiteral("still not for sam")).has_value());
+    QVERIFY2(!m_store->actorMayRead(*wave, Actor{QStringLiteral("sam@waves.local")}),
+             "sam may read a conversation he was not added to; the request test cannot tell a "
+             "socket leak from a predicate that already says yes");
+
+    Wire::WebSocketTransport *sam =
+        loggedIn(Actor{QStringLiteral("sam@waves.local")}, QStringLiteral("sam-password"));
+    QVERIFY(waitFor([&] { return !sam->isOffline(); }));
+
+    int refusals = 0;
+    int mismatches = 0;
+    int deliveries = 0;
+    QStringList refusalDetails;
+    QStringList deliveredIds;
+    QObject guard;
+    connect(m_server, &Server::SocketServer::refusedFrame, &guard,
+            [&refusals, &refusalDetails](const QString &detail) {
+                ++refusals;
+                refusalDetails.append(detail);
+            });
+    connect(sam, &WaveTransport::historyMismatch, &guard,
+            [&mismatches](const ConversationId &, Seq, const HistoryHash &, const HistoryHash &) {
+                ++mismatches;
+            });
+    connect(sam, &WaveTransport::operationsDelivered, &guard,
+            [&deliveries, &deliveredIds](const ConversationId &id, Seq, Seq, const QList<Event> &events,
+                                         const HistoryHash &) {
+                ++deliveries;
+                deliveredIds.append(QStringLiteral("%1 (%2 events)").arg(id.value).arg(events.size()));
+            });
+
+    sam->requestOperations(*wave, NoSeq,
+                           HistoryExpectation::verifyAgainst(HistoryHash{QByteArray(21, '\x5')}));
+
+    QVERIFY2(waitFor([&] { return refusals >= 1; }),
+             "a non-member's history request produced no refusal");
+    QCOMPARE(mismatches, 0);
+    QVERIFY2(deliveries == 0,
+             qPrintable(QStringLiteral("deliveries=%1 ids=%2 refusals=%3 details=%4")
+                            .arg(deliveries)
+                            .arg(deliveredIds.join(QStringLiteral("; ")),
+                                 QString::number(refusals),
+                                 refusalDetails.join(QStringLiteral("; ")))));
+}
+
+void TestSocket::aReaderMayReadAndARemovedMemberMayNot()
+{
+    ConversationWriter *writer = writerFor(Actor{QStringLiteral("clinton@waves.local")});
+    const auto wave = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                 QStringLiteral("Readers"));
+    QVERIFY(wave.has_value());
+    QVERIFY(writer->appendToRoot(*wave, QStringLiteral("visible to a reader")).has_value());
+    // §3.1: a reader may read and may not write. The write half is the validator's.
+    // This is the read half, which the socket was not asking.
+    QVERIFY(writer->addParticipant(*wave, Actor{QStringLiteral("sam@waves.local")}, Role::Reader));
+    QVERIFY(m_store->actorMayRead(*wave, Actor{QStringLiteral("sam@waves.local")}));
+
+    Wire::WebSocketTransport *sam =
+        loggedIn(Actor{QStringLiteral("sam@waves.local")}, QStringLiteral("sam-password"));
+    Wire::WebSocketTransport *clinton =
+        loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("clinton-password"));
+    QVERIFY(waitFor([&] { return !sam->isOffline() && !clinton->isOffline(); }));
+
+    QList<Event> samEvents;
+    QList<Event> clintonEvents;
+    QObject guard;
+    connect(sam, &WaveTransport::operationsDelivered, &guard,
+            [&samEvents](const ConversationId &, Seq, Seq, const QList<Event> &events,
+                         const HistoryHash &) { samEvents += events; });
+    connect(clinton, &WaveTransport::operationsDelivered, &guard,
+            [&clintonEvents](const ConversationId &, Seq, Seq, const QList<Event> &events,
+                             const HistoryHash &) { clintonEvents += events; });
+
+    sam->subscribe(*wave);
+    clinton->subscribe(*wave);
+    QVERIFY2(waitFor([&] {
+                 const auto hasVisible = [](const QList<Event> &events) {
+                     for (const Event &event : events) {
+                         if (event.type() == OperationType::InsertBlock
+                             && std::get<InsertBlock>(event.operation).body
+                                    == QStringLiteral("visible to a reader"))
+                             return true;
+                     }
+                     return false;
+                 };
+                 return hasVisible(samEvents) && hasVisible(clintonEvents);
+             }),
+             "a reader was not sent the conversation, so §3.1's read column is not what the "
+             "socket enforces");
+
+    QVERIFY(writer->removeParticipant(*wave, Actor{QStringLiteral("sam@waves.local")}));
+    QVERIFY2(!m_store->actorMayRead(*wave, Actor{QStringLiteral("sam@waves.local")}),
+             "sam can still read after he was removed");
+    QVERIFY(writer->appendToRoot(*wave, QStringLiteral("after sam left")).has_value());
+
+    // Clinton is still a member, so his delivery is the clock: once he has the new
+    // sentence, the same append has had every chance to reach sam.
+    QVERIFY2(waitFor([&] {
+                 for (const Event &event : clintonEvents) {
+                     if (event.type() == OperationType::InsertBlock
+                         && std::get<InsertBlock>(event.operation).body
+                                == QStringLiteral("after sam left"))
+                         return true;
+                 }
+                 return false;
+             }),
+             "the member who stayed was not sent the append, so the wait cannot say whether sam "
+             "was excluded");
+    for (const Event &event : samEvents) {
+        if (event.type() == OperationType::InsertBlock) {
+            QVERIFY2(std::get<InsertBlock>(event.operation).body != QStringLiteral("after sam left"),
+                     "a removed member was sent an event from after he left");
+        }
+    }
+
+    int refusals = 0;
+    connect(m_server, &Server::SocketServer::refusedFrame, &guard,
+            [&refusals](const QString &) { ++refusals; });
+    const int before = samEvents.size();
+    sam->requestOperations(*wave, NoSeq);
+    QVERIFY2(waitFor([&] { return refusals >= 1; }),
+             "a removed member's later read produced no refusal");
+    QCOMPARE(samEvents.size(), before);
 }
 
 QTEST_MAIN(TestSocket)

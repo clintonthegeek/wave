@@ -261,6 +261,14 @@ void SocketServer::onBatchResolved(const ConversationId &conversation, const QSt
 
 void SocketServer::handleRequest(Peer &peer, const Wire::Request &request)
 {
+    // Before the history check. A mismatch frame carries the host's hash, and a
+    // non-member who quoted one would otherwise learn that the conversation exists
+    // and where its chain stands. §7.3: the refusal is the whole answer.
+    if (!peer.actor.has_value() || !m_store.actorMayRead(request.conversation, *peer.actor)) {
+        sendRefusal(peer, QStringLiteral("request for a conversation this actor may not read"));
+        return;
+    }
+
     const QList<Event> events = m_store.eventsAfter(request.conversation, request.afterSeq);
 
     // §9.1: if the caller quoted a history hash, the host checks its own at that point and
@@ -288,11 +296,12 @@ void SocketServer::handleRequest(Peer &peer, const Wire::Request &request)
 
 void SocketServer::handleSubscribe(Peer &peer, const ConversationId &conversation, bool subscribe)
 {
-    if (!m_store.conversations().contains(conversation)) {
-        // Same answer as a conversation this actor may not see. §3.1 is T-206 and is not
-        // implemented yet, so what exists today is a *hosting* check — and it deliberately
-        // cannot be the only thing that ever runs here.
-        sendRefusal(peer, QStringLiteral("subscribe to a conversation this server does not hold"));
+    // One check for "not held" and "not a member". Both are `actorMayRead` false, and
+    // both get the same refusal, so the wire cannot say which. A hosting-only check
+    // was the disclosure: any authenticated peer could subscribe to any conversation
+    // this server held.
+    if (!peer.actor.has_value() || !m_store.actorMayRead(conversation, *peer.actor)) {
+        sendRefusal(peer, QStringLiteral("subscribe to a conversation this actor may not read"));
         return;
     }
 
@@ -321,6 +330,17 @@ void SocketServer::deliverToSubscribers(const ConversationId &conversation)
     for (Peer *peer : m_peers) {
         if (!peer->actor.has_value() || !peer->subscriptions.contains(conversation))
             continue;
+
+        // Membership is checked at send time, not only at subscribe time. A peer who
+        // was removed is still in `subscriptions` until this runs, and sending the
+        // next event would be the disclosure §4.4 says ends immediately. Dropping the
+        // subscription sends nothing — including no refusal, which would tell them
+        // about a conversation they can no longer read by killing the session with a
+        // reason. Their next explicit read is refused like any other non-member.
+        if (!m_store.actorMayRead(conversation, *peer->actor)) {
+            peer->subscriptions.remove(conversation);
+            continue;
+        }
 
         const Seq from = peer->delivered.value(conversation, NoSeq);
         const QList<Event> events = m_store.eventsAfter(conversation, from);

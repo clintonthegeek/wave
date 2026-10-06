@@ -734,6 +734,25 @@ QList<Event> EventStore::eventsAfter(const ConversationId &conversation, Seq aft
     return readRange(conversation, afterSeq, false);
 }
 
+bool EventStore::actorMayRead(const ConversationId &conversation, const Actor &actor) const
+{
+    // Fail closed on every way this can be unanswered. A query error, a missing row and
+    // a member who has left are the same answer on purpose: the socket's refusal must
+    // not be able to say which of them happened.
+    if (!isOpen() || actor.isNull() || conversation.isNull())
+        return false;
+
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "SELECT 1 FROM participant\n"
+        "WHERE conversation_id = ?1 AND actor = ?2 AND left_seq IS NULL"));
+    query.addBindValue(conversation.value);
+    query.addBindValue(actor.address);
+    if (!query.exec())
+        return false;
+    return query.next();
+}
+
 QList<Event> EventStore::eventsUpTo(const ConversationId &conversation, Seq throughSeq) const
 {
     // Deliberately not `eventsAfter(NoSeq)` plus a loop-and-drop. The bounded read is the

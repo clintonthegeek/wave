@@ -51,9 +51,10 @@ model is a `LogCache`, `main.cpp` takes `--server`, and `wave-server listen` is 
 The stage-2 gate passed on 2026-10-06: two windows, one shared conversation, edits both ways,
 against a real `wave.db`, driven twice and diffed, clean under ASan. **T-205 is done:** a stale
 revision tells the user and puts their text back in the editor against the reloaded revision.
-**Next: T-206.** **Open and important:**
-`SocketServer` enforces §3.1 on writes (through the store) but checks **hosting only** on reads,
-so a non-member can pull any conversation the server holds. That is T-206.
+**T-206 is done:** a non-member's read is the same refusal as a conversation the server does
+not hold, and that check runs before any history hash is returned. **Next: T-207** (a client
+learns which conversations it is in). Subscribe still backfills without quoting a history
+hash; that is part of T-207, and it fails closed.
 
 ```bash
 cmake --preset dev
@@ -61,7 +62,7 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-13/13 targets pass; optimistic 9 + socket 15 + wire 45 + server 18 + event-log 54 + shell 176 +
+13/13 targets pass; optimistic 9 + socket 18 + wire 45 + server 18 + event-log 54 + shell 176 +
 store-source 61 + foundation 31 + seams 13 + mainwindow 6 QtTest results, none skipped.
 Dev and release both build. **These counts are a snapshot, not a claim to believe** — a
 previous version of this line listed `event-log` twice, with two different numbers, because
@@ -243,10 +244,11 @@ a plain `-l` order drops `applyConversationFilter` and fails at link time.
    `wave.db` twice and comparing the output does.
 
 13. **A refusal and a rejection are different answers, and "§3.1 is not implemented" hides
-    which.** The *store* enforces §3.1 on both paths (`visibleSeqFor`, `HostValidator`), so a
-    non-member's write is refused. `SocketServer`'s read path does not. When a test got a
-    refusal where it expected a conflict, the bug was in the fixture — and the sentence that
-    would have found it fastest was the one I had written three times saying the ACL was absent.
+    which.** The store enforces §3.1 on writes (`HostValidator`) and on its own reads
+    (`visibleSeqFor`). The socket now does too (`actorMayRead`, T-206). When a test got a
+    refusal where it expected a conflict, the bug was in the fixture — sam had never been
+    added — and the sentence that would have found it fastest was the one saying the ACL
+    was absent.
 14. **`QVERIFY2`'s reason is evaluated even when the assertion passes.** It is a function
     argument, so `qPrintable(failure->reason)` inside `QVERIFY2(!failure.has_value(), …)`
     dereferences an empty optional on the passing path and aborts. Compute the message first.

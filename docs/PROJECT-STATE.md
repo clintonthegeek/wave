@@ -5,10 +5,10 @@ has never been that — see § Trim at the bottom, which is the one thing here I
 
 ## Current focus
 
-**Stage 2, T-205 done. Next: T-206** (a non-member must not be able to read a conversation).
-A stale edit tells the user and puts their text back in the editor against the reloaded
-revision; the paragraph on screen stays the host's, and edits stay non-optimistic. 13/13 ctest.
-Counts are a snapshot, not a claim.
+**Stage 2, T-206 done. Next: T-207** (a client learns which conversations it is in). The socket
+refuses a read from anyone who is not a current member, with the same refusal it uses when the
+conversation is not held. A member is sent the whole contiguous log. 13/13 ctest. Counts are a
+snapshot, not a claim.
 
 ## Decisions in force
 
@@ -25,11 +25,12 @@ Counts are a snapshot, not a claim.
 - **The wire carries canonical bytes verbatim and checks them on receipt** — recompute `event_id`
   on arrival and refuse on mismatch. A wire format that exists twice is a wire format that will
   differ.
-- **§3.1 is enforced in the store and NOT on the socket's read path.** `visibleSeqFor` and
-  `HostValidator::mayWriteBlocks` both refuse a non-member, so *writes* are enforced today;
-  `SocketServer::handleRequest` and `handleSubscribe` check **hosting only**, so an authenticated
-  non-member can pull any conversation the server holds. **That is T-206 and it is a live
-  disclosure.** Do not read T-202 as having closed §3.1.
+- **§3.1 is enforced on the socket's read path as well as in the store.** `EventStore::actorMayRead`
+  is the predicate: a current member (`left_seq` unset), whatever the role. `handleRequest` asks
+  it before the history-hash check, so a mismatch frame cannot leak the host's hash.
+  `handleSubscribe` uses the same answer for "not held" and "not a member". A peer who is removed
+  is dropped from delivery and sent nothing further. Writes were already refused by
+  `HostValidator::mayWriteBlocks`.
 - **Passwords are Argon2id** (system `libargon2`, parameters embedded in the hash); **session
   tokens are stored as `SHA-256`** — nothing about 32 random bytes is guessable, only replayable.
 - **Revisions are the host's and a client cannot choose one.** §4.6's payload has no field for it;
@@ -88,10 +89,10 @@ Counts are a snapshot, not a claim.
 Traps are in [ONBOARDING.md](ONBOARDING.md) § Traps — **read that section before touching a
 layout, a test's timing, or a SQLite write.** The ones below are not in there.
 
-- **A gap in `seq` is refused by `ingestDelivered`, deliberately.** `WaveTransport` says a gap
-  is legal (§2: an ACL-filtered event), and T-206 will produce one. An event after a gap cannot be
-  chained onto anything the cache holds, so accepting it means holding a history it cannot check.
-  Refusing fails closed. T-206 settles it.
+- **A gap in `seq` is refused by `ingestDelivered`, and T-206 does not produce one.** Membership
+  is the whole conversation or nothing. A current member is sent every event in order. A
+  non-member is sent none. §2 still allows a gap for a finer filter; this host does not apply
+  one, because an event after a hole cannot be chained onto anything the cache holds.
 - **`QString()` is null and `QString("")` is empty; Qt binds the first as SQL NULL.** Two
   `TEXT NOT NULL` columns dropped their writes for eight tasks, *after* the log had accepted the
   event, so the caller was told it had committed. Use `Bind.h::bindText`.
@@ -101,7 +102,7 @@ layout, a test's timing, or a SQLite write.** The ones below are not in there.
 - **SQLite's `ON CONFLICT ... WHERE` filters the whole update, not one assignment.** Copying
   `markSeen`'s monotonic guard into `markDone` silently discarded the archive too.
 - **`visible_seq` goes into `LocalStore::isUnreadIn`** — what an actor may see is an ACL fact, not
-  a `local.db` fact. T-206 narrows it, not the widget.
+  a `local.db` fact. The socket now uses the same membership predicate. The widget still does not.
 - **Drive the real window, and run it twice.** Five defects in a row were found only against a
   real `wave.db`. No suite checks this on itself.
 - Startup replay is the correctness baseline; verified-cache optimisation is later.
