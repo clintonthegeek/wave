@@ -444,6 +444,20 @@ class Foundation : public QObject
         QCOMPARE(document.resolveAnchor(block(1), position), AnchorResolution(AnchorStatus::Stale));
         QCOMPARE(document.resolveAnchor(block(99), Position::null()), AnchorResolution(AnchorStatus::Gone));
         QCOMPARE(document.resolveAnchor(block(1), Position::null()), AnchorResolution(ResolvedOffset{0}));
+        // ADR 0009. This adapter has no anchor node, so an unreadable token is
+        // Stale and must not be reported as the lost-node answer. Detached is
+        // its own outcome: not offset 0, not an unreadable token, not a missing block.
+        QCOMPARE(describe(document.resolveAnchor(block(1), position)), QStringLiteral("stale"));
+        QCOMPARE(describe(AnchorResolution{AnchorStatus::Detached}), QStringLiteral("detached"));
+        QVERIFY2(describe(AnchorResolution{AnchorStatus::Detached})
+                     != describe(AnchorResolution{ResolvedOffset{0}}),
+                 "a detached anchor must not be reported as offset 0");
+        QVERIFY2(describe(AnchorResolution{AnchorStatus::Detached})
+                     != describe(AnchorResolution{AnchorStatus::Stale}),
+                 "a lost anchor node is not the same failure as an unreadable token");
+        QVERIFY2(describe(AnchorResolution{AnchorStatus::Detached})
+                     != describe(AnchorResolution{AnchorStatus::Gone}),
+                 "a lost anchor node keeps its block");
     }
     void reconciliationPreservesFailuresAndConflicts()
     {

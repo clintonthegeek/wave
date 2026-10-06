@@ -9,6 +9,11 @@ T-401, T-902
 > reader after deployment. Historical engine findings below remain evidence for
 > the measured revisions. reliability-v2 is actively delivering all asks; its
 > delivered revision must be evaluated independently.
+>
+> **Decided by [ADR 0009](0009-anchor-identity-detaches-onto-the-block.md),
+> 2026-10-06:** the relocation choice left open below. The reply rehomes onto
+> the block when its address is lost. The address is an identity in the block,
+> not a caret token, and an ordinary shift is not a relocation.
 
 Evidence: [`../reference-notes/reports/2026-10-04-crdt-alternatives-automerge-yrs-loro.md`](../reference-notes/reports/2026-10-04-crdt-alternatives-automerge-yrs-loro.md)
 and [`../reference-notes/reports/2026-10-04-collabtext-engine-appraisal.md`](../reference-notes/reports/2026-10-04-collabtext-engine-appraisal.md)

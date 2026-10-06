@@ -5,7 +5,8 @@
 >
 > **State of the world:** see [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md).
 > Stages 0, 1 and 2 passed their gates. The server owns the canonical log, and
-> the open wave is a document (ADR 0008). **Next task: T-301.** New here: read
+> the open wave is a document (ADR 0008). A within-block anchor is an identity
+> (ADR 0009). **Next task: T-302.** New here: read
 > [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
 
 ---
@@ -89,9 +90,10 @@ anchors) lives apart from block content. Do not model replies as nested
 structure, never the structure itself. This is the one place we follow Wave
 closely, and it is close to the source.
 
-**Anchors are block ids, then relative positions.** Never integer character
-offsets. Wave anchored by offset-plus-version and needed a server round-trip to
-re-anchor; we do not inherit that.
+**Anchors are block ids, then an identity inside the block.** Never integer
+character offsets. A shift that keeps that identity stays resolved. Losing it
+rehomes the reply onto the block and keeps the thread (ADR 0009). Wave's
+private-reply offset-plus-version round trip is not our model.
 
 **Authorisation is the server's job.** The server must never send content
 merely because a client promises not to display it. "Private" implemented as a

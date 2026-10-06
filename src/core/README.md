@@ -96,7 +96,9 @@ manifest/projection owns ordering. The current seam has no incremental edit/delt
 API. Stage-4 T-406 must specify neutral capabilities, delta replay, compatibility
 replacement and fallback reading before an engine is integrated. Unknown position
 tokens remain intact and resolve as Stale; a version prefix does not prove that
-engine encodings survive an upgrade.
+engine encodings survive an upgrade. A token this adapter understands, whose
+anchor node is gone, resolves as Detached and renders on the block. It is not
+rewritten to null (ADR 0009).
 
 LocalTransport currently submits synchronously to SQLite. Optimistic rendering
 and asynchronous network delivery are still stage-2 work. Submission ids are

@@ -32,4 +32,22 @@ QString describe(const Position &position)
                              : QStringLiteral("position(%1 serialized bytes)").arg(int(position.token().size()));
 }
 
+QString describe(const AnchorResolution &resolution)
+{
+    if (const auto *offset = std::get_if<ResolvedOffset>(&resolution)) {
+        return QStringLiteral("resolved(%1)").arg(qlonglong(offset->offset));
+    }
+    switch (std::get<AnchorStatus>(resolution)) {
+    case AnchorStatus::Resolved:
+        return QStringLiteral("resolved");
+    case AnchorStatus::Stale:
+        return QStringLiteral("stale");
+    case AnchorStatus::Detached:
+        return QStringLiteral("detached");
+    case AnchorStatus::Gone:
+        return QStringLiteral("gone");
+    }
+    Q_UNREACHABLE();
+}
+
 } // namespace Wave

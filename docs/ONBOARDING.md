@@ -54,7 +54,9 @@ revision tells the user and puts their text back in the editor against the reloa
 **T-206 is done:** a non-member's read is the same refusal as a conversation the server does
 not hold, and that check runs before any history hash is returned. **T-207 is done:** the
 host tells a session which conversations it may read, and subscribe quotes the history
-hash before sending a backlog. **Next: T-301** (decide the anchor relocation policy).
+hash before sending a backlog. **T-301 is done** (ADR 0009: a within-block
+anchor is an identity; losing it rehomes the reply onto the block). **Next:
+T-302**, the ephemeral draft preview.
 
 ```bash
 cmake --preset dev
@@ -102,12 +104,13 @@ Read in this order. Do not skip to the code — the ordering *is* the argument.
 | [0006](adr/0006-foundation-contracts.md) | Manifest owns order; reliable retries/recovery; explicit CRDT compatibility gates |
 | [0007](adr/0007-gui-reads-through-a-conversation-source.md) | The GUI reads through `ConversationSource`, never through storage |
 | [0008](adr/0008-the-open-wave-is-a-document.md) | The open wave is a document, not a transcript. Inbox is archive; playback is a source read |
+| [0009](adr/0009-anchor-identity-detaches-onto-the-block.md) | A within-block anchor is an identity. Losing it rehomes the reply onto the block |
 
 ### Correspondence
 
 [`handoff/`](handoff/) holds two outbound asks to the collabtext maintainers about
 the stage-4 engine. They are correspondence, not work items — the decision lives in
-ADR 0005 and the task it creates is T-301.
+ADR 0005. The relocation choice that task created is ADR 0009.
 
 The newest session handoff is
 [`2026-10-05-t114-face-strip.md`](handoff/2026-10-05-t114-face-strip.md): where stage 1

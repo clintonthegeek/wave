@@ -448,25 +448,18 @@ never passed it and is gone.
 **Stage 2 gate: PASSED 2026-10-06.** Two windows, one shared conversation, edits both ways,
 against a real `wave.db`, driven twice and diffed. The transcript is in the archive. T-205,
 the gate's crude conflict, is done. T-206 and T-207 are done. Stage 2's queue is
-empty. Next is stage 3, T-301.
+empty. Next is stage 3. T-301 is done. Next open task is T-302.
 
 ## Stage 3 — Live typing illusion
 
-- [ ] **T-301 — Decide the anchor relocation policy.**
-  ADR 0005 requires this **before stage 4**. Its historical probes found gaps in
-  affinity and explicit resolution failure; reliability-v2 is now delivering the
-  asks. Define the consumer's policy for deletion/unresolvable addresses against
-  the delivered behavior. If precise stable resolution cannot be guaranteed, two
-  accepted fallbacks are:
-  1. **A documented, logged relocation policy with a visible "reply detached"
-     marker.** Loro hands over the hook (`PosQueryResult::update`), so this is
-     implementable today, and it is close to what Wave actually did.
-  2. **Anchors degrade to whole-block targets with an offset hint**, and the docs
-     stop claiming character precision we cannot deliver.
-  Option 1 is the better product. **The point is to decide it here rather than under
-  stage-4 pressure.**
-  *Done when:* the choice is an ADR, `Position.h`'s `AnchorStatus` gains whatever arm
-  it needs, and §5.2 of the protocol spec matches.
+- [x] **T-301 — Decide the anchor relocation policy.**
+  *Done 2026-10-06, ADR 0009.* A within-block position names an anchor node in
+  the block body. A shift that keeps that identity is `ResolvedOffset`. Losing
+  the node is `AnchorStatus::Detached`: the thread renders on the block, the
+  token stays in the log, and the thread is not deleted. An unreadable token
+  stays `Stale`. A missing block stays `Gone`. No offset hint, no relocation
+  operation, one thread per block. `WholeDocumentDocument` does not return
+  `Detached`, because it cannot see a node. §5.2 matches.
 
 - [ ] **T-302 — Ephemeral `draft-preview` transport.**
   50–150 ms throttle. Never persisted, never in the event log, never counted

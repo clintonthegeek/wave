@@ -15,6 +15,7 @@ advice.** If your change contradicts one, stop and follow the
 | [0006](0006-foundation-contracts.md) | Foundation contracts before stage 1 | accepted |
 | [0007](0007-gui-reads-through-a-conversation-source.md) | The GUI reads through `ConversationSource`, not storage | accepted |
 | [0008](0008-the-open-wave-is-a-document.md) | The open wave is a document | accepted |
+| [0009](0009-anchor-identity-detaches-onto-the-block.md) | A within-block anchor is an identity; losing it rehomes the reply onto the block | accepted |
 
 ## How to write one
 

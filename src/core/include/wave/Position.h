@@ -123,13 +123,14 @@ QString describe(const Position &position);
 
 /// Outcome of resolving a `Position` against a current document state.
 ///
-/// The point of this type is that `Resolved` and "silently wrong" are not
-/// distinguishable by accident. An unresolved anchor that quietly becomes offset
-/// 0, or quietly becomes end-of-block, is silent data corruption for an inline
-/// reply — see ADR 0004 defect 2, where that is precisely the behaviour
-/// disqualifying collabtext's anchors today. Every implementation of
-/// `Document::resolveAnchor` must therefore be able to say "I could not resolve
-/// this", and callers must be able to act on the difference.
+/// The point of this type is that a located anchor and a wrong one are not
+/// the same value. An unresolved anchor that quietly becomes offset 0, or
+/// quietly becomes end-of-block, is silent data corruption for an inline
+/// reply — see ADR 0004 defect 2. ADR 0009 splits the failures: an unreadable
+/// token, a block that is here while its anchor node is not, and a block that
+/// is absent are three answers. Every implementation of
+/// `Document::resolveAnchor` must be able to say which, and callers must be
+/// able to act on the difference.
 struct ResolvedOffset
 {
     qsizetype offset = 0;
@@ -137,15 +138,22 @@ struct ResolvedOffset
     friend bool operator==(const ResolvedOffset &, const ResolvedOffset &) = default;
 };
 
+/// Failure of `resolveAnchor`. A success is a `ResolvedOffset`, not one of these.
+///
+/// `Resolved` names that success class so a caller can talk about it. An
+/// adapter MUST report a located anchor as `ResolvedOffset`, never as
+/// `AnchorStatus::Resolved`, so a success always carries its offset.
 enum class AnchorStatus : std::uint8_t {
-    Resolved, ///< The position resolved to a current offset.
-    Stale,    ///< The referent is gone: collected or compacted away. The anchor's intent survives; its address does not.
-    Gone,     ///< The block itself is not in this document, or is a tombstone with no resolvable content.
+    Resolved, ///< The success class. Returned as `ResolvedOffset`, not as this enumerator.
+    Stale,    ///< This adapter cannot interpret the token. The bytes stay. This is not a whole-block anchor.
+    Detached, ///< The block is present, the token is understood, and the anchor node is gone (ADR 0009). Render on the block. Keep the thread and the token.
+    Gone,     ///< The block itself is not in this document. A tombstone that still holds its body is not this.
 };
 
 using AnchorResolution = std::variant<ResolvedOffset, AnchorStatus>;
 
-/// Renders a resolution for diagnostics, distinguishing the three outcomes.
+/// Renders a resolution for diagnostics, distinguishing a located offset from
+/// each failure. The text is for humans and tests. Nothing parses it back.
 QString describe(const AnchorResolution &resolution);
 
 } // namespace Wave

@@ -2312,3 +2312,44 @@ quote is not backfilled and is not sent the next append). `tst_wire` 46. Release
 
 What this does not do: T-301. Anchor relocation is the next decision, and it is an
 ADR, not a frame.
+
+## 2026-10-06 — T-301: a within-block anchor is an identity, and losing it rehomes the reply
+
+ADR 0005 left two fallbacks and called the visible-relocation one "close to what
+Wave actually did." The Apache client does not have one relocation policy, and
+the slogan does not survive contact with it.
+
+A same-wavelet inline reply is a void `<reply/>` element in the blip body. The
+manifest holds the thread. The element's location is recomputed by walking the
+document, so inserting text before it moves the reply and the reply stays
+inline. Deleting the element keeps the thread. The model reports location `-1`,
+and the renderer moves the thread view onto the blip's ordinary reply slot.
+There is no relocation event and no badge. Backspace and delete beside the
+element are swallowed. Private replies in that client are a blip id;
+`anchorOffset` is in the schema and unused. Annotations shrink like carets, and
+they were not reply addresses.
+
+So the recorded policy is the outcome of that client, with our types instead of
+`-1`. `AnchorStatus::Detached` means the block is here, the token is understood,
+and the node is gone: render on the block, keep the thread, keep the token.
+`Stale` stays "this adapter cannot read the token," which is why
+`WholeDocumentDocument` still returns it for every nonempty position and must
+not return `Detached`. `Gone` stays "the block is absent." A shift that keeps
+the identity is `ResolvedOffset`. No new operation, no offset hint, one thread
+per block. §5.2 says the same thing. The editor rule — the node is not a caret
+target — is normative for stage 4 and has no implementation yet, because there
+is no node yet.
+
+T-305's probe is narrower than "did the engine report an update." An update also
+fires when someone types in front of a reply. The probe is: delete the anchored
+item and expect `Detached`; insert before it and expect the same identity,
+resolved.
+
+Validation: dev `ctest` 13/13, 25.27s. `unknownPositionNeverBecomesWholeBlock`
+checks the diagnostic: an unreadable token is `stale`, and `detached` is not
+offset 0, not `stale`, and not `gone`. QtTest slot counts are unchanged. No
+engine, no wire change, no new operation. Release was not rebuilt; dev linked
+`wave` and `wave-server`.
+
+What this does not do: T-302. Draft preview is the next task. Stage 4 still has
+no engine.

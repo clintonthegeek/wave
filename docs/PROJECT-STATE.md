@@ -5,9 +5,9 @@ has never been that — see § Trim at the bottom, which is the one thing here I
 
 ## Current focus
 
-**Stage 2 is done. Next: T-301** (anchor relocation, an ADR before stage 4). A session is told
-which conversations it may read, and a subscribe quotes the history hash before any backlog.
-13/13 ctest. Counts are a snapshot, not a claim.
+**Stage 3 is open. T-301 is done** (ADR 0009: a within-block anchor is an identity;
+losing it rehomes the reply onto the block). Next is T-302, the ephemeral draft
+preview. 13/13 ctest. Counts are a snapshot, not a claim.
 
 ## Decisions in force
 

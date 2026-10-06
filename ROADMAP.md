@@ -113,12 +113,11 @@ durable edit event is produced instead.
 **Nothing here is persisted.** This is a rendering effect, not a consistency
 problem — the famous demo effect without an OT implementation.
 
-**One decision belongs here rather than at stage 4.** ADR 0005 established that no
-off-the-shelf 2026 CRDT exposes a position token that is both affinity-aware and
-fails loudly when unresolvable — measured, not assumed, across four engines. So
-*whether to adopt a documented relocation policy with a visible "reply detached"
-marker* (close to what Wave did), or *degrade anchors to whole-block targets*, has
-to be decided while the consequences are still theoretical. It is T-301.
+**The anchor decision belongs here and is made.** ADR 0009: a within-block
+address is an identity in the block. A shift that keeps that identity stays
+resolved. Losing the identity rehomes the reply onto the block and keeps the
+thread. ADR 0005's engine measurements still stand; they constrain T-305, and
+they are not this policy.
 
 **Gate:** you can watch someone type in someone else's document.
 
@@ -127,7 +126,7 @@ to be decided while the consequences are still theoretical. It is T-301.
 **Deliverable:** block bodies become shared text behind `Document`; structural
 order remains in the manifest projection (ADR 0006). `ReplaceBody` survives as a
 compatibility operation with explicit concurrent-edit semantics. Within-block
-anchors gain relative positions under the policy decided by T-301.
+anchors gain an identity inside the block under ADR 0009.
 
 **Gate:** two people edit the same paragraph simultaneously and both edits survive.
 

@@ -194,20 +194,26 @@ public:
     virtual Position anchorAt(const BlockId &block, qsizetype offset, AnchorAffinity affinity) = 0;
 
     /// Resolves a `Position` to a current editor offset in `block`, locally and
-    /// without a server round-trip. That is the entire reason anchors are not
-    /// integer offsets: Wave's offset-plus-version anchoring needed one.
+    /// without a server round-trip. A within-block address is an identity in
+    /// the block body (ADR 0009). Finding that same identity, wherever the
+    /// text around it has moved, is a success. Wave's private-reply
+    /// offset-plus-version needed a server transform; the client that shipped
+    /// did not implement it, and this method does not grow one.
     ///
-    /// A null `Position` resolves to 0 for an existing block. A missing block
-    /// reports Gone; unsupported nonempty positions report Stale.
+    /// A null `Position` resolves to 0 for an existing block: the whole block,
+    /// on purpose. A missing block reports `Gone`. A nonempty token this
+    /// adapter cannot interpret reports `Stale` and is not drawn as a
+    /// whole-block anchor. A token this adapter understands, whose anchor node
+    /// is no longer in the block, reports `Detached`: the thread renders on
+    /// the block, and the stored token is left alone.
     ///
-    /// **Failure MUST be reported, never encoded as an offset.** A `Stale`
-    /// position — one whose referent was collected or compacted — is not the same
-    /// thing as offset 0, and not the same thing as end-of-block. collabtext
-    /// resolves an unresolvable anchor to end-of-document with no error, which is
-    /// silent data corruption for an inline reply (ADR 0004, defect 2). A
-    /// signature that can only return an offset makes that corruption
-    /// unrepresentable, so the typed result is part of the contract, not a
-    /// refinement of it.
+    /// **Failure MUST be reported, never encoded as an offset.** `Detached` is
+    /// not offset 0, `Stale` is not end-of-block, and a neighbour the engine
+    /// snapped to is not a resolved identity. collabtext resolves an
+    /// unresolvable anchor to end-of-document with no error, which is silent
+    /// data corruption for an inline reply (ADR 0004, defect 2). A signature
+    /// that can only return an offset makes that corruption unrepresentable,
+    /// so the typed result is part of the contract, not a refinement of it.
     virtual AnchorResolution resolveAnchor(const BlockId &block, const Position &position) const = 0;
 
 Q_SIGNALS:

@@ -116,8 +116,12 @@ AnchorResolution WholeDocumentDocument::resolveAnchor(const BlockId &block, cons
         return AnchorStatus::Gone;
     }
     if (!position.isNull()) {
-        // This adapter supports whole-block positions only, including when a
-        // future engine writes a well-formed token. Never silently relocate it.
+        // This adapter supports whole-block positions only. A nonempty token,
+        // including one a future engine wrote correctly, is unreadable here.
+        // `Detached` would rehome it onto the block (ADR 0009). That answer is
+        // legal only for an adapter that understood the token and can see that
+        // its node is gone. This one cannot tell those apart, so the token
+        // stays Stale and is not drawn as a whole-block anchor.
         return AnchorStatus::Stale;
     }
     return ResolvedOffset{0};
