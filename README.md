@@ -4,10 +4,12 @@ A reconstruction of the Google Wave *experience* — conversation and document
 fused into one persistent shared object — on Qt 6, in 2026, without Wave's
 protocol or its OT engine.
 
-**Stage 0 includes a reviewed foundation repair (T-008).** Stage 1 has not
-started; next is T-101, the three-pane shell. See
-[`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md) for current verification and
-[`docs/ONBOARDING.md`](docs/ONBOARDING.md) for orientation.
+**Stages 0 and 1 both passed their gates.** Stage 1's is the seven-step script in
+[`ROADMAP.md`](ROADMAP.md), run in one window against a real `wave.db`; the three-pane
+chat form that T-101 through T-111 built did not pass it and was replaced. Stage 2 is
+under way: a server owns the canonical log, and clients read and write it over a
+WebSocket. See [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md) for where we actually
+are and [`docs/ONBOARDING.md`](docs/ONBOARDING.md) for orientation.
 
 ## What makes it Wave
 
@@ -43,7 +45,9 @@ cmake --build --preset dev -j 10        # always -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-7/7 targets pass; event-log 40 + foundation 31 QtTest results, none skipped.
+12/12 targets pass. The per-suite counts in `docs/ONBOARDING.md` are a snapshot of when
+they were last edited — `ctest` is the authority, and neither is worth believing without
+running it.
 
 ```
 AGENTS.md                  the contract — read first, always
@@ -51,11 +55,13 @@ ROADMAP.md                 stages 0–8 and their gates
 TASKLIST.md                the queue; [ ] → [~] → [x], never deleted
 wave-impetus.md            the strategy
 docs/ONBOARDING.md         start here if the project is new to you
-docs/PROJECT-STATE.md      ~30 lines; where we actually are
+docs/PROJECT-STATE.md      where we actually are; meant to be short
 docs/specs/                binding: protocol, schema, evolution path
 docs/adr/                  decisions that bind future agents
+docs/plans/                the how, one per stage or non-trivial task
 docs/reference-notes/      digests of the fetched specs, plus reports/
-docs/handoff/              notes to and from other projects
+docs/handoff/              newest = this project's state; older = snapshots,
+                           and there are also notes to and from other projects
 docs/decisions-archive.md  append-only; why a call was made
 reference/                 gitignored spec mirror + a tracked index
 ```

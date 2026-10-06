@@ -2010,3 +2010,44 @@ lowercase hex characters §1.1 demands, so `"other"` produces an id the validato
 create is then refused and the conversation is simply never built. `"cafe"` works and `"other"`
 does not, which is not a distinction anybody would guess. The tag is now `"beef"`, and the helper
 says why.
+
+## 2026-10-05 — A docs audit, and the reason it found so much
+
+Asked whether the documentation was up to date, consistent, and purged of stale claims. It was
+none of those, and the worst of it was in the two files that matter most.
+
+| File | What was wrong |
+|---|---|
+| `README.md` | "Stage 1 has not started; next is T-101" — four stages and a gate out of date, on the front door. Counts said 7/7 and event-log 40. The layout block omitted `docs/plans/` and described `docs/handoff/` as only notes to other projects. |
+| `AGENTS.md` | **"Baseline after T-008: 7/7 ctest targets pass"** and "Next task: T-202", both long since edited in a previous session. |
+| `docs/ONBOARDING.md` | Listed `event-log 47` **and** `event-log 40` in one sentence; still called the server library `waveserverdb`/`Wave::ServerDB` after the rename. |
+| `docs/PROJECT-STATE.md` | `event-log 47` where it was 54. |
+| stage 2 plan | Its T-201 footer said the target was `waveserverdb`; its own T-202 footer said it had been renamed to `waveserver`. Contradictory in one document. |
+
+**The AGENTS.md one is the lesson, and it is the same failure as everything else this file
+records.** I had "updated" that baseline earlier in the session with a Python `str.replace`, and
+`str.replace` does not fail when the anchor is absent — it does nothing and reports success. So a
+change I believed I had made was never made, and I found it a few hours later by grepping.
+
+That is the *same* defect as the mutation `sed` that matched nothing, which I have now caught
+three separate times and written about twice. The difference is that it was aimed at a document
+rather than a test, so there was no failing assertion to point at it — only a claim in a file
+somebody would believe.
+
+So the edits above were made through a helper that raises if an anchor is not found, and every one
+was verified by re-reading the line afterwards. Worth generalising to the ritual's document edits:
+**a documentation change with no test is a change with no check**, and the only cheap check is
+grepping for the sentence you meant to write.
+
+`AGENTS.md`'s own rule — "an assertion without a diagnosis is a bug in the assertion" — extends to
+a claim without a check, and a number in a document is a claim about a build.
+
+### PROJECT-STATE was 120 lines and promised ~30
+
+Trimming it to 80 removed only duplication with ONBOARDING § Traps; every unique fact stayed,
+including one (`joined_seq` as the source of join order) that the first cut of the trim dropped
+and that the "did the trim lose anything" check caught.
+
+Going further would mean deleting lessons somebody earned, so the remaining gap is now stated in
+the file itself under § Trim rather than left as a quiet lie in a header. It is not this audit's
+call to make silently.

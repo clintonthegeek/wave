@@ -57,8 +57,11 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-12/12 targets pass; socket 15 + wire 45 + server 18 + event-log 47 + shell 170 + store-source 61 + event-log 40 + foundation 31 +
-seams 13 + mainwindow 6 QtTest results, none skipped. Dev and release both build.
+12/12 targets pass; socket 15 + wire 45 + server 18 + event-log 54 + shell 170 +
+store-source 61 + foundation 31 + seams 13 + mainwindow 6 QtTest results, none skipped.
+Dev and release both build. **These counts are a snapshot, not a claim to believe** — a
+previous version of this line listed `event-log` twice, with two different numbers, because
+an edit appended a new list without removing the old one. `ctest` is the authority.
 
 ## Reading order
 
@@ -132,9 +135,9 @@ widgets:
   counterpart, `ConversationWriter`, is also in `wavecore` — assembling an operation
   needs a transport, not storage, which is what keeps `waveshell` off `Wave::Store`.
 
-And a fifth target, which is not a seam: **`waveserverdb`** (`Wave::ServerDB`, `src/server/`)
-holds the stage 2 host's state — users, Argon2id hashes, sessions, and a conversation registry
-with no table behind it. It is the one target that **does** link `Wave::Store`, because from
+And a fifth target, which is not a seam: **`waveserver`** (`Wave::Server`, `src/server/`)
+holds the stage 2 host's state — users, Argon2id hashes, sessions, a conversation registry with
+no table behind it, and the socket. It is the one target that **does** link `Wave::Store`, because from
 stage 2 the server owns the canonical log and writes the same `EventStore` the client replays.
 The client copy becomes a cache, which is what `AGENTS.md` already says a snapshot is.
 

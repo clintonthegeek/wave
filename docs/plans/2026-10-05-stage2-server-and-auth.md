@@ -115,9 +115,11 @@ the log.
 3. **`libargon2` was present, so there was no dependency question.** The plan's refusal-to-build
    branch stayed in `CMakeLists.txt` unexercised, which is the right place for it.
 
-**What actually got built.** `waveserverdb` (`Wave::ServerDB`) with `UserStore` and
-`ConversationRegistry`, plus a `waveserver` executable whose command line pokes both so the thing
-can be driven before it listens. 18 tests. Five mutations of the security properties, all caught.
+**What actually got built, at T-201.** `UserStore` and `ConversationRegistry`, plus a command
+line that pokes both so the thing can be driven before it listens. 18 tests. Five mutations of
+the security properties, all caught. The library was called `waveserverdb` here and is now
+`waveserver` — see T-202's footer for the rename and why a `db` suffix stops being true the
+moment a socket moves in.
 
 **T-202 is now done too**, so the last paragraph of this footer is the interesting one:
 

@@ -6,7 +6,8 @@
 > **State of the world:** see [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md).
 > Stage 0 and stage 1 both passed their gates; stage 2 is under way, and the
 > server owns the canonical log. The open wave is a document (ADR 0008).
-> **Next task: T-202.** New here: read [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
+> **Next task: T-204**, half done: the cache primitive is in, the optimistic path
+> over a real socket is not. New here: read [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
 
 ---
 
@@ -145,7 +146,7 @@ cmake --build --preset dev -j 10        # always -j 10; serial builds are slow
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-Baseline after T-008: **7/7 ctest targets pass**; `tst_eventlog` and
+Baseline: **12/12 ctest targets pass**; `tst_eventlog` and
 `tst_foundation` cover conformance plus isolation, restart and failure recovery. `tst_seam_independence` is a CMake script that **fails the
 required test suite** if a seam header reaches another seam or a non-allowlisted Qt header — it is
 a guard, not a test with a tolerance.
