@@ -329,6 +329,15 @@ private slots:
     void revisionIsStrictlyIncreasingAcrossAnInversion();
     void noTwoEventsInAConversationShareASeq();
 
+    // Ingest (T-204: the client stores the host's log, it does not author one)
+    void ingestStoresTheHostsEventsWithoutAssigningAnything();
+    void ingestOfAnAlreadyHeldEventIsSuccessNotFailure();
+    void ingestRefusesAGapAndWritesNothing();
+    void ingestRefusesAnEventWhoseIdDoesNotMatchItsBytes();
+    void ingestRefusesAnEventThatDoesNotChain();
+    void ingestRefusesAnEventWhoseHistoryHashCannotBeReproduced();
+    void ingestRefusesABatchSpanningTwoConversations();
+
     // Refusal (§7.3)
     void refusalIsByteIdenticalRegardlessOfReason();
     void authorisationFailureIsARefusalNotARejection();
@@ -1667,6 +1676,256 @@ void tst_eventlog::noTwoEventsInAConversationShareASeq()
                                     .arg(seqs.at(i).value)));
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Ingest (T-204)
+//
+// From stage 2 the client is not the writer. `append` assigns `seq`, `recorded_at`, `event_id`
+// and both chain hashes — it is a host operation wearing a client's interface — so a client that
+// kept calling it would author a second history beside the server's. `ingestDelivered` is the
+// other door, and these are the ways it must refuse.
+// ---------------------------------------------------------------------------
+
+/// A host's log, produced by a real store, ready to be delivered to a cache.
+namespace
+{
+
+/// Builds a small conversation in `host` and returns its events in order.
+///
+/// `blockBase` exists because **block ids are globally unique**, not per conversation: the first
+/// version hardcoded `blockFor(1)` and `blockFor(2)` for both conversations in the
+/// spanning-batch test, so the second conversation's insert failed and the test then called
+/// `first()` on an empty list and took the whole suite down with a QFATAL.
+QList<Event> hostLog(EventStore &host, const ConversationId &conversation, int blockBase = 1)
+{
+    LocalTransport transport(host);
+    transport.setActor(actorFor(QStringLiteral("alice")));
+    const QList<OperationOutcome> outcomes =
+        submit(transport, OperationBatch::create(conversation,
+                                                 {Operation{createPayload(conversation, QStringLiteral("Shared"))},
+                                                  Operation{insertPayload(blockFor(blockBase),
+                                                                           ThreadId{QStringLiteral("root")}, std::nullopt,
+                                                                           QStringLiteral("one"))},
+                                                  Operation{insertPayload(blockFor(blockBase + 1),
+                                                                           ThreadId{QStringLiteral("root")}, std::nullopt,
+                                                                           QStringLiteral("two"))}}));
+    if (outcomes.size() != 3 || !std::holds_alternative<Applied>(outcomes.last()))
+        return {};
+    return host.eventsAfter(conversation, NoSeq);
+}
+
+} // namespace
+
+void tst_eventlog::ingestStoresTheHostsEventsWithoutAssigningAnything()
+{
+    const QString hostPath = m_dir.filePath(QStringLiteral("ingest-host.db"));
+    const QString cachePath = m_dir.filePath(QStringLiteral("ingest-cache.db"));
+    EventStore *hostPtr = openStore(hostPath);
+    QVERIFY(hostPtr != nullptr);
+    std::unique_ptr<EventStore> hostOwner(hostPtr);
+    EventStore &host = *hostOwner;
+
+    EventStore *cachePtr = openStore(cachePath);
+    QVERIFY(cachePtr != nullptr);
+    std::unique_ptr<EventStore> cacheOwner(cachePtr);
+    EventStore &cache = *cacheOwner;
+
+    const QList<Event> delivered = hostLog(host, m_conversation);
+    QCOMPARE(delivered.size(), 3);
+    QVERIFY2(cache.lastSeq(m_conversation) == NoSeq, "the cache was not empty to begin with, so this "
+                                                      "test is not about ingesting");
+
+    const auto outcome = cache.ingestDelivered(delivered);
+    QVERIFY2(std::holds_alternative<Applied>(outcome),
+             qPrintable(QStringLiteral("ingest failed: %1").arg(outcomeName(outcome))));
+    QCOMPARE(std::get<Applied>(outcome).seq, Seq{3});
+
+    // The cache now holds the host's bytes, not a re-derivation of them.
+    QCOMPARE(cache.lastSeq(m_conversation), Seq{3});
+    const QList<Event> cached = cache.eventsAfter(m_conversation, NoSeq);
+    QCOMPARE(cached.size(), delivered.size());
+    for (int i = 0; i < cached.size(); ++i) {
+        QVERIFY2(Canonical::eventBytes(cached.at(i)) == Canonical::eventBytes(delivered.at(i)),
+                 "the cached event differs from the delivered one, so the cache is a second "
+                 "history rather than a copy");
+        QVERIFY(cached.at(i).id == delivered.at(i).id);
+        QVERIFY(cached.at(i).historyHash.bytes() == delivered.at(i).historyHash.bytes());
+    }
+}
+
+void tst_eventlog::ingestOfAnAlreadyHeldEventIsSuccessNotFailure()
+{
+    const QString hostPath = m_dir.filePath(QStringLiteral("ingest-repeat-host.db"));
+    const QString cachePath = m_dir.filePath(QStringLiteral("ingest-repeat-cache.db"));
+    EventStore *hostPtr = openStore(hostPath);
+    QVERIFY(hostPtr != nullptr);
+    std::unique_ptr<EventStore> hostOwner(hostPtr);
+    EventStore &host = *hostOwner;
+    EventStore *cachePtr = openStore(cachePath);
+    QVERIFY(cachePtr != nullptr);
+    std::unique_ptr<EventStore> cacheOwner(cachePtr);
+    EventStore &cache = *cacheOwner;
+
+    const QList<Event> delivered = hostLog(host, m_conversation);
+    QVERIFY(std::holds_alternative<Applied>(cache.ingestDelivered(delivered)));
+
+    // §7.1: a repeated delivery is the same delivery. A client that reconnects mid-stream gets
+    // events it already has, and reporting that as a failure would make a resumed connection
+    // look like a corrupt host.
+    const auto again = cache.ingestDelivered(delivered);
+    QVERIFY2(std::holds_alternative<Applied>(again),
+             "ingesting the same events twice failed, so a reconnect would look like corruption");
+    QCOMPARE(cache.lastSeq(m_conversation), Seq{3});
+}
+
+void tst_eventlog::ingestRefusesAGapAndWritesNothing()
+{
+    // **Refused today, on purpose — see `EventStore::ingestDelivered`.** `WaveTransport` calls a
+    // gap legal (§2: it is what an ACL-filtered event looks like), so T-206 will produce them and
+    // this will have to change. Refusing now fails closed and writes nothing, which is the safe
+    // direction for a method whose whole job is to decide what may become permanent local
+    // history. The assertion below is deliberately the *conservative* behaviour, so that whoever
+    // relaxes it sees a test that was written knowing what it was giving up.
+    const QString hostPath = m_dir.filePath(QStringLiteral("ingest-gap-host.db"));
+    const QString cachePath = m_dir.filePath(QStringLiteral("ingest-gap-cache.db"));
+    EventStore *hostPtr = openStore(hostPath);
+    QVERIFY(hostPtr != nullptr);
+    std::unique_ptr<EventStore> hostOwner(hostPtr);
+    EventStore &host = *hostOwner;
+    EventStore *cachePtr = openStore(cachePath);
+    QVERIFY(cachePtr != nullptr);
+    std::unique_ptr<EventStore> cacheOwner(cachePtr);
+    EventStore &cache = *cacheOwner;
+
+    const QList<Event> delivered = hostLog(host, m_conversation);
+    // Everything but the middle event: seq 1, 3.
+    const QList<Event> gapped{delivered.first(), delivered.last()};
+
+    const auto outcome = cache.ingestDelivered(gapped);
+    QVERIFY2(std::holds_alternative<Failed>(outcome), "a gap in the delivered sequence was accepted");
+    QVERIFY2(!std::get<Failed>(outcome).retryMeaningful,
+             "a gap was reported as retryable, so the client will keep asking for the same gap "
+             "forever instead of resynchronising");
+    QVERIFY2(cache.lastSeq(m_conversation) == NoSeq,
+             "a refused ingest still wrote rows, so a partially ingested prefix will never "
+             "converge on the host's log");
+}
+
+void tst_eventlog::ingestRefusesAnEventWhoseIdDoesNotMatchItsBytes()
+{
+    const QString hostPath = m_dir.filePath(QStringLiteral("ingest-id-host.db"));
+    const QString cachePath = m_dir.filePath(QStringLiteral("ingest-id-cache.db"));
+    EventStore *hostPtr = openStore(hostPath);
+    QVERIFY(hostPtr != nullptr);
+    std::unique_ptr<EventStore> hostOwner(hostPtr);
+    EventStore &host = *hostOwner;
+    EventStore *cachePtr = openStore(cachePath);
+    QVERIFY(cachePtr != nullptr);
+    std::unique_ptr<EventStore> cacheOwner(cachePtr);
+    EventStore &cache = *cacheOwner;
+
+    const QList<Event> delivered = hostLog(host, m_conversation);
+    QList<Event> tampered = delivered;
+    tampered[1].operation = Operation{ReplaceBody{blockFor(1), Revision{1},
+                                                   QStringLiteral("rewritten in transit"),
+                                                   BodyFormat::textPlain()}};
+    // `id`, `prev_hash` and `history_hash` all still describe the *original* event.
+
+    const auto outcome = cache.ingestDelivered(tampered);
+    QVERIFY2(std::holds_alternative<Failed>(outcome),
+             "an event whose body was rewritten but whose id still described the original was "
+             "accepted, so a host can put content in a client's log under someone else's name");
+    QVERIFY2(cache.lastSeq(m_conversation) == NoSeq, "the refused event was written anyway");
+}
+
+void tst_eventlog::ingestRefusesAnEventThatDoesNotChain()
+{
+    const QString hostPath = m_dir.filePath(QStringLiteral("ingest-chain-host.db"));
+    const QString cachePath = m_dir.filePath(QStringLiteral("ingest-chain-cache.db"));
+    EventStore *hostPtr = openStore(hostPath);
+    QVERIFY(hostPtr != nullptr);
+    std::unique_ptr<EventStore> hostOwner(hostPtr);
+    EventStore &host = *hostOwner;
+    EventStore *cachePtr = openStore(cachePath);
+    QVERIFY(cachePtr != nullptr);
+    std::unique_ptr<EventStore> cacheOwner(cachePtr);
+    EventStore &cache = *cacheOwner;
+
+    const QList<Event> delivered = hostLog(host, m_conversation);
+    // A cache that already holds seq 1, then a delivery whose seq 2 chains onto the *genesis*
+    // hash instead — i.e. a history that is internally consistent but not this cache's history.
+    QVERIFY(std::holds_alternative<Applied>(cache.ingestDelivered({delivered.first()})));
+
+    QList<Event> forked = {delivered.at(1)};
+    forked[0].prevHash = Canonical::genesisHash();
+    forked[0].historyHash = Canonical::chainHash(Canonical::genesisHash(),
+                                                 Canonical::eventBytes(forked[0]));
+
+    const auto outcome = cache.ingestDelivered(forked);
+    QVERIFY2(std::holds_alternative<Failed>(outcome),
+             "an event that chains onto a different history was accepted, so two histories can be "
+             "concatenated in one cache");
+    QVERIFY2(cache.lastSeq(m_conversation) == Seq{1},
+             "the refused event advanced the cache's frontier anyway");
+}
+
+void tst_eventlog::ingestRefusesAnEventWhoseHistoryHashCannotBeReproduced()
+{
+    const QString hostPath = m_dir.filePath(QStringLiteral("ingest-hash-host.db"));
+    const QString cachePath = m_dir.filePath(QStringLiteral("ingest-hash-cache.db"));
+    EventStore *hostPtr = openStore(hostPath);
+    QVERIFY(hostPtr != nullptr);
+    std::unique_ptr<EventStore> hostOwner(hostPtr);
+    EventStore &host = *hostOwner;
+    EventStore *cachePtr = openStore(cachePath);
+    QVERIFY(cachePtr != nullptr);
+    std::unique_ptr<EventStore> cacheOwner(cachePtr);
+    EventStore &cache = *cacheOwner;
+
+    const QList<Event> delivered = hostLog(host, m_conversation);
+    QList<Event> forged = {delivered.first()};
+    // Everything consistent except the claim about the past: the id and prev_hash still describe
+    // the real event, but the chain hash is a fiction.
+    forged[0].historyHash = HistoryHash{QByteArray(21, '\x5a')};
+
+    const auto outcome = cache.ingestDelivered(forged);
+    QVERIFY2(std::holds_alternative<Failed>(outcome),
+             "an event carrying an unreproducible history hash was accepted, so the chain this "
+             "cache stores is not the chain it can verify");
+}
+
+void tst_eventlog::ingestRefusesABatchSpanningTwoConversations()
+{
+    const QString hostPath = m_dir.filePath(QStringLiteral("ingest-mixed-host.db"));
+    const QString cachePath = m_dir.filePath(QStringLiteral("ingest-mixed-cache.db"));
+    EventStore *hostPtr = openStore(hostPath);
+    QVERIFY(hostPtr != nullptr);
+    std::unique_ptr<EventStore> hostOwner(hostPtr);
+    EventStore &host = *hostOwner;
+    EventStore *cachePtr = openStore(cachePath);
+    QVERIFY(cachePtr != nullptr);
+    std::unique_ptr<EventStore> cacheOwner(cachePtr);
+    EventStore &cache = *cacheOwner;
+
+    const QList<Event> first = hostLog(host, m_conversation, 1);
+    // **A hex tag, not "other".** `conversationFor` zero-pads the tag into the 32 lowercase hex
+    // characters §1.1 demands, so a tag with an `o`, a `t` or an `h` in it produces an id the
+    // validator rejects — and the create is then refused, which looks like the ingest test
+    // failing for no reason at all. The diagnosis cost three runs; "other" is not hexadecimal.
+    const QList<Event> second = hostLog(host, conversationFor(QStringLiteral("beef")), 10);
+    QVERIFY2(!first.isEmpty() && !second.isEmpty(),
+             qPrintable(QStringLiteral("one of the two conversations was not built "
+                                       "(first=%1, second=%2), so the mixed batch below is not "
+                                       "the one this test names")
+                            .arg(first.size())
+                            .arg(second.size())));
+
+    const auto outcome = cache.ingestDelivered({first.first(), second.first()});
+    QVERIFY2(std::holds_alternative<Failed>(outcome),
+             "a batch spanning two conversations was accepted, so there is no single frontier to "
+             "have advanced");
+    QVERIFY2(cache.lastSeq(m_conversation) == NoSeq, "one of the two was written anyway");
 }
 
 // ---------------------------------------------------------------------------

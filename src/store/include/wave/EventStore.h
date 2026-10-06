@@ -174,6 +174,45 @@ public:
     /// looks like to an actor who cannot see it (§2).
     QList<Event> eventsAfter(const ConversationId &conversation, Seq afterSeq) const;
 
+    /// §6 and T-204: stores events the **host** assigned, without assigning anything.
+    ///
+    /// From stage 2 the client is not the writer. `append` computes `seq`, `recorded_at`,
+    /// `event_id` and both chain hashes — it is a *host* operation wearing a client's interface —
+    /// so a client that kept calling it would be authoring a second history alongside the one
+    /// the server owns. This is the other door, and it is a door that **verifies**:
+    ///
+    ///   * `event_id` must equal `Canonical::eventId` of these bytes, so a tampered event is
+    ///     caught at the point it would otherwise become permanent local history;
+    ///   * `seq` must be the immediate successor of what is already held, or the event is
+    ///     already present — which is §7.1's idempotent retry, not an error;
+    ///
+    /// **A gap is refused, and that is a deliberate deferral, not an oversight.**
+    /// `WaveTransport` says gaps in `seq` "are legal in the result and must not be treated as
+    /// corruption: a gap is what an ACL-filtered event looks like to an actor who cannot see it"
+    /// (§2). So once T-206 makes the host filter per actor, this method will be handed ranges
+    /// with holes in them and will refuse everything after the first hole.
+    ///
+    /// Refusing is the safe direction — it fails closed and writes nothing — and it is correct for
+    /// what the host sends *today*, which is contiguous. Relaxing it is not a small change, and
+    /// the reason is the chain: an event after a gap cannot be chained onto anything this cache
+    /// holds, so its `prev_hash` cannot be verified and its `history_hash` cannot be reproduced.
+    /// Accepting it means the cache holds a history it cannot check, and something must then say
+    /// so out loud rather than leaving playback trusting a chain that was never verified.
+    ///
+    /// **T-206 must settle this**, and the shape of the answer is: an unverifiable link is a fact
+    /// the cache records, and playback reports where its chain stops being checkable.
+    ///   * `prev_hash` must be the chain hash this store already holds at `seq - 1` (genesis
+    ///     for the first), and `history_hash` must be `chainHash` of that and these bytes.
+    ///
+    /// All of it in one transaction, and nothing is written unless all of it holds: a partially
+    /// ingested prefix is a cache that will never converge.
+    ///
+    /// Returns `Applied{seq of the last event}` on success. Anything inconsistent is a `Failed`
+    /// with `retryMeaningful = false` — not a `Rejected`, because a rejection is about *this*
+    /// actor's request and there is no request here, and not a `Refusal`, because §3.1 is not
+    /// what failed. A host that has sent an inconsistent log is a host to stop talking to.
+    StoreResult ingestDelivered(const QList<Event> &events);
+
     /// Events in `[1, throughSeq]`, in `seq` order.
     ///
     /// The other half of `eventsAfter`, and the primitive T-117's playback needs: a read bounded

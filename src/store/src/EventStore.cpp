@@ -215,6 +215,134 @@ bool EventStore::isOpen() const
 // Writes
 // ---------------------------------------------------------------------------
 
+StoreResult EventStore::ingestDelivered(const QList<Event> &events)
+{
+    if (!m_open)
+        return Failed{QStringLiteral("store is not open"), true};
+    // Nothing to ingest is not a failure and is not an `Applied` for some conversation either:
+    // there is no frontier to report without one, so the caller gets an empty `Applied` — seq 0,
+    // which is `NoSeq`.
+    if (events.isEmpty())
+        return Applied{NoSeq};
+
+    const ConversationId &conversation = events.first().conversation;
+    for (const Event &event : events) {
+        if (event.conversation != conversation)
+            return Failed{QStringLiteral("ingest batch spans two conversations (%1 and %2), so "
+                                         "there is no single frontier to advance")
+                              .arg(conversation.value, event.conversation.value),
+                          false};
+    }
+
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.transaction())
+        return Failed{QStringLiteral("cannot begin: %1").arg(db.lastError().text()), true};
+
+    QSqlQuery query(db);
+
+    // **Every refusal goes through here.** The first version returned `Failed` from six places
+    // and rolled back from one, so five of them left the transaction open — and Qt commits an
+    // open transaction when the connection goes away, so a *refused* ingest wrote its rows
+    // anyway. `ingestRefusesAGapAndWritesNothing` was written before this fix on purpose, and it
+    // is the reason this comment exists.
+    const auto refuse = [&db](const QString &reason) {
+        db.rollback();
+        return Failed{reason, false};
+    };
+
+    HistoryHash previous = historyHashAt(conversation, lastSeq(conversation))
+                               .value_or(Canonical::genesisHash());
+    Seq frontier = lastSeq(conversation);
+
+    for (const Event &event : events) {
+        // **Already here is success, not failure.** §7.1 makes a repeated delivery the same
+        // delivery, and a client that reconnects mid-stream will be sent events it already has.
+        // Returning an error here would make a resumed connection look like a corrupt host.
+        if (event.seq.value <= frontier.value) {
+            const auto stored = eventAt(conversation, event.seq);
+            if (stored.has_value() && stored->id == event.id)
+                continue;
+            return refuse(QStringLiteral("seq %1 is held but holds a different event, so this is "
+                                         "a divergent history rather than a repeat")
+                              .arg(QString::number(event.seq.value)));
+        }
+
+        if (event.seq.value != frontier.value + 1) {
+            return refuse(QStringLiteral("event %1 arrives with a gap: the log holds %2")
+                              .arg(QString::number(event.seq.value), QString::number(frontier.value)));
+        }
+        if (!Canonical::isWellFormed(event.conversation)) {
+            return refuse(QStringLiteral("conversation_id is not <32 lowercase hex>@<host>"));
+        }
+        // §1.4's identity row, created here exactly as `append` creates it. Without this the
+        // insert trips the foreign key and the whole transaction rolls back — which is the right
+        // outcome for the wrong reason, and reads as "ingest is broken" rather than "the cache has
+        // no conversation row". The client is not authoring an identity; it is mirroring the one
+        // the host already committed.
+        if (std::holds_alternative<CreateConversation>(event.operation)
+            && !ensureIdentity(query, event)) {
+            const QString detail = query.lastError().text();
+            db.rollback();
+            return refuse(QStringLiteral("cannot record conversation identity for %1: %2")
+                              .arg(event.conversation.value, detail));
+        }
+        // The event's own identity. This is what makes the cache trustworthy: a host cannot hand
+        // a client a body it did not commit under the id it claims, and the codec's check on
+        // receipt is not the only place that can be enforced.
+        if (Canonical::eventId(event) != event.id) {
+            return refuse(QStringLiteral("event %1 does not match its own canonical bytes")
+                              .arg(QString::number(event.seq.value)));
+        }
+        if (event.prevHash.bytes() != previous.bytes()) {
+            return refuse(QStringLiteral("event %1 does not chain onto the log this store holds")
+                              .arg(QString::number(event.seq.value)));
+        }
+        const HistoryHash chain = Canonical::chainHash(previous, Canonical::eventBytes(event));
+        if (chain.bytes() != event.historyHash.bytes()) {
+            return refuse(QStringLiteral("event %1 carries a history hash this store cannot "
+                                         "reproduce from its own bytes")
+                              .arg(QString::number(event.seq.value)));
+        }
+
+        // §6: provably immutable after insert. There is no UPDATE anywhere in this path, so a
+        // delivered event that disagrees with a stored one is caught by the comparison above
+        // rather than overwritten here.
+        query.prepare(QStringLiteral(
+            "INSERT INTO event (conversation_id, seq, event_id, type, actor, occurred_at,"
+            " recorded_at, payload, prev_hash, history_hash, origin_host)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        query.addBindValue(event.conversation.value);
+        query.addBindValue(static_cast<qlonglong>(event.seq.value));
+        query.addBindValue(event.id.value);
+        query.addBindValue(Canonical::operationTypeId(event.type()));
+        query.addBindValue(event.actor.address);
+        query.addBindValue(event.occurredAt);
+        query.addBindValue(event.recordedAt);
+        query.addBindValue(QString::fromUtf8(Canonical::payloadBytes(event.operation)));
+        query.addBindValue(event.prevHash.bytes());
+        query.addBindValue(event.historyHash.bytes());
+        query.addBindValue(event.conversation.hostSuffix());
+        if (!query.exec()) {
+            const QString detail = query.lastError().text();
+            db.rollback();
+            return Failed{QStringLiteral("cannot store delivered event %1: %2")
+                              .arg(QString::number(event.seq.value), detail),
+                          false};
+        }
+
+        previous = event.historyHash;
+        frontier = event.seq;
+    }
+
+    if (!db.commit()) {
+        const QString detail = db.lastError().text();
+        db.rollback();
+        return Failed{QStringLiteral("cannot commit ingested events: %1").arg(detail), true};
+    }
+
+    return Applied{frontier};
+}
+
 StoreResult EventStore::append(Event event)
 {
     if (!m_open) {

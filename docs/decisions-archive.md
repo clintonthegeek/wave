@@ -1945,3 +1945,68 @@ kind of thing that recurs:
 - **`Counter` needs a hash generically, not per tag.** A per-tag list is a list to forget; the
   only ways to get a `QSet<Seq>` were to add `Seq` by hand or to stop asserting that no two events
   share a sequence number.
+
+## 2026-10-05 — T-204, part one: a client needs a door into the store that is not the writer's door
+
+Half of T-204, committed as half. The missing piece before anything else could happen: from
+stage 2 the client does not write the log, and `EventStore::append` is a **host** operation
+wearing a client's interface — it computes `seq`, `recorded_at`, `event_id` and both chain
+hashes. A client that kept calling it would author a second history beside the server's, and the
+two would agree until they didn't.
+
+So `EventStore::ingestDelivered(events)` is the other door, and it **verifies** rather than
+assigns: `event_id` must match these bytes, `seq` must be the immediate successor (or already
+held, which is §7.1's idempotent retry and a *success*), `prev_hash` must be what this cache
+holds at `seq - 1`, and `history_hash` must be reproducible from its own bytes. All of it in one
+transaction.
+
+Seven tests, and the interesting ones are the forgeries: a body rewritten in transit under
+someone else's `event_id`; a self-consistent history that chains onto genesis rather than onto
+this cache; a claimed `history_hash` the cache cannot reproduce; a batch spanning two
+conversations.
+
+### The bug my own tests caught in my own new code
+
+Five of the six refusal paths returned `Failed` **without rolling back**. Qt commits an open
+transaction when the connection goes away, so a *refused* ingest wrote its rows anyway — the
+precise failure the method exists to prevent, and the one
+`ingestRefusesAGapAndWritesNothing` was written to catch. Every refusal now goes through a
+single `refuse()` that rolls back first.
+
+`ingestRefusesAGapAndWritesNothing` was written **before** the fix, deliberately. A refusal test
+written after the code it justifies is a description, not a test.
+
+### A gap in `seq` is refused, and that is a deferral I am choosing not to hide
+
+`WaveTransport` is explicit: gaps "are legal in the result and must not be treated as
+corruption: a gap is what an ACL-filtered event looks like to an actor who cannot see it" (§2).
+`ingestDelivered` refuses one.
+
+That is correct for what the host sends today, which is contiguous, and wrong the moment T-206
+makes the host filter per actor. It is not a small relaxation, and the reason is the chain: an
+event after a gap cannot be chained onto anything this cache holds, so its `prev_hash` cannot be
+verified and its `history_hash` cannot be reproduced. Accepting it means the cache holds a
+history it cannot check — and then something has to say so out loud, because playback would
+otherwise trust a chain that was never verified.
+
+Refusing fails closed and writes nothing, which is the safe direction for the method whose entire
+job is deciding what becomes permanent local history. So it stands, it is asserted, and the
+assertion's comment says what it is giving up. **T-206 settles it**, and the shape of the answer
+is: an unverifiable link is a fact the cache records, and playback reports where its chain stops
+being checkable.
+
+## 2026-10-05 — T-204, part one: three ways a test fixture lies about the protocol
+
+Two of the seven ingest tests failed before the code under test ever ran, both in ways that read
+as product defects.
+
+**Block ids are globally unique, not per conversation.** The mixed-batch fixture built two
+conversations using `blockFor(1)` and `blockFor(2)` for both. The second conversation's insert
+was refused, its log came back empty, and the test then called `first()` on an empty `QList` —
+a `QFATAL` that took the whole suite down rather than failing one test.
+
+**A conversation tag has to be hexadecimal.** `conversationFor` zero-pads its tag into the 32
+lowercase hex characters §1.1 demands, so `"other"` produces an id the validator rejects. The
+create is then refused and the conversation is simply never built. `"cafe"` works and `"other"`
+does not, which is not a distinction anybody would guess. The tag is now `"beef"`, and the helper
+says why.

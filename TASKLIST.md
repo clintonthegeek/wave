@@ -372,9 +372,24 @@ never passed it and is gone.
   gap next to it, and corrected a wrong claim in the docs: `SocketServer` checks **hosting
   only** on the read path, so an authenticated non-member can pull any conversation the
   server holds. That is T-206, recorded rather than fixed here.
-- [ ] **T-204 — Optimistic local application.**
-  Local edits render immediately and send immediately. Never block the UI on the
-  server.
+- [~] **T-204 — Optimistic local application.** **Half done 2026-10-05.**
+  Local edits render immediately and send immediately. Never block the UI on the server.
+  *Done:* `EventStore::ingestDelivered` — the door a **client** uses to store the host's log
+  without assigning anything, which is what "the client's store is a cache" means. It verifies
+  `event_id`, contiguity, `prev_hash` and `history_hash` against its own bytes, writes nothing
+  unless all of it holds, and treats a repeat as §7.1 success rather than corruption. Seven
+  tests, including a rewritten body, a forked chain, an unreproducible hash and a mixed batch.
+  *Found by them, in my own new code:* five of six refusal paths returned without rolling back,
+  so a **refused** ingest wrote its rows anyway — Qt commits an open transaction when the
+  connection closes. Every refusal now goes through one `refuse()`.
+  *Still to do:* the optimistic path over a real async socket with a real window (the task's
+  actual title), the catch-up wiring that turns the cache into a read model, and `main.cpp`'s
+  transport choice. Not done, and not to be ticked until they are.
+  *Open question for T-206, recorded not resolved:* `WaveTransport` says a `seq` gap is legal
+  (§2, an ACL-filtered event), and `ingestDelivered` refuses one. That is right for what the host
+  sends today and wrong the moment the host filters per actor — an event after a gap cannot be
+  chained onto anything the cache holds, so its `prev_hash` cannot be verified. Refusing fails
+  closed, which is why it is allowed to stand for now.
 - [ ] **T-205 — Conflict handling.**
   Stale `expected_revision` → reject and reload, or show the conflict. Crude is
   fine. Notifying the user is not optional.
