@@ -81,3 +81,18 @@ add_test(NAME tst_seam_guard
         -DGUARD_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/check_seam_independence.cmake
         -P ${CMAKE_CURRENT_SOURCE_DIR}/test_seam_guard.cmake
 )
+
+# The stage 2 host: users, sessions, and the registry derived from the log.
+#
+# Separate from `tst_store_source` because the property under test is different in kind.
+# That suite checks the log; this one checks the server's authority over credentials, and
+# several of its tests read `server.db` back with plain SQL — a credential store that hashes
+# correctly in memory and writes a plaintext column is green through the API and worthless.
+add_executable(tst_server tst_server.cpp)
+target_link_libraries(tst_server PRIVATE
+    Wave::Store
+    Wave::ServerDB
+    Qt6::Sql
+    Qt6::Test
+)
+add_test(NAME tst_server COMMAND tst_server)

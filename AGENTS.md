@@ -4,9 +4,9 @@
 > are an agent, this is what you read. If you change it, change it here.
 >
 > **State of the world:** see [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md).
-> Stage 0 passed its gate and T-008 repaired the foundations; stage 1 is under
-> way. The open wave is a document (ADR 0008). **Next task: T-114.** New here:
-> read [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
+> Stage 0 and stage 1 both passed their gates; stage 2 is under way, and the
+> server owns the canonical log. The open wave is a document (ADR 0008).
+> **Next task: T-202.** New here: read [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
 
 ---
 

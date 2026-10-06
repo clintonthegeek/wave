@@ -328,8 +328,16 @@ never passed it and is gone.
 
 ## Stage 2 — Actual chat, same UI
 
-- [ ] **T-201 — Server skeleton and auth.**
-  Minimal service: users, sessions, conversation registry.
+- [x] **T-201 — Server skeleton and auth.** **Done 2026-10-05.**
+  `waveserver`, a fourth target, linking `Wave::Store` — the server owns the canonical log
+  and writes the same `EventStore` the client replays, so there is one implementation of the
+  canonical encoding rather than two that must agree byte for byte. `UserStore` holds users,
+  Argon2id hashes and sessions in **`server.db`, a different file from the log**; tokens are
+  32 random bytes stored only as `SHA-256`. `ConversationRegistry` holds **no table at all**
+  and derives the list from the log's events. 18 tests, and five mutations of the security
+  properties are each caught by at least one of them.
+  *Found by driving the real binary:* the DDL splitter I wrote on the first try could not
+  survive a multi-line `CREATE TABLE` — see the archive.
 - [ ] **T-202 — `WebSocketTransport`.**
   Second implementation of T-003's interface. If this task requires touching the
   conversation model, the interface is wrong — fix T-003 first.

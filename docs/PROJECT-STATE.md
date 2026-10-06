@@ -5,10 +5,12 @@ New here: [ONBOARDING.md](ONBOARDING.md).
 
 ## Current focus
 
-**Stage 1 gate passed 2026-10-05** — all seven steps of `ROADMAP.md`'s script, one window,
-offline, against a real `wave.db`, clean under ASan. **Next: T-201**, the stage 2 server.
-9/9 ctest (shell 170, store-source 61, event-log 40, foundation 31, seams 13, mainwindow 6);
-dev and release both build.
+**Stage 2, first task done.** T-201 added `waveserver`: users, Argon2id hashes, sessions in
+their own `server.db`, and a conversation registry with **no table behind it**. It links
+`Wave::Store` — the server now owns the canonical log and writes the same `EventStore` the
+client replays. **Next: T-202**, the WebSocket transport.
+10/10 ctest (server 18, shell 170, store-source 61, event-log 40, foundation 31, seams 13,
+mainwindow 6); dev and release both build.
 
 ## Decisions in force
 
@@ -18,6 +20,18 @@ dev and release both build.
 - ADR 0007 the GUI reads through `ConversationSource`, never storage; `unread` and
   `markRead` live behind that interface.
 - ADR 0008 the open wave is a document. Inbox is archive. Playback is a source read.
+- **The server owns the canonical log, and it is the same `EventStore`.** The client's
+  `wave.db` becomes a cache over it. Two implementations of the canonical encoding would have
+  to agree byte for byte, and a disagreement there is a fork of the log, not a bug report.
+- **`server.db` is not `wave.db` and not `LocalStore`.** Sessions expire and users get
+  disabled; the log is append-only and hash-chained. And credentials are the opposite of
+  disposable — `local.db` is deliberately disposable, which is why reusing it would invite
+  exactly the reasoning that produced `CREATE TABLE IF NOT EXISTS` as a migration.
+- **The registry is derived, not stored.** A table that can be populated without an event in
+  the log permits a conversation that exists for the server and nobody else.
+- **Passwords are Argon2id** (system `libargon2`), parameters embedded in the hash so the cost
+  can be raised later. **Session tokens are stored as `SHA-256`** — there is nothing to guess
+  about 32 random bytes, only to replay, so a work factor would only make the server slow.
 - **Inbox is `archived`, unread is a comparison.** Independent: a filed wave can be unread
   again, a read wave need not be filed. Opening writes nothing; only Done writes read state.
 - **`participants` is membership, not roles.** `ParticipantBar` is handed addresses and a
@@ -50,6 +64,10 @@ dev and release both build.
   the mutation *applied* first: a `sed` matching nothing, a mutation aimed at the wrong binary, or
   one site out of several identical guards has each reported itself as "the test cannot detect
   this". It also keeps finding dead code whose comments claim it is load-bearing.
+- **Use `Schema::applyDdl`; never split DDL on newlines.** T-201's first version did, and
+  could not survive a multi-line `CREATE TABLE … ) STRICT;` — every run failed with "incomplete
+  input". `LocalStore` already says why there is one implementation, and I wrote the second
+  one on the same afternoon.
 - **Never range-for over an accessor that returns by value.** `ConversationPane::conversation()`
   hands back `std::optional<ConversationView>` *by value*, and iterating
   `pane->conversation()->participants` binds iterators into a temporary destroyed before the first

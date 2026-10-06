@@ -1682,3 +1682,95 @@ inside. Rewinding the list because one row's document is historical would be a d
 a stranger one — you would lose sight of what happened elsewhere while reading the past of one
 wave. It is noted here rather than decided, because stage 2 changes the question: with a live
 server, "what is new" is not something the client should be holding still.
+
+## 2026-10-05 — T-201: the server owns the log, and the credential store is three decisions
+
+Stage 2's first task, and the two questions in it are worth writing down because both had an
+obvious wrong answer.
+
+### The server links `Wave::Store` rather than getting its own storage
+
+The server owns the canonical log from here. The obvious alternative — a separate server-side
+persistence layer — looks cleaner: the host never links code that also runs in a client. It is
+the wrong trade here, because the canonical *encoding* would then have two implementations that
+must agree byte for byte, and a disagreement there is a fork of the log rather than a bug report.
+Reusing `EventStore` means the server cannot drift from the client's idea of what an event is,
+because it *is* that code — including the hash chain and the conformance suite that already
+passes.
+
+The client's `wave.db` does not go away. It becomes a cache over the server's log, which is
+exactly what `AGENTS.md` says a snapshot is; stage 1 simply had the client playing both roles.
+
+### `server.db` is a different file, and not `LocalStore`
+
+Three reasons, and the third is the one that would have bitten:
+
+1. The log is append-only and hash-chained; sessions expire and users get disabled. Mutable
+   rows do not belong in a file whose integrity argument is immutability.
+2. "Drop every session" and "reset the log" must not be the same operation. The first is a
+   Tuesday; the second destroys history.
+3. `LocalStore` is *deliberately disposable* — §6 read state is per-device and never federated,
+   and a reinstall legitimately marks everything unread again. Credentials are the opposite.
+   Reusing that class would have put credentials next to a class whose header explains that its
+   contents are throwaway, and the next reader would reasonably infer they were too. It is also
+   how you end up treating `CREATE TABLE IF NOT EXISTS` as a migration, which this project has
+   already paid for once.
+
+### Argon2id for passwords, SHA-256 for tokens, and why they disagree
+
+Both hashes are in one file and deliberately have different costs.
+
+- **Passwords: Argon2id**, system `libargon2`, encoded form so `m`, `t` and `p` travel with the
+  hash and the work factor can be raised later without invalidating anybody. 64 MiB and three
+  passes. Not `QCryptographicHash` — that is a fast hash, the wrong tool for a guessable secret,
+  and the most common way a password store gets cracked. `CMakeLists.txt` refuses to configure
+  without `argon2.h` rather than falling back, because a build that quietly used a fast hash
+  would be worse than a build that does not build.
+- **Tokens: SHA-256.** 32 bytes of `QRandomGenerator`, stored only as a digest. There is nothing
+  to *guess* about that — only to replay — so a work factor buys nothing and costs the server a
+  64 MiB allocation per request. And storing the digest is what makes a stolen `server.db` a
+  list of user *names* rather than a list of live logins.
+
+Three refusals for one login, and that is the point: an unknown user, a wrong password and a
+disabled account all produce the same answer. Anything that tells them apart — a different
+error, a different return type, a measurable pause — is an account-existence oracle, and at stage
+2 that is a leak rather than a hypothesis.
+
+### The registry has no table, and a test says so
+
+`EventStore::conversations()` already answers "which conversations exist". A registry table would
+be a second source of truth, and the failure it permits is not a stale row — it is a conversation
+that exists for the server and for nobody else, which is an authorisation bug wearing the costume
+of a cache. `theRegistryHasNoTableOfItsOwnToDisagreeWith` reads `sqlite_master` and fails if a
+conversation table ever appears.
+
+### Five mutations, five caught, and the security ones matter
+
+Rewriting the token insert to store it verbatim, making the password check always succeed,
+dropping the expiry predicate, ignoring `disabled`, and making a duplicate `createUser` report
+success: each is caught, by at least one test and usually six. The one that failed to *build* was
+my mutation's fault, not the test's — the same failure mode as the three from stage 1's pass, and
+the reason every mutation script asserts it applied.
+
+### Three defects in my own work, all found by running the thing
+
+**A hand-rolled DDL splitter.** T-201's first `UserStore::open` split the schema on newlines and
+executed each line. A multi-line `CREATE TABLE … ) STRICT;` cannot survive that, so every single
+run failed with `incomplete input`. `LocalStore` already says why there is one implementation —
+"so there is one multi-statement implementation rather than two that can drift" — and I wrote the
+second one on the same afternoon. `Schema::applyDdl` is what it uses now.
+
+**The fixture never opened the store under test**, and four tests failed on `createUser` returning
+nothing. At a glance that reads as `createUser` being broken. It also asserted
+`!fixture.users.isOpen()` on the first test, which had been written as a check and was really a
+wish.
+
+**Three test bugs in a row**, each of which read as a product defect: two unbound `?`
+placeholders reported "cannot read the user table" (the storage claim is untested, so the
+diagnosis has to say that rather than implying corruption); a purge test that aged out its own
+only session, so its precondition was false; and an age-out predicate of `expires_at < now` that
+matches nothing, because a session with a one-second life expires in the *future*.
+
+The common shape: every one of these asserted something true of the world as it wished it were,
+and the harness had to be debugged before the product could be. That is the same lesson as the
+stage 1 gate's script, and it is why `ONBOARDING.md` keeps telling me to run the real thing.

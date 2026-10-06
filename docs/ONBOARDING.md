@@ -36,13 +36,15 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-**Stage 0 complete. Stage 1 tasks done, gate not run.** The open wave is a document
+**Stage 0 complete, stage 1 gated, stage 2 started.** The open wave is a document
 (ADR 0008): paragraphs, hover chrome, insert-below, replies that collapse, a quiet line at the
 end of the thread, a participant header that is a face strip, and a wave list that is a
 digest of the newest change each actor may see; Inbox is Done and opening writes nothing.
 Playback is a `ConversationSource` read cut at a sequence, and everything writable is closed
-when the scrubber is off the head. **The stage-1 gate passed 2026-10-05** — all seven steps in `ROADMAP.md`, one window, offline,
-against a real `wave.db`, clean under ASan. **Next: T-201.**
+when the scrubber is off the head. The stage-1 gate passed 2026-10-05 — all seven steps in `ROADMAP.md`,
+one window, offline, against a real `wave.db`, clean under ASan. **Stage 2's first task is
+done:** `waveserver` owns the canonical log and holds users, Argon2id hashes and sessions in
+`server.db`. **Next: T-202**, the WebSocket transport.
 
 ```bash
 cmake --preset dev
@@ -50,8 +52,8 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-9/9 targets pass; shell 170 + store-source 61 + event-log 40 + foundation 31 + seams 13 +
-mainwindow 6 QtTest results, none skipped. Dev and release both build.
+10/10 targets pass; server 18 + shell 170 + store-source 61 + event-log 40 + foundation 31 +
+seams 13 + mainwindow 6 QtTest results, none skipped. Dev and release both build.
 
 ## Reading order
 
@@ -124,6 +126,12 @@ widgets:
   `StoreConversationSource` now, reading projections and §6's read state. Its write
   counterpart, `ConversationWriter`, is also in `wavecore` — assembling an operation
   needs a transport, not storage, which is what keeps `waveshell` off `Wave::Store`.
+
+And a fifth target, which is not a seam: **`waveserverdb`** (`Wave::ServerDB`, `src/server/`)
+holds the stage 2 host's state — users, Argon2id hashes, sessions, and a conversation registry
+with no table behind it. It is the one target that **does** link `Wave::Store`, because from
+stage 2 the server owns the canonical log and writes the same `EventStore` the client replays.
+The client copy becomes a cache, which is what `AGENTS.md` already says a snapshot is.
 
 **If a change requires conversation-model or GUI code to know what transport,
 engine or store it is talking to, the boundary is wrong.** Fix the boundary; do not
@@ -222,22 +230,26 @@ a plain `-l` order drops `applyConversationFilter` and fails at link time.
    the face strip reshuffle. No suite checks this on itself; running the harness against one
    `wave.db` twice and comparing the output does.
 
-13. **Never range-for over an accessor that returns by value.** `conversation()` and
+13. **Split DDL with `Schema::applyDdl`, never on newlines.** A multi-line
+    `CREATE TABLE … ) STRICT;` cannot survive a line-at-a-time split, and every run then
+    fails with "incomplete input". `LocalStore` says there is one splitter on purpose; T-201
+    wrote the second one anyway.
+14. **Never range-for over an accessor that returns by value.** `conversation()` and
     `rendered()` hand back their containers by value, so iterating `pane->conversation()->participants`
     binds iterators into a temporary that is destroyed before the first iteration. It read freed
     stack and corrupted the heap, and the abort landed inside an unrelated `malloc` two steps
     later. Hold the value in a local first.
-14. **A sleep is a bet about the machine.** `QTest::qWait(20)` for a 5 ms timer failed
+15. **A sleep is a bet about the machine.** `QTest::qWait(20)` for a 5 ms timer failed
     intermittently with the position unmoved — nothing about playback, everything about the
     scheduler. `QTRY_VERIFY_WITH_TIMEOUT` on the condition, then assert *what was asked for*
     rather than how long it took. Related: `QCoreApplication::processEvents` is not an event
     loop — it returns once the queue empties and never runs the dispatcher's timer wait, so a
     harness driven by it watches a perfectly good timer do nothing. Use a `QEventLoop`.
-15. **A disabled widget still has to say why.** The greyed-out composer over an open wave read
+16. **A disabled widget still has to say why.** The greyed-out composer over an open wave read
     "Open a wave to add to it." A test asserting `isEnabled()` is green over that sentence, so
     assert *which* reason is given. Same shape as trap 1: the value can be right and the screen
     wrong.
-16. **A mutation aimed at one of several identical guards proves nothing.** `onTick` checked the
+17. **A mutation aimed at one of several identical guards proves nothing.** `onTick` checked the
     head both before and after incrementing, so weakening one comparison left the other standing
     and two single-site mutations reported NOTHING FAILED over a genuinely broken stop. Mutate
     every occurrence or none. And restoring a mutated file is not rebuilding it — the stale
