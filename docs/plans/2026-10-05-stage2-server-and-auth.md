@@ -119,6 +119,32 @@ the log.
 `ConversationRegistry`, plus a `waveserver` executable whose command line pokes both so the thing
 can be driven before it listens. 18 tests. Five mutations of the security properties, all caught.
 
-**Not done, and not started here:** no socket. T-202 adds `WebSocketTransport` *and* the server
-side that speaks to it. The `hello`/`welcome`/`refused` frames above are written down so both
-sides are built against one shape rather than two guesses.
+**T-202 is now done too**, so the last paragraph of this footer is the interesting one:
+
+**Not done, and not started:** no socket. T-202 adds `WebSocketTransport` *and* the server side
+that speaks to it.
+
+### T-202, 2026-10-05 — the frames above are eleven, and three things did not survive contact
+
+The `hello`/`welcome`/`refused` shape above was right and became the closed frame set: six client
+frames, five server frames. What changed:
+
+- **A bare payload cannot cross the wire.** The plan did not say how an operation is encoded, and
+  `decodePayload` is keyed by type — a `block.insert`'s canonical bytes do not say they are one.
+  Each operation is `{type, payload}` now, the shape an event already used, with the canonical
+  bytes inside a JSON **string** so `QJsonDocument` cannot re-encode them.
+- **`rejectionReasonFromId` did not exist.** `rejectionReasonId` did, and a wire needs both
+  directions. It refuses an unknown id rather than defaulting to `StaleRevision`, because a
+  client told "stale revision" rolls the user's edit back.
+- **The plan's `waveserverdb` is now `waveserver`,** and the executable is `wave-server`. The
+  `db` suffix was honest for T-201 and stopped being true when a socket moved into the same
+  library.
+
+12 tests over a real localhost connection. The one the two-client case earned: **a delivery cursor
+belongs to a peer.** One shared map meant the first subscriber consumed a conversation's history
+and every later subscriber was told it was empty, and every one-client test passed.
+
+Also worth carrying forward: `QVERIFY2`'s reason is evaluated even when the assertion **passes**,
+because it is a function argument. `qPrintable(failure->reason)` inside
+`QVERIFY2(!failure.has_value(), …)` aborts on the passing path. That one cost an `initTestCase`
+crash before it cost anything else.

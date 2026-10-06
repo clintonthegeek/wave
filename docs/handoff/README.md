@@ -19,9 +19,11 @@ Do not read the whole directory at session start. Read the newest one.
 [`../PROJECT-STATE.md`](../PROJECT-STATE.md) instead, which is where a fresh session
 should start.
 
-**One exists now:** [`2026-10-05-t117-playback.md`](2026-10-05-t117-playback.md),
-written at the end of T-117 — the last of stage 1's tasks, so what it has to say next is the
-**stage 1 gate**, not another task.
+**The newest is now** [`2026-10-05-stage2-t202-socket.md`](2026-10-05-stage2-t202-socket.md),
+written at the end of T-202. Stage 1 is gated and stage 2 has two tasks in it.
+
+[`2026-10-05-t117-playback.md`](2026-10-05-t117-playback.md) is the end of T-117, the last of
+stage 1's tasks.
 
 There is also [`2026-10-05-stage1-handoff.md`](2026-10-05-stage1-handoff.md), written after
 T-111. It is a snapshot and its forward-looking claims went stale as T-112 through T-117 landed
