@@ -13,19 +13,18 @@
 set(waveserver_PUBLIC_HEADERS
     include/wave/server/UserStore.h
     include/wave/server/ConversationRegistry.h
+    include/wave/server/SocketServer.h
 )
 
-add_library(waveserverdb STATIC
+add_library(waveserver STATIC
     ${waveserver_PUBLIC_HEADERS}
     src/UserStore.cpp
     src/ConversationRegistry.cpp
+    src/SocketServer.cpp
 )
-# Named `waveserverdb` rather than `waveserver` because the executable is `waveserver`, and
-# two targets cannot share a name. The suffix says what is in it: the server's own
-# persistent state and its view of the log. T-202 adds the socket to it.
-add_library(Wave::ServerDB ALIAS waveserverdb)
+add_library(Wave::Server ALIAS waveserver)
 
-target_include_directories(waveserverdb
+target_include_directories(waveserver
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${KDE_INSTALL_INCLUDEDIR}/Wave>
@@ -33,9 +32,9 @@ target_include_directories(waveserverdb
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-target_link_libraries(waveserverdb PUBLIC Wave::Store Qt6::Sql)
-target_compile_features(waveserverdb PUBLIC cxx_std_20)
-set_target_properties(waveserverdb PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(waveserver PUBLIC Wave::Store Wave::Wire Qt6::Sql Qt6::WebSockets)
+target_compile_features(waveserver PUBLIC cxx_std_20)
+set_target_properties(waveserver PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # Argon2id for passwords. The reference implementation, from the system, because a
 # memory-hard KDF is not something to reimplement and `QCryptographicHash` is the wrong
@@ -44,15 +43,20 @@ find_path(WAVE_ARGON2_INCLUDE_DIR argon2.h)
 find_library(WAVE_ARGON2_LIBRARY argon2)
 if(NOT WAVE_ARGON2_INCLUDE_DIR OR NOT WAVE_ARGON2_LIBRARY)
     message(FATAL_ERROR
-        "waveserver needs libargon2 (argon2.h and libargon2) for password hashing. "
+        "wave-server needs libargon2 (argon2.h and libargon2) for password hashing. "
         "Install the development package — on Debian and derivatives that is libargon2-dev — "
         "or T-201 does not build. There is deliberately no QCryptographicHash fallback: a "
         "fast hash is the wrong tool for a password, and a build that quietly used one "
         "would be worse than a build that refuses.")
 endif()
 
-target_include_directories(waveserverdb PRIVATE ${WAVE_ARGON2_INCLUDE_DIR})
-target_link_libraries(waveserverdb PRIVATE ${WAVE_ARGON2_LIBRARY})
+target_include_directories(waveserver PRIVATE ${WAVE_ARGON2_INCLUDE_DIR})
+target_link_libraries(waveserver PRIVATE ${WAVE_ARGON2_LIBRARY})
 
-add_executable(waveserver src/main.cpp)
-target_link_libraries(waveserver PRIVATE Wave::ServerDB Qt6::Core Qt6::Network)
+# `wave-server`, not `waveserver`: CMake will not give two targets the same name, and the
+# first cut resolved that by calling the library `waveserverdb` — a name that was honest for
+# one task and stopped being true the moment T-202 put a socket in it. A wrong name in a build
+# file is the same defect as a wrong comment: it sends the next reader somewhere the thing is
+# not, and this project has already paid for one of those.
+add_executable(wave-server src/main.cpp)
+target_link_libraries(wave-server PRIVATE Wave::Server Qt6::Core)

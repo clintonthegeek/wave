@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "wave/EventStore.h"
+#include "wave/LocalTransport.h"
+#include "wave/Types.h"
+#include "wave/wire/Frames.h"
+#include "wave/server/UserStore.h"
+
+#include <QByteArray>
+#include <QHash>
+#include <QObject>
+#include <QSet>
+#include <QString>
+
+#include <optional>
+
+class QWebSocket;
+
+namespace Wave::Server
+{
+
+/// The host's side of the socket: accepts connections, authenticates them, and answers the
+/// five client frames.
+///
+/// ## Why this is here and not in `wavewire`
+///
+/// The codec is protocol and lives in `Wave::Wire`, which knows nothing about accounts. This
+/// needs `UserStore`, so it links `Wave::Server` — and the dependency runs one way, the same
+/// way it runs everywhere else in this project. A transport that could read the credential
+/// store is a transport that can log in as anybody.
+///
+/// ## The one rule this class exists to enforce
+///
+/// **A frame from a connection with no session is answered with `Refused` and nothing else.**
+/// Not an error, not a `Failed`, not a `Resolved` with empty outcomes. §7.3 requires refusals
+/// to be byte-identical regardless of reason, and the only way to keep that promise across a
+/// network is to have exactly one answer and no room in it for a cause.
+class SocketServer : public QObject
+{
+    Q_OBJECT
+
+public:
+    SocketServer(EventStore &store,
+                 UserStore &users,
+                 LocalTransport &transport,
+                 QObject *parent = nullptr);
+    ~SocketServer() override;
+
+    SocketServer(const SocketServer &) = delete;
+    SocketServer &operator=(const SocketServer &) = delete;
+
+    /// Binds to `port`, or to an ephemeral one when `port` is 0.
+    ///
+    /// Empty on success, and the reason is a diagnosis. Returns the bound port in `boundPort`
+    /// so a caller that asked for 0 — every test, and any real deployment behind something that
+    /// chooses the port — can find out what it got without guessing.
+    std::optional<Failed> listen(quint16 port, quint16 *boundPort = nullptr);
+
+    /// Stops listening. Connected sockets are **not** closed: a client that is mid-batch gets
+    /// to finish it, because a batch that is committed and unanswered is a batch the client
+    /// will retry, and a batch that is abandoned halfway is one it cannot know about.
+    void stopListening();
+
+    quint16 port() const { return m_port; }
+
+    /// Connections currently open, authenticated or not. Diagnostics and tests.
+    int connectionCount() const;
+
+Q_SIGNALS:
+    /// A frame was refused. For the server's own log and nobody else: the detail goes here and
+    /// never onto the wire, which is the entire content of §7.3.
+    void refusedFrame(const QString &detail);
+
+    /// Something was appended to the log, so subscribers may be owed events. The host decides
+    /// what to send; this says there is something to send.
+    void logAppended(const ConversationId &conversation);
+
+private:
+    /// One connected peer. The session is `std::nullopt` until `hello` or `auth` succeeds, and
+    /// every frame before that is answered with the constant refusal.
+    struct Peer
+    {
+        QWebSocket *socket = nullptr;
+        std::optional<Actor> actor;
+        QSet<ConversationId> subscriptions;
+        /// **This peer's** cursor per conversation, so "what have I already been sent".
+        ///
+        /// It was one map for the whole server, which is wrong in a way only two clients can
+        /// show: the first subscriber to arrive consumed the conversation's history, so the
+        /// second one subscribed and was sent nothing at all — while the first test of this pair
+        /// passed, because it only ever had one subscriber.
+        ///
+        /// A cursor belongs to a reader. Sharing it makes delivery depend on who asked first,
+        /// which is not a thing a host may do.
+        QHash<ConversationId, Seq> delivered;
+    };
+
+    void onNewConnection();
+    void onTextMessageReceived(const QString &message);
+    void onDisconnected();
+
+    /// Sends a frame, and does nothing if the peer has gone.
+    void send(Peer &peer, const Wire::Frame &frame);
+
+    /// §7.3's answer. The *only* thing sent for anything the caller must not learn.
+    void sendRefusal(Peer &peer, const QString &detail);
+
+    /// §7.2's answer, routed back to the peer that submitted the batch.
+    ///
+    /// Keyed by `batchId` rather than returned from `submit`, because `WaveTransport` reports
+    /// through a **signal** — that is the seam's whole shape, and a server that reached for a
+    /// return value would be the one implementation of the interface that does not believe it.
+    void onBatchResolved(const ConversationId &conversation, const QString &batchId,
+                         const QList<OperationOutcome> &outcomes);
+
+    void handleHello(Peer &peer, const Wire::Hello &hello);
+    void handleAuth(Peer &peer, const Wire::Auth &auth);
+    void handleSubmit(Peer &peer, const Wire::Submit &submit);
+    void handleRequest(Peer &peer, const Wire::Request &request);
+    void handleSubscribe(Peer &peer, const ConversationId &conversation, bool subscribe);
+
+    /// Every event past `seq` for `conversation` goes to the peers subscribed to it.
+    ///
+    /// Driven by the store rather than by a per-write callback, because the server is the only
+    /// writer and the log is canonical: if an event reached the log, somebody has to deliver it,
+    /// and the log is the only place that question can be asked reliably.
+    void deliverToSubscribers(const ConversationId &conversation);
+
+    EventStore &m_store;
+    UserStore &m_users;
+    LocalTransport &m_transport;
+    QList<Peer *> m_peers;
+    quint16 m_port = 0;
+    /// The last sequence delivered per conversation, so a subscription delivers only what is
+    /// new. Without it, every append would re-send the whole conversation.
+    /// `batchId` → the peer to answer. `LocalTransport` is synchronous against this store, so a
+    /// batch is answered during `submit`; a transport that answered later would need this to
+    /// outlive the call, which is why it is a map and not a single pointer.
+    QHash<QString, Peer *> m_pendingBatches;
+};
+
+} // namespace Wave::Server

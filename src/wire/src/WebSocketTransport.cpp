@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "wave/wire/WebSocketTransport.h"
+
+#include "wave/Canonical.h"
+#include "wave/wire/Frames.h"
+
+#include <QWebSocket>
+
+namespace Wave::Wire
+{
+
+WebSocketTransport::WebSocketTransport(QUrl url, QObject *parent)
+    : WaveTransport(parent)
+    , m_url(std::move(url))
+{
+    m_socket = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
+    connect(m_socket, &QWebSocket::connected, this, &WebSocketTransport::onConnected);
+    connect(m_socket, &QWebSocket::disconnected, this, &WebSocketTransport::onDisconnected);
+    connect(m_socket, &QWebSocket::textMessageReceived, this,
+            &WebSocketTransport::onTextMessageReceived);
+}
+
+WebSocketTransport::~WebSocketTransport() = default;
+
+void WebSocketTransport::setCredentials(const Actor &actor, const QString &password)
+{
+    m_actor = actor;
+    m_password = password;
+}
+
+void WebSocketTransport::connectToHost()
+{
+    if (m_state == ConnectionState::Connecting || m_state == ConnectionState::Online)
+        return;
+    // Refused rather than attempted. A `wss://` endpoint would need a TLS configuration this
+    // class has no business choosing, and `http://` is not a WebSocket; guessing either way
+    // would produce a connection error that looks like an unreachable server.
+    if (m_url.scheme() != QStringLiteral("ws")) {
+        setState(ConnectionState::Offline);
+        return;
+    }
+    setState(ConnectionState::Connecting);
+    m_socket->open(m_url);
+}
+
+void WebSocketTransport::disconnectFromHost()
+{
+    m_socket->close();
+}
+
+void WebSocketTransport::setState(ConnectionState state)
+{
+    if (m_state == state)
+        return;
+    m_state = state;
+    Q_EMIT connectionStateChanged(state);
+}
+
+void WebSocketTransport::onConnected()
+{
+    // The envelope goes first and nothing else may precede it: the server answers any other
+    // frame from an unauthenticated peer with the constant refusal.
+    if (hasToken())
+        send(Auth{m_token});
+    else
+        send(Hello{m_actor, m_password});
+}
+
+void WebSocketTransport::onDisconnected()
+{
+    setState(ConnectionState::Offline);
+
+    // Everything in flight is answered, because §7.2's contract is *one final outcome per
+    // operation*. A batch whose socket died with the answer in transit has no outcome otherwise,
+    // and its optimistic block would stay on screen until the user reloaded.
+    //
+    // `Failed` with `retryMeaningful = true`, not a refusal: the batch was well-formed and may
+    // well be committed on the host. The client should keep the provisional application and
+    // retry — which is §7.3's rule for a host error and the reason this is not a refusal.
+    const QList<OperationBatch> orphaned = m_inFlight.values();
+    m_inFlight.clear();
+    for (const OperationBatch &batch : orphaned) {
+        resolveAsFailed(batch, QStringLiteral("the connection closed before the batch was answered"));
+    }
+}
+
+void WebSocketTransport::send(const Frame &frame)
+{
+    const auto bytes = encode(frame);
+    if (!bytes.has_value())
+        return;
+    m_socket->sendTextMessage(QString::fromUtf8(*bytes));
+}
+
+void WebSocketTransport::resolveAsFailed(const OperationBatch &batch, const QString &reason)
+{
+    QList<OperationOutcome> outcomes;
+    outcomes.reserve(batch.operations.size());
+    for (qsizetype i = 0; i < batch.operations.size(); ++i)
+        outcomes.append(OperationOutcome{Failed{reason, true}});
+    Q_EMIT batchResolved(batch.conversation, batch.batchId, outcomes);
+}
+
+void WebSocketTransport::submit(const OperationBatch &batch)
+{
+    // §7.1: "must not silently drop". Offline is answered, not ignored — the alternative is a
+    // paragraph the user can see and that nothing will ever commit.
+    if (isOffline()) {
+        resolveAsFailed(batch, QStringLiteral("offline: the batch was not sent"));
+        return;
+    }
+
+    // §7.1's idempotency key travels with the batch, and `content_hash` is recomputed here
+    // rather than trusted from the caller — the server checks it too, but a mismatch this side
+    // is a bug worth reporting as one instead of watching it come back as a refusal.
+    const QString contentHash = Canonical::batchContentHash(batch.conversation, batch.operations);
+    m_inFlight.insert(batch.batchId, batch);
+    send(Wire::Submit{batch.conversation, batch.batchId, batch.operations, contentHash});
+}
+
+void WebSocketTransport::requestOperations(const ConversationId &conversation, Seq afterSeq,
+                                           const HistoryExpectation &history)
+{
+    if (isOffline())
+        return;
+    send(Request{conversation, afterSeq, history});
+}
+
+void WebSocketTransport::subscribe(const ConversationId &conversation)
+{
+    if (isOffline())
+        return;
+    send(Subscribe{conversation});
+}
+
+void WebSocketTransport::unsubscribe(const ConversationId &conversation)
+{
+    if (isOffline())
+        return;
+    send(Unsubscribe{conversation});
+}
+
+void WebSocketTransport::onTextMessageReceived(const QString &message)
+{
+    const auto decoded = decode(message.toUtf8());
+    if (!decoded.has_value()) {
+        // A frame this build cannot read is not something to guess at. Nothing is answered,
+        // because there is no batch id to answer with, and inventing one would deliver outcomes
+        // for a submission nobody made.
+        return;
+    }
+
+    const Wire::FrameType type = frameTypeOf(*decoded);
+    if (Wire::frameSentByClient(type)) {
+        // The server sent a client frame. Ignoring is the right answer here and refusing is not:
+        // this class has no session to refuse, and the client has nothing to disclose anyway.
+        return;
+    }
+
+    if (const auto *welcome = std::get_if<Welcome>(&*decoded)) {
+        m_token = welcome->token;
+        setState(ConnectionState::Online);
+        return;
+    }
+
+    if (std::holds_alternative<RefusalFrame>(*decoded)) {
+        // §7.3: one refusal, no reason, and it means *not online* — there is no other way for
+        // the server to say it. The caller is not told whether the password was wrong or the
+        // account is disabled, which is the point.
+        //
+        // The token is **dropped**, because a token the host just refused is a token that will
+        // be refused again. Keeping it meant every subsequent `connectToHost()` replayed the bad
+        // token and went nowhere, and `hasToken()` answered true to a caller deciding whether
+        // it could reconnect.
+        m_token.clear();
+        setState(ConnectionState::Offline);
+        return;
+    }
+
+    if (const auto *resolved = std::get_if<Resolved>(&*decoded)) {
+        m_inFlight.remove(resolved->batchId);
+        Q_EMIT batchResolved(resolved->conversation, resolved->batchId, resolved->outcomes);
+        return;
+    }
+
+    if (const auto *events = std::get_if<Events>(&*decoded)) {
+        Q_EMIT operationsDelivered(events->conversation, events->fromSeq, events->toSeq,
+                                   events->events, events->historyHash);
+        return;
+    }
+
+    if (const auto *mismatch = std::get_if<HistoryMismatchFrame>(&*decoded)) {
+        Q_EMIT historyMismatch(mismatch->conversation, mismatch->requestedAfter, mismatch->expected,
+                               mismatch->served);
+        return;
+    }
+}
+
+} // namespace Wave::Wire

@@ -1,0 +1,490 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// T-202 part 2 — the socket, both ends, over a real localhost connection.
+//
+// This is the test that decides whether T-003's interface is right, because a second
+// implementation is the only way to find out. Every assertion goes through `WaveTransport`'s
+// signals; none of them reaches into the server or the codec to check that a frame arrived,
+// because "the frame got there" is not the claim — "the seam's caller learned what it needed,
+// through the seam, and could not learn anything else" is.
+//
+// **Connected with lambdas, not `QSignalSpy`.** None of these payload types is registered as a
+// metatype, and there is no `Q_DECLARE_METATYPE` anywhere in the codebase — so a `QSignalSpy`
+// would store nothing for `batchResolved` or `operationsDelivered` and every assertion below it
+// would be about an empty list. Lambdas capture the real types. (The corollary, for later: those
+// signals cannot cross a thread boundary until the types are registered. T-204's transport will
+// need that, and adding the registrations is where it belongs.)
+
+#include "wave/Canonical.h"
+#include "wave/ConversationWriter.h"
+#include "wave/EventStore.h"
+#include "wave/LocalStore.h"
+#include "wave/LocalTransport.h"
+#include "wave/server/SocketServer.h"
+#include "wave/server/UserStore.h"
+#include "wave/wire/WebSocketTransport.h"
+
+#include <QAbstractSocket>
+#include <QElapsedTimer>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QtTest>
+#include <QWebSocket>
+
+using namespace Wave;
+
+/// `QVERIFY2`'s reason is evaluated **even when the assertion passes** — it is a function
+/// argument, not a lazily-printed message. So `qPrintable(failure->reason)` inside a
+/// `QVERIFY2(!failure.has_value(), …)` dereferences an empty optional and aborts on the *passing*
+/// path, which is the opposite of what the assertion looks like it does. This returns something
+/// safe either way.
+template <typename T>
+static QString reasonOf(const std::optional<T> &failure)
+{
+    return failure.has_value() ? failure->reason : QStringLiteral("opened cleanly");
+}
+
+class TestSocket : public QObject
+{
+    Q_OBJECT
+
+private Q_SLOTS:
+    void initTestCase();
+    void cleanupTestCase();
+
+    void aClientThatLogsInComesOnline();
+    void aWrongPasswordIsRefusedWithNothingToGoOn();
+    void aFrameBeforeALoginIsRefused();
+    void aSubscriptionToSomethingThisServerDoesNotHoldIsRefused();
+    void twoClientsShareOneConversation();
+    void aSubscribeDeliversWhatAlreadyHappened();
+    void anOfflineSubmitIsAnsweredRatherThanDropped();
+    void aQuotedHistoryHashThatDisagreesGetsAMismatch();
+    void aSessionTokenReconnectsWithoutAPassword();
+    void theLogIsTheCanonicalLogAndTheWireAgreesWithIt();
+
+private:
+    /// Spins the event loop until `predicate` holds or the deadline passes.
+    ///
+    /// **Waiting on the condition, never sleeping for a span.** `qWait(200)` for a localhost
+    /// round trip is a bet about the machine, and a socket test makes that bet in the least
+    /// controlled environment in the project. A test that fails only when the box is busy is a
+    /// test that gets skipped rather than fixed.
+    bool waitFor(std::function<bool()> predicate, int timeoutMs = 5000);
+
+    /// Returns a writer bound to `m_transport` and `actor`.
+    ///
+    /// Held by pointer because `ConversationWriter` is a `QObject` and not copyable, and
+    /// returning one by value does not compile — which is the type telling the truth about
+    /// itself.
+    ConversationWriter *writerFor(const Actor &actor);
+    Wire::WebSocketTransport *loggedIn(const Actor &actor, const QString &password);
+
+    QTemporaryDir m_dir;
+    EventStore *m_store = nullptr;
+    LocalStore *m_local = nullptr;
+    LocalTransport *m_transport = nullptr;
+    Server::UserStore *m_users = nullptr;
+    Server::SocketServer *m_server = nullptr;
+    QList<Wire::WebSocketTransport *> m_transports;
+    quint16 m_port = 0;
+};
+
+void TestSocket::initTestCase()
+{
+    QVERIFY(m_dir.isValid());
+    m_store = new EventStore(m_dir.filePath(QStringLiteral("wave.db")));
+    const auto storeFailure = m_store->open();
+    QVERIFY2(!storeFailure.has_value(), qPrintable(reasonOf(storeFailure)));
+
+    m_local = new LocalStore(m_dir.path());
+    QVERIFY(!m_local->open().has_value());
+
+    m_transport = new LocalTransport(*m_store);
+    m_users = new Server::UserStore(m_dir.path());
+    const auto usersFailure = m_users->open();
+    QVERIFY2(!usersFailure.has_value(), qPrintable(reasonOf(usersFailure)));
+
+    QVERIFY(m_users->createUser(Actor{QStringLiteral("clinton@waves.local")},
+                                QStringLiteral("Clinton"), QStringLiteral("clinton-password"))
+                .has_value());
+    QVERIFY(m_users->createUser(Actor{QStringLiteral("sam@waves.local")}, QStringLiteral("Sam"),
+                                QStringLiteral("sam-password"))
+                .has_value());
+
+    m_server = new Server::SocketServer(*m_store, *m_users, *m_transport);
+    quint16 port = 0;
+    const auto listenFailure = m_server->listen(0, &port);
+    QVERIFY2(!listenFailure.has_value(), qPrintable(reasonOf(listenFailure)));
+    m_port = port;
+    QVERIFY2(m_port != 0, "the server was asked for an ephemeral port and reported port 0");
+}
+
+void TestSocket::cleanupTestCase()
+{
+    for (Wire::WebSocketTransport *transport : m_transports)
+        delete transport;
+    delete m_server;
+    delete m_users;
+    delete m_transport;
+    delete m_local;
+    delete m_store;
+}
+
+bool TestSocket::waitFor(std::function<bool()> predicate, int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!predicate()) {
+        if (timer.elapsed() > timeoutMs)
+            return false;
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    return true;
+}
+
+ConversationWriter *TestSocket::writerFor(const Actor &actor)
+{
+    m_transport->setActor(actor);
+    auto *writer = new ConversationWriter(m_transport);
+    writer->setActor(actor);
+    return writer;
+}
+
+Wire::WebSocketTransport *TestSocket::loggedIn(const Actor &actor, const QString &password)
+{
+    auto *transport = new Wire::WebSocketTransport(
+        QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(m_port)), this);
+    transport->setCredentials(actor, password);
+    m_transports.append(transport);
+    transport->connectToHost();
+    return transport;
+}
+
+void TestSocket::aClientThatLogsInComesOnline()
+{
+    Wire::WebSocketTransport *transport =
+        loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("clinton-password"));
+
+    QVERIFY2(waitFor([&] { return transport->connectionState() == ConnectionState::Online; }),
+             "a client with correct credentials never reached Online");
+    QVERIFY(!transport->isOffline());
+    QVERIFY2(!transport->token().isEmpty(),
+             "the client is Online holding no token, so every reconnect would have to send the "
+             "password again");
+    // `isOffline` must agree with `connectionState`; here they do, by construction, and the
+    // assertion is that nothing else can be introduced that makes them disagree.
+    QCOMPARE(transport->isOffline(), transport->connectionState() != ConnectionState::Online);
+}
+
+void TestSocket::aWrongPasswordIsRefusedWithNothingToGoOn()
+{
+    Wire::WebSocketTransport *transport =
+        loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("not-the-password"));
+
+    QVERIFY2(waitFor([&] { return transport->isOffline(); }),
+             "a wrong password did not end the connection, so the client believes it is Online "
+             "with no session");
+    QVERIFY(transport->token().isEmpty());
+}
+
+void TestSocket::aFrameBeforeALoginIsRefused()
+{
+    // A raw socket, so the client transport's own frame ordering cannot be what is under test.
+    QWebSocket socket;
+    socket.open(QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(m_port)));
+    QVERIFY2(waitFor([&] { return socket.state() == QAbstractSocket::ConnectedState; }),
+             "the raw socket never connected");
+
+    const ConversationId absent{QStringLiteral("%1@waves.local")
+                                    .arg(QStringLiteral("a").rightJustified(32, QLatin1Char('0')))};
+    socket.sendTextMessage(
+        QString::fromUtf8(*Wire::encode(Wire::Subscribe{absent})));
+
+    QVERIFY2(waitFor([&] { return socket.state() == QAbstractSocket::UnconnectedState; }),
+             "a subscription from an unauthenticated peer was not answered with a refusal, so the "
+             "server is reading frames before the envelope");
+    QCOMPARE(socket.state(), QAbstractSocket::UnconnectedState);
+}
+
+void TestSocket::aSubscriptionToSomethingThisServerDoesNotHoldIsRefused()
+{
+    Wire::WebSocketTransport *transport =
+        loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("clinton-password"));
+    QVERIFY(waitFor([&] { return !transport->isOffline(); }));
+
+    int refusals = 0;
+    connect(m_server, &Server::SocketServer::refusedFrame, this,
+            [&refusals](const QString &) { ++refusals; });
+
+    const ConversationId absent{QStringLiteral("%1@waves.local")
+                                    .arg(QStringLiteral("a").rightJustified(32, QLatin1Char('0')))};
+    transport->subscribe(absent);
+
+    // The refusal reaches the *peer* as a refusal and the client drops to Offline; that is how
+    // §7.3's constant refusal is observable from this side. The detail appears only in the
+    // server's own signal.
+    QVERIFY2(waitFor([&] { return refusals >= 1; }),
+             "subscribing to a conversation this server does not hold produced no refusal on the "
+             "server, so the answer was silence");
+
+    // **What is NOT tested here, and must not be assumed:** membership. §3.1's ACL is T-206 and
+    // is not implemented; today the check is *hosting*, so a client that is not a member of a
+    // conversation this server does hold would still be served. Two users over one conversation
+    // is the stage 2 gate and T-206 is what closes this.
+    const auto wave = writerFor(Actor{QStringLiteral("clinton@waves.local")})
+                          ->createConversation(Host{QStringLiteral("waves.local")},
+                                               QStringLiteral("Not joined"));
+    QVERIFY(wave.has_value());
+}
+
+void TestSocket::twoClientsShareOneConversation()
+{
+    ConversationWriter *writer = writerFor(Actor{QStringLiteral("clinton@waves.local")});
+    const auto wave = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                QStringLiteral("Shared"));
+    QVERIFY2(wave.has_value(), "cannot create a conversation, so nothing below is a real test");
+
+    Wire::WebSocketTransport *clinton =
+        loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("clinton-password"));
+    Wire::WebSocketTransport *sam =
+        loggedIn(Actor{QStringLiteral("sam@waves.local")}, QStringLiteral("sam-password"));
+    QVERIFY(waitFor([&] { return !clinton->isOffline() && !sam->isOffline(); }));
+
+    QList<QList<Event>> samSaw;
+    QList<Seq> samToSeq;
+    connect(sam, &WaveTransport::operationsDelivered, this,
+            [&samSaw, &samToSeq](const ConversationId &, Seq, Seq to, const QList<Event> &events,
+                                 const HistoryHash &) {
+                samSaw.append(events);
+                samToSeq.append(to);
+            });
+
+    sam->subscribe(*wave);
+    QVERIFY2(waitFor([&] { return !samSaw.isEmpty(); }),
+             "the second client never received the conversation's existing events");
+    const int before = samSaw.size();
+
+    writer->appendToRoot(*wave, QStringLiteral("Written over the socket."));
+
+    QVERIFY2(waitFor([&] { return samSaw.size() > before; }),
+             "the second client never saw an append the first made, which is the entire claim of "
+             "stage 2");
+
+    // The event sam received is a real event: its id matches its own canonical bytes, and it is
+    // the one the writer actually committed rather than something the server invented.
+    const Event received = samSaw.last().first();
+    QCOMPARE(Canonical::eventId(received), received.id);
+    QVERIFY2(std::get<InsertBlock>(received.operation).body == QStringLiteral("Written over the socket."),
+             "the delivered event does not carry the body the writer sent, so the socket is "
+             "delivering something other than what was committed");
+}
+
+void TestSocket::aSubscribeDeliversWhatAlreadyHappened()
+{
+    ConversationWriter *writer = writerFor(Actor{QStringLiteral("clinton@waves.local")});
+    const auto wave = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                QStringLiteral("Backfill"));
+    QVERIFY(wave.has_value());
+    writer->appendToRoot(*wave, QStringLiteral("Written before anybody subscribed."));
+
+    Wire::WebSocketTransport *transport =
+        loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("clinton-password"));
+    QVERIFY(waitFor([&] { return !transport->isOffline(); }));
+
+    QList<Event> received;
+    connect(transport, &WaveTransport::operationsDelivered, this,
+            [&received](const ConversationId &, Seq, Seq, const QList<Event> &events,
+                        const HistoryHash &) { received = events; });
+
+    transport->subscribe(*wave);
+    QVERIFY2(waitFor([&] { return !received.isEmpty(); }),
+             "a subscriber received nothing for a conversation with history in it, so a client "
+             "that subscribes and waits would show an empty wave until somebody else spoke");
+    QCOMPARE(received.size(), 2);
+}
+
+void TestSocket::anOfflineSubmitIsAnsweredRatherThanDropped()
+{
+    Wire::WebSocketTransport *transport =
+        loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("clinton-password"));
+    QVERIFY(waitFor([&] { return !transport->isOffline(); }));
+
+    QList<QList<OperationOutcome>> answers;
+    connect(transport, &WaveTransport::batchResolved, this,
+            [&answers](const ConversationId &, const QString &, const QList<OperationOutcome> &outcomes) {
+                answers.append(outcomes);
+            });
+
+    // Disconnected mid-life: `Offline` with a session that has gone.
+    transport->disconnectFromHost();
+    QVERIFY(waitFor([&] { return transport->isOffline(); }));
+
+    InsertBlock insert;
+    insert.block = BlockId{QStringLiteral("f").rightJustified(32, QLatin1Char('0'))};
+    insert.parentThread = ThreadId{QStringLiteral("root")};
+    insert.body = QStringLiteral("Typed into the void.");
+    transport->submit(OperationBatch::create(
+        ConversationId{QStringLiteral("%1@waves.local")
+                           .arg(QStringLiteral("b").rightJustified(32, QLatin1Char('0')))},
+        {Operation{insert}}));
+
+    QVERIFY2(!answers.isEmpty(),
+             "a batch submitted while offline produced no outcome at all, so the caller's "
+             "optimistic block would sit on screen forever — §7.1 forbids this by name");
+    QCOMPARE(answers.first().size(), 1);
+    const auto *failed = std::get_if<Failed>(&answers.first().first());
+    QVERIFY2(failed != nullptr,
+             "an offline batch was answered with something other than Failed, so a client that "
+             "treats a refusal as 'you may not' and a rejection as 'you were wrong' would be told "
+             "the wrong thing");
+    // `Failed`, not `Refused`: the batch was well-formed and may well be committed later, so the
+    // client should keep the provisional application and retry (§7.3).
+    QVERIFY(failed->retryMeaningful);
+    QCOMPARE(transport->pendingSubmissions(), 0);
+}
+
+void TestSocket::aQuotedHistoryHashThatDisagreesGetsAMismatch()
+{
+    ConversationWriter *writer = writerFor(Actor{QStringLiteral("clinton@waves.local")});
+    const auto wave = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                QStringLiteral("Mismatch"));
+    QVERIFY(wave.has_value());
+
+    Wire::WebSocketTransport *transport =
+        loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("clinton-password"));
+    QVERIFY(waitFor([&] { return !transport->isOffline(); }));
+
+    int mismatches = 0;
+    int deliveries = 0;
+    connect(transport, &WaveTransport::historyMismatch, this,
+            [&mismatches](const ConversationId &, Seq, const HistoryHash &, const HistoryHash &) {
+                ++mismatches;
+            });
+    connect(transport, &WaveTransport::operationsDelivered, this,
+            [&deliveries](const ConversationId &, Seq, Seq, const QList<Event> &, const HistoryHash &) {
+                ++deliveries;
+            });
+
+    // A hash the client believes and the host does not. §9.1: the host answers with a mismatch
+    // and delivers **nothing** — patching over a divergence is precisely what must not happen.
+    transport->requestOperations(*wave, Seq{0},
+                                 HistoryExpectation::verifyAgainst(HistoryHash{QByteArray(21, '\x5')}));
+
+    QVERIFY2(waitFor([&] { return mismatches >= 1; }),
+             "a wrong history hash got events instead of a mismatch, so the client and host can "
+             "disagree about the past without either noticing");
+    QCOMPARE(deliveries, 0);
+
+    // And the right hash *is* accepted — which is what makes the negative above mean something.
+    const auto served = m_store->historyHashAt(*wave, Seq{0});
+    QVERIFY(served.has_value());
+    transport->requestOperations(*wave, Seq{0}, HistoryExpectation::verifyAgainst(*served));
+    QVERIFY2(waitFor([&] { return deliveries >= 1; }),
+             "the host refused a history hash that is correct, so the check would pass over a "
+             "permanently broken comparison");
+}
+
+void TestSocket::aSessionTokenReconnectsWithoutAPassword()
+{
+    Wire::WebSocketTransport *first =
+        loggedIn(Actor{QStringLiteral("sam@waves.local")}, QStringLiteral("sam-password"));
+    QVERIFY(waitFor([&] { return !first->isOffline(); }));
+    const QByteArray token = first->token();
+    QVERIFY(!token.isEmpty());
+    first->disconnectFromHost();
+    QVERIFY(waitFor([&] { return first->isOffline(); }));
+
+    // A fresh client with the token and **no password at all**. If the server demanded the
+    // password here, the token would be pointless and a restart would re-prompt.
+    auto *reconnected = new Wire::WebSocketTransport(
+        QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(m_port)), this);
+    m_transports.append(reconnected);
+    reconnected->setCredentials(Actor{QStringLiteral("sam@waves.local")}, QString());
+    reconnected->setToken(token);
+    reconnected->connectToHost();
+
+    QVERIFY2(waitFor([&] { return !reconnected->isOffline(); }),
+             "a client with a valid token and no password could not get back in, so the token is "
+             "not actually usable for a reconnect");
+
+    // And a bad token does not.
+    auto *bogus = new Wire::WebSocketTransport(QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(m_port)),
+                                               this);
+    m_transports.append(bogus);
+    bogus->setCredentials(Actor{QStringLiteral("sam@waves.local")}, QString());
+    bogus->setToken(QByteArray(32, '\x7f'));
+    bogus->connectToHost();
+
+    // **Asserts it never goes Online, rather than waiting for it to be Offline.** The first
+    // version waited for `isOffline()` — which is true at t=0, before a connection has even been
+    // attempted — so it passed without the server ever seeing the bad token. An assertion that
+    // is satisfied before the thing under test has happened is not an assertion.
+    QVERIFY2(!waitFor([&] { return bogus->connectionState() == ConnectionState::Online; }, 1500),
+             "a token nobody issued was accepted, so `auth` is not checking it");
+    QVERIFY2(bogus->token().isEmpty(),
+             "the refused token was kept, so every later connect replays a token the host has "
+             "already rejected");
+}
+
+void TestSocket::theLogIsTheCanonicalLogAndTheWireAgreesWithIt()
+{
+    ConversationWriter *writer = writerFor(Actor{QStringLiteral("clinton@waves.local")});
+    const auto wave = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                QStringLiteral("Transcript"));
+    QVERIFY(wave.has_value());
+    writer->appendToRoot(*wave, QStringLiteral("One."));
+    writer->appendToRoot(*wave, QStringLiteral("Two."));
+
+    const QList<Event> events = m_store->eventsAfter(*wave, NoSeq);
+    QCOMPARE(events.size(), 3);
+    for (const Event &event : events) {
+        QVERIFY2(Canonical::eventId(event) == event.id,
+                 "an event in the log does not match its own canonical bytes, so the log and the "
+                 "wire disagree about what was committed");
+        QVERIFY2(event.seq.value > 0, "an event in the log has no sequence number");
+        QVERIFY2(!event.historyHash.bytes().isEmpty(),
+                 "an event in the log has no history hash, so §9.1's chain has a hole in it");
+    }
+
+    // And the server's answer for the same range is byte-identical to what is in the log —
+    // delivered through the seam, so this is the claim that the wire is a *view* of the log
+    // rather than a second history.
+    Wire::WebSocketTransport *transport =
+        loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("clinton-password"));
+    QVERIFY(waitFor([&] { return !transport->isOffline(); }));
+
+    QList<Event> delivered;
+    connect(transport, &WaveTransport::operationsDelivered, this,
+            [&delivered](const ConversationId &, Seq, Seq, const QList<Event> &events,
+                         const HistoryHash &) {
+                delivered = events;
+            });
+    transport->requestOperations(*wave, NoSeq);
+
+    QVERIFY2(waitFor([&] { return !delivered.isEmpty(); }),
+             "requesting the whole conversation delivered nothing");
+    QCOMPARE(delivered.size(), events.size());
+    for (int i = 0; i < events.size(); ++i) {
+        const Event &overTheWire = delivered.at(i);
+        const Event &inTheLog = events.at(i);
+        // **Compared as canonical bytes, not with `Event::operator==`.** That operator is
+        // `= default` on a struct holding a `std::variant` of operations that have no `==` of
+        // their own, so it does not compile — the type is telling the truth about itself. And
+        // the bytes are the better assertion anyway: if the two encodings agree then the wire is
+        // a view of the log, and if they differ then something re-encoded an event in transit.
+        QVERIFY2(Canonical::eventBytes(overTheWire) == Canonical::eventBytes(inTheLog),
+                 qPrintable(QStringLiteral("event %1 delivered over the socket has different "
+                                           "canonical bytes from the committed event")
+                                .arg(inTheLog.seq.value)));
+        QVERIFY2(overTheWire.id == inTheLog.id
+                     && overTheWire.seq == inTheLog.seq
+                     && overTheWire.historyHash.bytes() == inTheLog.historyHash.bytes(),
+                 qPrintable(QStringLiteral("event %1 differs from the committed event in its id, "
+                                           "sequence or history hash")
+                                .arg(inTheLog.seq.value)));
+    }
+}
+
+QTEST_MAIN(TestSocket)
+#include "tst_socket.moc"

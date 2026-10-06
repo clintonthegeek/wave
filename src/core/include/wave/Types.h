@@ -313,4 +313,32 @@ struct BlockAttrs
 
 QString blockKindId(BlockAttrs::Kind kind);
 
+// ---------------------------------------------------------------------------
+// Hashing
+// ---------------------------------------------------------------------------
+
+/// `qHash` for the identifier types, so they can be keys.
+///
+/// Present because `QHash` demands one and its absence is a compile error that says nothing
+/// useful — and because the alternative is every caller converting to `QString` first, which
+/// loses the type at exactly the point a typo would matter. T-202's socket server keys a
+/// delivered-sequence map by `ConversationId`.
+///
+/// `size_t`, not `uint`: Qt 6 requires the seed-sized overload, and a 32-bit `uint` version
+/// alongside it is what makes `QHash` pick the narrow one on some platforms.
+inline size_t qHash(const ConversationId &id, size_t seed) noexcept
+{
+    return qHash(id.value, seed);
+}
+
+inline size_t qHash(const Actor &actor, size_t seed) noexcept
+{
+    return qHash(actor.address, seed);
+}
+
+inline size_t qHash(const BlockId &id, size_t seed) noexcept
+{
+    return qHash(id.value, seed);
+}
+
 } // namespace Wave

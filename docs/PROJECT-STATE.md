@@ -9,11 +9,10 @@ New here: [ONBOARDING.md](ONBOARDING.md).
 their own `server.db`, and a conversation registry with **no table behind it**. It links
 `Wave::Store` — the server now owns the canonical log and writes the same `EventStore` the
 client replays. **Next: T-202**, the WebSocket transport.
-T-202 is half done: `wavewire` holds the frame codec, carrying the canonical bytes verbatim
-and refusing any event whose recomputed `event_id` disagrees. **Next: the `WaveTransport`
-implementation and the server side that speaks to it.**
-11/11 ctest (wire 45, server 18, shell 170, store-source 61, event-log 40, foundation 31, seams
-13, mainwindow 6); dev and release both build.
+T-202 is done: `wavewire` holds the frame codec and `Wire::WebSocketTransport`, and
+`Server::SocketServer` is the other end. **Next: T-203**, server-side revision assignment.
+12/12 ctest (socket 12, wire 45, server 18, shell 170, store-source 61, event-log 40, foundation
+31, seams 13, mainwindow 6); dev and release both build.
 
 ## Decisions in force
 
@@ -32,6 +31,13 @@ implementation and the server side that speaks to it.**
   exactly the reasoning that produced `CREATE TABLE IF NOT EXISTS` as a migration.
 - **The registry is derived, not stored.** A table that can be populated without an event in
   the log permits a conversation that exists for the server and nobody else.
+- **The wire carries canonical bytes and checks them on receipt.** An operation or event travels
+  as the exact bytes `Canonical::payloadBytes` produced, inside a JSON string, and the receiver
+  recomputes `event_id` and refuses the frame on a mismatch. A wire format that exists twice is a
+  wire format that will differ.
+- **`WaveTransport` reports outcomes by signal, not by return value.** The socket server routes a
+  `Resolved` back by `batchId` for that reason; a server that reached for a return value would be
+  the one implementation of the seam that does not believe it.
 - **Passwords are Argon2id** (system `libargon2`), parameters embedded in the hash so the cost
   can be raised later. **Session tokens are stored as `SHA-256`** — there is nothing to guess
   about 32 random bytes, only to replay, so a work factor would only make the server slow.
@@ -67,6 +73,11 @@ implementation and the server side that speaks to it.**
   the mutation *applied* first: a `sed` matching nothing, a mutation aimed at the wrong binary, or
   one site out of several identical guards has each reported itself as "the test cannot detect
   this". It also keeps finding dead code whose comments claim it is load-bearing.
+- **`QVERIFY2`'s reason is evaluated even when the assertion passes.** It is a function argument.
+  `QVERIFY2(!failure.has_value(), qPrintable(failure->reason))` aborts on the *passing* path.
+  Compute the message into a local first, guarded by `has_value()`.
+- **A wait that is already true at t=0 is not a wait.** "Wait until the client is Offline" passed
+  instantly, before the server had seen the bad token. Assert it *never* becomes Online.
 - **Use `Schema::applyDdl`; never split DDL on newlines.** T-201's first version did, and
   could not survive a multi-line `CREATE TABLE … ) STRICT;` — every run failed with "incomplete
   input". `LocalStore` already says why there is one implementation, and I wrote the second

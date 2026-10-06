@@ -16,7 +16,9 @@
 
 add_library(wavewire STATIC
     include/wave/wire/Frames.h
+    include/wave/wire/WebSocketTransport.h
     src/Frames.cpp
+    src/WebSocketTransport.cpp
 )
 add_library(Wave::Wire ALIAS wavewire)
 

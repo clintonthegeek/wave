@@ -91,7 +91,7 @@ add_test(NAME tst_seam_guard
 add_executable(tst_server tst_server.cpp)
 target_link_libraries(tst_server PRIVATE
     Wave::Store
-    Wave::ServerDB
+    Wave::Server
     Qt6::Sql
     Qt6::Test
 )
@@ -106,3 +106,19 @@ add_test(NAME tst_server COMMAND tst_server)
 add_executable(tst_wire tst_wire.cpp)
 target_link_libraries(tst_wire PRIVATE Wave::Wire Qt6::Test)
 add_test(NAME tst_wire COMMAND tst_wire)
+
+# The socket, both ends, over a real localhost connection.
+#
+# This is the suite that decides whether T-003's interface survives a second implementation.
+# It links `Wave::Server` and `Wave::Wire` together, which nothing else does, so it is the only
+# place the two halves of the protocol can be checked against each other rather than against
+# their own assumptions.
+add_executable(tst_socket tst_socket.cpp)
+target_link_libraries(tst_socket PRIVATE
+    Wave::Server
+    Wave::Wire
+    Qt6::WebSockets
+    Qt6::Test
+)
+add_test(NAME tst_socket COMMAND tst_socket)
+set_tests_properties(tst_socket PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

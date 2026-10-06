@@ -338,7 +338,7 @@ never passed it and is gone.
   properties are each caught by at least one of them.
   *Found by driving the real binary:* the DDL splitter I wrote on the first try could not
   survive a multi-line `CREATE TABLE` — see the archive.
-- [~] **T-202 — `WebSocketTransport`.**
+- [x] **T-202 — `WebSocketTransport`.** **Done 2026-10-05.**
   Second implementation of T-003's interface. If this task requires touching the
   conversation model, the interface is wrong — fix T-003 first.
   *Done so far:* `wavewire`, the frame codec. Eleven frames, a closed set, and an
@@ -349,7 +349,15 @@ never passed it and is gone.
   came with it**. A submit carries `batchContentHash` so §7.1's dedupe works across a
   process boundary. 45 tests, including one that alters a body and asserts refusal; removing
   the id check is caught by two of them.
-  *Still to do:* the `WaveTransport` implementation, and the server side that speaks to it.
+  *Now done too:* `Wire::WebSocketTransport` — the second implementation of T-003's interface,
+  with the server's `Server::SocketServer` on the other end. 12 tests over a real localhost
+  connection: login, token reconnect with no password, a frame before the envelope refused and
+  the connection closed, two clients sharing one conversation, a subscribe that backfills, an
+  offline submit answered rather than dropped, and a wrong history hash answered with a mismatch
+  and **no events**. The last test compares the delivered events to the committed ones as
+  canonical bytes, so the wire is a view of the log rather than a second history.
+  *Found by the two-client test:* the delivery cursor was one map for the whole server, so the
+  first subscriber consumed a conversation's history and the second was told it was empty.
 - [ ] **T-203 — Server-side revision assignment.**
   Monotonic revisions per conversation, single writer.
 - [ ] **T-204 — Optimistic local application.**

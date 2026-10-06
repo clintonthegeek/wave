@@ -44,7 +44,9 @@ Playback is a `ConversationSource` read cut at a sequence, and everything writab
 when the scrubber is off the head. The stage-1 gate passed 2026-10-05 — all seven steps in `ROADMAP.md`,
 one window, offline, against a real `wave.db`, clean under ASan. **Stage 2's first task is
 done:** `waveserver` owns the canonical log and holds users, Argon2id hashes and sessions in
-`server.db`. **Next: T-202**, the WebSocket transport.
+`server.db`. **T-202 is done:** `wavewire` holds the frame codec and the `WaveTransport` implementation,
+and `Server::SocketServer` is the other end of the same eleven frames. **Next: T-203**,
+server-side revision assignment.
 
 ```bash
 cmake --preset dev
@@ -52,7 +54,7 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-10/10 targets pass; server 18 + shell 170 + store-source 61 + event-log 40 + foundation 31 +
+12/12 targets pass; socket 12 + wire 45 + server 18 + shell 170 + store-source 61 + event-log 40 + foundation 31 +
 seams 13 + mainwindow 6 QtTest results, none skipped. Dev and release both build.
 
 ## Reading order
@@ -230,26 +232,31 @@ a plain `-l` order drops `applyConversationFilter` and fails at link time.
    the face strip reshuffle. No suite checks this on itself; running the harness against one
    `wave.db` twice and comparing the output does.
 
-13. **Split DDL with `Schema::applyDdl`, never on newlines.** A multi-line
+13. **`QVERIFY2`'s reason is evaluated even when the assertion passes.** It is a function
+    argument, so `qPrintable(failure->reason)` inside `QVERIFY2(!failure.has_value(), …)`
+    dereferences an empty optional on the passing path and aborts. Compute the message first.
+    Relatedly: a wait whose condition is *already true* at t=0 is not a wait — "wait until
+    offline" passed before the connection was attempted.
+14. **Split DDL with `Schema::applyDdl`, never on newlines.** A multi-line
     `CREATE TABLE … ) STRICT;` cannot survive a line-at-a-time split, and every run then
     fails with "incomplete input". `LocalStore` says there is one splitter on purpose; T-201
     wrote the second one anyway.
-14. **Never range-for over an accessor that returns by value.** `conversation()` and
+15. **Never range-for over an accessor that returns by value.** `conversation()` and
     `rendered()` hand back their containers by value, so iterating `pane->conversation()->participants`
     binds iterators into a temporary that is destroyed before the first iteration. It read freed
     stack and corrupted the heap, and the abort landed inside an unrelated `malloc` two steps
     later. Hold the value in a local first.
-15. **A sleep is a bet about the machine.** `QTest::qWait(20)` for a 5 ms timer failed
+16. **A sleep is a bet about the machine.** `QTest::qWait(20)` for a 5 ms timer failed
     intermittently with the position unmoved — nothing about playback, everything about the
     scheduler. `QTRY_VERIFY_WITH_TIMEOUT` on the condition, then assert *what was asked for*
     rather than how long it took. Related: `QCoreApplication::processEvents` is not an event
     loop — it returns once the queue empties and never runs the dispatcher's timer wait, so a
     harness driven by it watches a perfectly good timer do nothing. Use a `QEventLoop`.
-16. **A disabled widget still has to say why.** The greyed-out composer over an open wave read
+17. **A disabled widget still has to say why.** The greyed-out composer over an open wave read
     "Open a wave to add to it." A test asserting `isEnabled()` is green over that sentence, so
     assert *which* reason is given. Same shape as trap 1: the value can be right and the screen
     wrong.
-17. **A mutation aimed at one of several identical guards proves nothing.** `onTick` checked the
+18. **A mutation aimed at one of several identical guards proves nothing.** `onTick` checked the
     head both before and after incrementing, so weakening one comparison left the other standing
     and two single-site mutations reported NOTHING FAILED over a genuinely broken stop. Mutate
     every occurrence or none. And restoring a mutated file is not rebuilding it — the stale

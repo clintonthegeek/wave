@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "wave/server/SocketServer.h"
+
+#include "wave/wire/Frames.h"
+
+#include <QWebSocket>
+#include <QWebSocketServer>
+
+namespace Wave::Server
+{
+
+namespace
+{
+constexpr std::chrono::seconds kSessionLifetime{std::chrono::hours(24)};
+}
+
+SocketServer::SocketServer(EventStore &store, UserStore &users, LocalTransport &transport,
+                           QObject *parent)
+    : QObject(parent)
+    , m_store(store)
+    , m_users(users)
+    , m_transport(transport)
+{
+    m_transport.setActor(Actor{});
+    connect(&m_transport, &WaveTransport::batchResolved, this, &SocketServer::onBatchResolved);
+}
+
+SocketServer::~SocketServer()
+{
+    stopListening();
+    for (Peer *peer : m_peers) {
+        peer->socket->deleteLater();
+        delete peer;
+    }
+    m_peers.clear();
+}
+
+std::optional<Failed> SocketServer::listen(quint16 port, quint16 *boundPort)
+{
+    auto *server = new QWebSocketServer(QStringLiteral("wave"), QWebSocketServer::NonSecureMode, this);
+    if (!server->listen(QHostAddress::LocalHost, port)) {
+        const QString reason = QStringLiteral("cannot listen on port %1: %2")
+                                   .arg(port)
+                                   .arg(server->errorString());
+        delete server;
+        return Failed{reason, true};
+    }
+
+    m_port = server->serverPort();
+    if (boundPort != nullptr)
+        *boundPort = m_port;
+
+    connect(server, &QWebSocketServer::newConnection, this, &SocketServer::onNewConnection);
+    return std::nullopt;
+}
+
+void SocketServer::stopListening()
+{
+    for (QObject *child : children()) {
+        if (auto *server = qobject_cast<QWebSocketServer *>(child)) {
+            server->close();
+            server->deleteLater();
+        }
+    }
+}
+
+int SocketServer::connectionCount() const
+{
+    return m_peers.size();
+}
+
+void SocketServer::onNewConnection()
+{
+    auto *server = qobject_cast<QWebSocketServer *>(sender());
+    if (server == nullptr)
+        return;
+
+    while (QWebSocket *socket = server->nextPendingConnection()) {
+        auto *peer = new Peer;
+        peer->socket = socket;
+        m_peers.append(peer);
+
+        connect(socket, &QWebSocket::textMessageReceived, this,
+                &SocketServer::onTextMessageReceived);
+        connect(socket, &QWebSocket::disconnected, this, &SocketServer::onDisconnected);
+    }
+}
+
+void SocketServer::onDisconnected()
+{
+    auto *socket = qobject_cast<QWebSocket *>(sender());
+    for (int i = 0; i < m_peers.size(); ++i) {
+        if (m_peers.at(i)->socket == socket) {
+            Peer *peer = m_peers.takeAt(i);
+            peer->socket->deleteLater();
+            delete peer;
+            return;
+        }
+    }
+}
+
+void SocketServer::send(Peer &peer, const Wire::Frame &frame)
+{
+    const auto bytes = Wire::encode(frame);
+    if (!bytes.has_value())
+        return;
+    peer.socket->sendTextMessage(QString::fromUtf8(*bytes));
+}
+
+void SocketServer::sendRefusal(Peer &peer, const QString &detail)
+{
+    // The detail goes to the server's log and never onto the wire. §7.3 is not a style
+    // preference: a refusal that says "you are not a member" is a disclosure of who is.
+    Q_EMIT refusedFrame(detail);
+    send(peer, Wire::RefusalFrame{});
+}
+
+void SocketServer::onTextMessageReceived(const QString &message)
+{
+    auto *socket = qobject_cast<QWebSocket *>(sender());
+    Peer *found = nullptr;
+    for (Peer *peer : m_peers) {
+        if (peer->socket == socket) {
+            found = peer;
+            break;
+        }
+    }
+    if (found == nullptr)
+        return;
+    Peer &peer = *found;
+
+    const auto decoded = Wire::decode(message.toUtf8());
+    if (!decoded.has_value()) {
+        // A frame this build cannot read is a peer that is not speaking this protocol. It is
+        // not "unauthorised" — treating it as a refusal would be a lie about what happened, and
+        // a lie in a security-relevant branch is how real defects hide.
+        sendRefusal(peer, QStringLiteral("unreadable frame"));
+        peer.socket->close();
+        return;
+    }
+
+    const Wire::FrameType type = Wire::frameTypeOf(*decoded);
+    if (Wire::frameSentByClient(type) != true) {
+        // The client sent the server a server frame. Refused **and the connection closed**,
+        // because there is no legitimate continuation: a peer that sends the server's own frames
+        // is not speaking this protocol and will not start doing so.
+        sendRefusal(peer, QStringLiteral("frame %1 is not a client frame")
+                             .arg(Wire::frameTypeId(type)));
+        peer.socket->close();
+        return;
+    }
+
+    // `hello` and `auth` are the only frames an unauthenticated peer may send, and they are
+    // the only ones that *do* something without a session.
+    if (!peer.actor.has_value()) {
+        if (const auto *hello = std::get_if<Wire::Hello>(&*decoded)) {
+            handleHello(peer, *hello);
+            return;
+        }
+        if (const auto *auth = std::get_if<Wire::Auth>(&*decoded)) {
+            handleAuth(peer, *auth);
+            return;
+        }
+        // Closed as well as refused. A peer with no session has nothing it may say, so leaving
+        // the socket open would only invite it to keep talking.
+        sendRefusal(peer, QStringLiteral("frame %1 before a session").arg(Wire::frameTypeId(type)));
+        peer.socket->close();
+        return;
+    }
+
+    if (const auto *submit = std::get_if<Wire::Submit>(&*decoded)) {
+        handleSubmit(peer, *submit);
+    } else if (const auto *request = std::get_if<Wire::Request>(&*decoded)) {
+        handleRequest(peer, *request);
+    } else if (const auto *subscribe = std::get_if<Wire::Subscribe>(&*decoded)) {
+        handleSubscribe(peer, subscribe->conversation, true);
+    } else if (const auto *unsubscribe = std::get_if<Wire::Unsubscribe>(&*decoded)) {
+        handleSubscribe(peer, unsubscribe->conversation, false);
+    } else {
+        sendRefusal(peer, QStringLiteral("unhandled client frame %1")
+                             .arg(Wire::frameTypeId(type)));
+    }
+}
+
+void SocketServer::handleHello(Peer &peer, const Wire::Hello &hello)
+{
+    const auto session = m_users.login(hello.user, hello.password, kSessionLifetime);
+    if (!session.has_value()) {
+        // One answer for a wrong password, an unknown user and a disabled account — the reason
+        // is on this side of the socket, where it is useful, and nowhere else.
+        sendRefusal(peer, QStringLiteral("login failed for %1").arg(hello.user.address));
+        return;
+    }
+    peer.actor = session->user;
+    send(peer, Wire::Welcome{session->user, session->token, session->expiresAt});
+}
+
+void SocketServer::handleAuth(Peer &peer, const Wire::Auth &auth)
+{
+    const auto actor = m_users.actorForToken(auth.token);
+    if (!actor.has_value()) {
+        sendRefusal(peer, QStringLiteral("token rejected"));
+        return;
+    }
+    peer.actor = *actor;
+    // A reconnect gets a fresh token rather than the one it presented, so the expiry moves
+    // forward and a long-lived session can be renewed without re-sending a password.
+    const auto session = m_users.login(*actor, QString(), kSessionLifetime);
+    send(peer, Wire::Welcome{*actor, session.has_value() ? session->token : QByteArray(),
+                             session.has_value() ? session->expiresAt : 0});
+}
+
+void SocketServer::handleSubmit(Peer &peer, const Wire::Submit &submit)
+{
+    // The stated content hash is **not** trusted. §7.1's dedupe rests on the hash being the
+    // operations' content, and a peer that could assert any hash would make every retry a new
+    // batch. So it is recomputed here and a disagreement is a refusal.
+    const QString recomputed =
+        Canonical::batchContentHash(submit.conversation, submit.operations);
+    if (recomputed != submit.contentHash) {
+        sendRefusal(peer, QStringLiteral("batch content hash disagrees with its operations"));
+        return;
+    }
+
+    // The envelope is authenticated, so the actor comes from the session and never from the
+    // frame. A client that could name its own actor would be a client that could be anybody.
+    m_transport.setActor(*peer.actor);
+
+    OperationBatch batch;
+    batch.conversation = submit.conversation;
+    batch.batchId = submit.batchId;
+    batch.operations = submit.operations;
+    // Register before submitting, not after: `LocalTransport` answers during the call, so a
+    // registration made afterwards would be looking for a batch that has already been resolved.
+    m_pendingBatches.insert(batch.batchId, &peer);
+    m_transport.submit(batch);
+    m_pendingBatches.remove(batch.batchId);
+}
+
+void SocketServer::onBatchResolved(const ConversationId &conversation, const QString &batchId,
+                                   const QList<OperationOutcome> &outcomes)
+{
+    // **Two separate questions, and the first version conflated them.** The reply goes to the
+    // peer that submitted this batch — and only if it is still here. The *delivery* to
+    // subscribers goes to whoever wrote, because the first version returned early when no peer
+    // was waiting, so a batch submitted outside this socket (a test's writer, a future admin
+    // tool) was committed and never delivered. Subscribers are owed what is in the log, not what
+    // arrived by WebSocket.
+    if (Peer *peer = m_pendingBatches.value(batchId, nullptr))
+        send(*peer, Wire::Resolved{conversation, batchId, outcomes});
+
+    // A refusal for a *batch* is one outcome per operation and is delivered as a `Resolved`
+    // whose outcomes are the constant refusal — §7.3's rule is about the bytes on the wire, and
+    // a `Resolved` full of refusals is the same bytes as any other such `Resolved`.
+    const bool applied = !outcomes.isEmpty() && std::holds_alternative<Applied>(outcomes.first());
+    if (applied) {
+        Q_EMIT logAppended(conversation);
+        deliverToSubscribers(conversation);
+    }
+}
+
+void SocketServer::handleRequest(Peer &peer, const Wire::Request &request)
+{
+    const QList<Event> events = m_store.eventsAfter(request.conversation, request.afterSeq);
+
+    // §9.1: if the caller quoted a history hash, the host checks its own at that point and
+    // answers with a mismatch rather than delivering anything. This is what stops two ends
+    // quietly disagreeing about the past.
+    if (request.history.verify) {
+        const auto served = m_store.historyHashAt(request.conversation, request.afterSeq);
+        if (!served.has_value() || served->bytes() != request.history.expected.bytes()) {
+            send(peer, Wire::HistoryMismatchFrame{request.conversation, request.afterSeq,
+                                                  request.history.expected,
+                                                  served.has_value() ? *served : HistoryHash{}});
+            return;
+        }
+    }
+
+    const Seq fromSeq = request.afterSeq;
+    const Seq toSeq = events.isEmpty() ? request.afterSeq : events.last().seq;
+    const auto hash = m_store.historyHashAt(request.conversation, toSeq);
+    send(peer, Wire::Events{request.conversation, fromSeq, toSeq,
+                            hash.has_value() ? *hash : HistoryHash{}, events});
+
+    if (!events.isEmpty())
+        peer.delivered[request.conversation] = toSeq;
+}
+
+void SocketServer::handleSubscribe(Peer &peer, const ConversationId &conversation, bool subscribe)
+{
+    if (!m_store.conversations().contains(conversation)) {
+        // Same answer as a conversation this actor may not see. §3.1 is T-206 and is not
+        // implemented yet, so what exists today is a *hosting* check — and it deliberately
+        // cannot be the only thing that ever runs here.
+        sendRefusal(peer, QStringLiteral("subscribe to a conversation this server does not hold"));
+        return;
+    }
+
+    if (subscribe) {
+        peer.subscriptions.insert(conversation);
+        // A subscription delivers what is already there. A reader who subscribes and waits for
+        // the *next* event would show an empty wave for a conversation with history in it.
+        const Seq from = peer.delivered.value(conversation, NoSeq);
+        const QList<Event> events = m_store.eventsAfter(conversation, from);
+        if (!events.isEmpty()) {
+            const auto hash = m_store.historyHashAt(conversation, events.last().seq);
+            send(peer, Wire::Events{conversation, from, events.last().seq,
+                                    hash.has_value() ? *hash : HistoryHash{}, events});
+            peer.delivered[conversation] = events.last().seq;
+        }
+    } else {
+        peer.subscriptions.remove(conversation);
+    }
+}
+
+void SocketServer::deliverToSubscribers(const ConversationId &conversation)
+{
+    // Per peer, each with its own cursor. See `Peer::delivered` for why one shared cursor was
+    // wrong: the first subscriber to arrive consumed the history and everyone after was told the
+    // conversation was empty.
+    for (Peer *peer : m_peers) {
+        if (!peer->actor.has_value() || !peer->subscriptions.contains(conversation))
+            continue;
+
+        const Seq from = peer->delivered.value(conversation, NoSeq);
+        const QList<Event> events = m_store.eventsAfter(conversation, from);
+        if (events.isEmpty())
+            continue;
+
+        const auto hash = m_store.historyHashAt(conversation, events.last().seq);
+        send(*peer, Wire::Events{conversation, from, events.last().seq,
+                                 hash.has_value() ? *hash : HistoryHash{}, events});
+        peer->delivered[conversation] = events.last().seq;
+    }
+}
+
+} // namespace Wave::Server

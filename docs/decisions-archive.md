@@ -1774,3 +1774,76 @@ matches nothing, because a session with a one-second life expires in the *future
 The common shape: every one of these asserted something true of the world as it wished it were,
 and the harness had to be debugged before the product could be. That is the same lesson as the
 stage 1 gate's script, and it is why `ONBOARDING.md` keeps telling me to run the real thing.
+
+## 2026-10-05 — T-202: the second implementation, and what only two clients could show
+
+T-202 is the task that decides whether T-003's interface is right, because a second
+implementation is the only way to find out. Three things are worth writing down.
+
+### The wire carries the canonical bytes, and checks them on receipt
+
+An operation and an event travel as the exact bytes `Canonical::payloadBytes` produced, inside a
+**JSON string**, and the receiver rebuilds the operation, recomputes `Canonical::eventId`, and
+refuses the frame if it disagrees with the `event_id` that arrived with it.
+
+The string is load-bearing and the first draft got it wrong. A bare payload cannot be decoded at
+all — `decodePayload` is keyed by type, and a `block.insert`'s canonical bytes do not say they
+are one — so each operation is `{type, payload}`, the shape an event already used. The string
+matters for a subtler reason: `QJsonDocument` round-trips a JSON *string* faithfully but not a
+JSON *value*. A number, a key order or a `\uXXXX` escape can all come back different, and one
+differing byte is a different canonical encoding and therefore a different `event_id`. So as a
+value, the id check would have been comparing two things this codec had mangled in different
+ways; as a string, the bytes arrive intact and the check is real.
+
+`rejectionReasonFromId` is new to wavecore because the codec needs it, and it refuses an unknown
+id rather than defaulting. The tempting `*out = StaleRevision; return true;` fallback — added to
+quiet a switch warning — would make an unknown reason from a future peer read as a stale revision,
+and a client told "stale revision" rolls the user's edit back.
+
+### Outcomes come back by signal, so the server routes by `batchId`
+
+`LocalTransport` emits `batchResolved`; it does not return anything. The socket server registers
+the submitting peer under the batch id *before* calling `submit`, because the transport answers
+during the call. A server that reached for a return value would be the one implementation of the
+seam that does not believe the seam is asynchronous — which is exactly the mistake a second
+implementation exists to expose.
+
+### Three defects, and the first one needed two clients to appear
+
+**The delivery cursor was one map for the whole server.** The first subscriber to arrive consumed
+a conversation's history and every subscriber after was told the conversation was empty. Every
+one-client test passed. The cursor now belongs to the **peer**, because a cursor is a fact about a
+reader, and sharing one makes delivery depend on who asked first — not a thing a host may do.
+
+**A batch that did not arrive over the socket was never delivered.** `onBatchResolved` returned
+early when no peer was waiting for that batch id, so a write submitted any other way was committed
+and silent. The reply and the delivery are now two separate questions: the reply goes to the
+submitting peer if it is still here, the delivery goes to subscribers whoever wrote, because
+subscribers are owed what is in the log rather than what arrived by WebSocket.
+
+**A refused token was kept.** `hasToken()` answered true after the host had already rejected it,
+so every later `connectToHost()` replayed a bad token and went nowhere.
+
+And two of the failures were my own tests rather than the product, which is now the pattern I
+expect from new work in this area:
+
+- `QVERIFY2`'s reason is evaluated **even when the assertion passes** — it is a function
+  argument. `QVERIFY2(!failure.has_value(), qPrintable(failure->reason))` dereferenced an empty
+  optional on the *passing* path and aborted in `initTestCase`. A diagnosis that cannot be
+  computed safely is a diagnosis that will crash the suite when things are working.
+- "Wait until the client is Offline" was satisfied at t=0, before a connection had been
+  attempted, so it passed without the server ever seeing the bad token. It now asserts the client
+  **never becomes** Online.
+
+### The honest gap, stated rather than implied
+
+§3.1's ACL is T-206 and is **not** implemented. What exists today is a *hosting* check: a
+subscription to a conversation this server does not hold is refused, and one it does hold is
+served. A client that is not a member would be served too. The test says so in a comment next to
+the assertion, because a socket suite with two users and no membership check reads like two-user
+authorisation working, and it is not.
+
+`theLogIsTheCanonicalLogAndTheWireAgreesWithIt` compares delivered events to committed events as
+**canonical bytes**, not with `Event::operator==` — that operator is `= default` on a struct
+holding a `std::variant` of operations that have no `==` of their own, so it does not compile,
+and the bytes are the better assertion anyway.
