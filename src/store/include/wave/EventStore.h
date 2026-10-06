@@ -174,6 +174,17 @@ public:
     /// looks like to an actor who cannot see it (§2).
     QList<Event> eventsAfter(const ConversationId &conversation, Seq afterSeq) const;
 
+    /// Events in `[1, throughSeq]`, in `seq` order.
+    ///
+    /// The other half of `eventsAfter`, and the primitive T-117's playback needs: a read bounded
+    /// at both ends, so "the conversation as it was at seq N" is one query rather than a full
+    /// scan plus a filter. `NoSeq` and `seq 0` both mean "nothing", because seq numbers start at
+    /// one (§1.2) and a zero cut is a conversation before it existed.
+    ///
+    /// A `throughSeq` beyond the log's head yields the whole log rather than an error, so a caller
+    /// asking for "now" cannot be told no.
+    QList<Event> eventsUpTo(const ConversationId &conversation, Seq throughSeq) const;
+
     std::optional<Event> eventAt(const ConversationId &conversation, Seq seq) const;
 
     /// `H(seq)`, or `H(0)` — 21 zero bytes — for `NoSeq`.
@@ -209,7 +220,14 @@ public:
 private:
     bool exec(QSqlQuery &query, const QByteArray &sql);
     bool applySchema();
-    QList<Event> readRange(const ConversationId &conversation, Seq afterSeq, bool inclusive) const;
+    /// Events in `(afterSeq, conversation]` or `[afterSeq, conversation]`, following `inclusive`
+    /// at the low end and stopping at `throughSeq` when it is given.
+    ///
+    /// Both bounds are in the SQL rather than filtered in C++. The upper bound exists for T-117's
+    /// scrub: the play timer asks for a prefix on every tick, and a full scan that throws most of
+    /// it away makes the per-tick cost grow with the whole log instead of with the position.
+    QList<Event> readRange(const ConversationId &conversation, Seq afterSeq, bool inclusive,
+                           std::optional<Seq> throughSeq = std::nullopt) const;
 
     QString m_path;
     QString m_connectionName;

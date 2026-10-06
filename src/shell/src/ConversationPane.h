@@ -5,6 +5,7 @@
 
 #include "ConversationBody.h"
 #include "ParticipantBar.h"
+#include "PlaybackBar.h"
 
 #include <QWidget>
 
@@ -83,6 +84,18 @@ public:
 
     /// Membership, and the two operations that change it. T-108.
     ParticipantBar *participantBar() const { return m_participants; }
+
+    /// Play, pause and the scrubber. T-117.
+    PlaybackBar *playbackBar() const { return m_playback; }
+
+    /// Whether the open view is at the conversation's head.
+    ///
+    /// The fact every write decision hangs off while T-117's playback exists: a view folded to
+    /// an earlier sequence is a historical projection, and §4.6's `expected_revision` is what the
+    /// reader was shown — so editing one is a stale revision at best. The pane asks this rather
+    /// than tracking a flag, because the answer is in the view it was just handed and a remembered
+    /// flag would be a second copy of it.
+    bool isAtHead() const { return m_atHead; }
 
     /// The Done button — T-116, and the only control in this pane that writes read state.
     ///
@@ -277,6 +290,13 @@ Q_SIGNALS:
     /// other id-carrying signal in this file.
     void doneRequested(const Wave::ConversationId &conversation);
 
+    /// T-117: the reader scrubbed to `seq`, or Play walked to it. The pane does not fetch the
+    /// view — it has no source (ADR 0007) — so this is a *request* and the window performs it.
+    ///
+    /// Signal rather than a slot, so nothing inside the widget can answer it: the pane is not
+    /// allowed to decide what a sequence renders to, because that decision needs the events.
+    void playbackPositionRequested(const Wave::Seq &seq);
+
 private:
     ConversationWriter *m_writer = nullptr;
 
@@ -342,6 +362,13 @@ private:
     /// could describe who is in a conversation but not change it. Kept the name so the existing
     /// object name in the tests still means the same thing.
     ParticipantBar *m_participants = nullptr;
+    /// T-117's transport for history. Holds the two ends of the scrubber and a timer; never a
+    /// document.
+    PlaybackBar *m_playback = nullptr;
+
+    /// Whether the open view is the conversation's head, derived from the view in `setConversation`
+    /// and never remembered separately.
+    bool m_atHead = true;
     /// Files the open conversation away. T-116; enabled by a conversation being open and
     /// labelled from `ConversationView::archived`. Deliberately *not* gated on `m_writer`: it
     /// does not write through the writer, it asks the source to change local read state.

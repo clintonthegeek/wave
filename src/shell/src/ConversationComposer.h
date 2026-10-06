@@ -106,10 +106,27 @@ public:
     /// Shows `text` as an inline failure, or clears it with nothing.
     void reportError(const QString &text);
 
-    /// The placeholder for the current state: nothing open, or open but not writable.
+    /// Whether the view on screen is the conversation's head. The pane drives this from the
+    /// same `m_atHead` it hands the playback bar and the body, so all three agree by
+    /// construction rather than by being kept in step by hand.
+    ///
+    /// The composer cannot work this out for itself, and that is the point of being told.
+    /// `setConversation(std::nullopt)` looks exactly the same whether no wave is open or a
+    /// wave *is* open and this is an earlier state of it, and those two want different
+    /// words: the first says "open something", the second says "you are looking at the
+    /// past". Guessing "Open a wave to add to it." while a wave is plainly on screen reads as
+    /// a bug even though the field is correctly disabled.
+    ///
+    /// It also gates sending, so a stale id cannot be appended to while a reader is scrubbed
+    /// back — the same defence the body and the participant strip take.
+    void setAtHead(bool atHead);
+
+    /// The placeholder for the current state: nothing open, open but not writable, or open
+    /// but not at its head.
     QString placeholderText() const;
 
-    /// Whether a conversation is open and this has a writer.
+    /// Whether a conversation is open at its head and this has a writer. Off the head there
+    /// is nothing to write *to* even when the conversation itself is perfectly writable.
     bool isWritable() const;
 
     /// The failure text currently shown, or empty.
@@ -134,6 +151,8 @@ private:
     void refreshEnabled();
 
     ConversationWriter *m_writer = nullptr;
+    /// T-117: driven by the pane from the same value as the playback bar's. See `setAtHead`.
+    bool m_atHead = true;
     std::optional<ConversationId> m_conversation;
 
     QPlainTextEdit *m_input = nullptr;

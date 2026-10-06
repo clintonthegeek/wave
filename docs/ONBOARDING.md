@@ -36,11 +36,12 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-**Stage 0 complete. Stage 1 in progress.** The open wave is a document (ADR 0008):
-paragraphs, hover chrome, insert-below, replies that collapse, a quiet line at the
+**Stage 0 complete. Stage 1 tasks done, gate not run.** The open wave is a document
+(ADR 0008): paragraphs, hover chrome, insert-below, replies that collapse, a quiet line at the
 end of the thread, a participant header that is a face strip, and a wave list that is a
 digest of the newest change each actor may see; Inbox is Done and opening writes nothing.
-**Next: T-117**, playback through the source, then the stage-1 gate script.
+Playback is a `ConversationSource` read cut at a sequence, and everything writable is closed
+when the scrubber is off the head. **Next: the stage-1 gate script** in `ROADMAP.md`.
 
 ```bash
 cmake --preset dev
@@ -48,7 +49,7 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-9/9 targets pass; shell 155 + store-source 54 + event-log 40 + foundation 31 + seams 13 +
+9/9 targets pass; shell 170 + store-source 61 + event-log 40 + foundation 31 + seams 13 +
 mainwindow 6 QtTest results, none skipped. Dev and release both build.
 
 ## Reading order
@@ -219,6 +220,22 @@ a plain `-l` order drops `applyConversationFilter` and fails at link time.
    iterates a `QHash` to *display* comes back in a different order in every launch. That made
    the face strip reshuffle. No suite checks this on itself; running the harness against one
    `wave.db` twice and comparing the output does.
+
+13. **A sleep is a bet about the machine.** `QTest::qWait(20)` for a 5 ms timer failed
+    intermittently with the position unmoved — nothing about playback, everything about the
+    scheduler. `QTRY_VERIFY_WITH_TIMEOUT` on the condition, then assert *what was asked for*
+    rather than how long it took. Related: `QCoreApplication::processEvents` is not an event
+    loop — it returns once the queue empties and never runs the dispatcher's timer wait, so a
+    harness driven by it watches a perfectly good timer do nothing. Use a `QEventLoop`.
+14. **A disabled widget still has to say why.** The greyed-out composer over an open wave read
+    "Open a wave to add to it." A test asserting `isEnabled()` is green over that sentence, so
+    assert *which* reason is given. Same shape as trap 1: the value can be right and the screen
+    wrong.
+15. **A mutation aimed at one of several identical guards proves nothing.** `onTick` checked the
+    head both before and after incrementing, so weakening one comparison left the other standing
+    and two single-site mutations reported NOTHING FAILED over a genuinely broken stop. Mutate
+    every occurrence or none. And restoring a mutated file is not rebuilding it — the stale
+    objects left ctest reporting failures that were not in the tree.
 
 These are also summarised in [`PROJECT-STATE.md`](PROJECT-STATE.md) § Carry forward.
 

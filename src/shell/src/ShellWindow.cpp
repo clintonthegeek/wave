@@ -86,6 +86,11 @@ void MainWindow::buildUi()
     // Done is the one gesture that writes read state, and it travels as a signal rather than as
     // a source handed to the pane. See `onDoneRequested`.
     connect(m_conversation, &ConversationPane::doneRequested, this, &MainWindow::onDoneRequested);
+    // Playback is the same shape: the pane reports a sequence, the window asks the source for the
+    // view at it. T-109 was cancelled because a slider wired from the pane could only replay by
+    // reaching past the seam; this is the same gesture with the fetch on this side of it.
+    connect(m_conversation, &ConversationPane::playbackPositionRequested,
+            this, &MainWindow::onPlaybackPositionRequested);
 
     m_navigation->setMinimumWidth(NavigationMinWidth);
     m_list->setMinimumWidth(ListMinWidth);
@@ -135,6 +140,29 @@ void MainWindow::buildUi()
 
     m_list->setSource(m_source);
     onSourceChanged();
+}
+
+void MainWindow::onPlaybackPositionRequested(const Seq &seq)
+{
+    if (!m_source || !m_open)
+        return;
+
+    // §9.2 through the seam. The window asks; it does not fold, and it has no way to: `m_source`
+    // is a `ConversationSource` and the events are behind it. A window that reached past this to
+    // the store would be ADR 0007's exact failure, and T-109 is the commit that would have done
+    // it.
+    const std::optional<ConversationView> view = m_source->conversation(*m_open, seq);
+    if (!view.has_value()) {
+        // §3.1's answer. Not an error and not something to invent content for: a conversation
+        // this actor may not see has no views at any sequence.
+        m_conversation->setConversation(std::nullopt);
+        return;
+    }
+
+    // The one renderer. `ConversationBody` renders whatever view it is handed, so a scrubbed view
+    // and the head go through the same code — which is what makes "the same document, earlier"
+    // true rather than merely intended.
+    m_conversation->setConversation(view);
 }
 
 void MainWindow::onDoneRequested(const ConversationId &conversation)

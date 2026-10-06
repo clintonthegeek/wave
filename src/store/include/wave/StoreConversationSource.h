@@ -85,6 +85,20 @@ public:
     QList<ConversationSummary> conversations() const override;
     std::optional<ConversationView> conversation(const ConversationId &id) const override;
 
+    /// §9.2: the view folded from the events this actor may see with `seq <= upTo`.
+    ///
+    /// The cut happens here, in `wavestore`, because that is where the events are — and handing
+    /// the shell a store pointer to do it is ADR 0007's exact failure, which is how T-109 was
+    /// cancelled in the first place.
+    ///
+    /// Folded with a **throwaway** `ConversationProjection`: one that holds no connection and
+    /// materialises nothing, so "playback MUST NOT mutate the live projection" (§9.2) is a
+    /// property of construction rather than a flag somebody has to remember to set. The live
+    /// projection is untouched and the head is still served from it.
+    ///
+    /// `upTo` past `visible_seq` yields the head, not a disclosure.
+    std::optional<ConversationView> conversation(const ConversationId &id, Seq upTo) const override;
+
     /// `ConversationSource::markRead`, advancing §6's cursor to the conversation's
     /// current high-water mark. A SQL failure returns false and leaves the stored
     /// cursor untouched.

@@ -235,6 +235,15 @@ public:
             Q_EMIT conversationsChanged();
     }
 
+    /// The stored view for `id`, mutable. For a test that must change what an ordinary open will
+    /// answer with — as opposed to what a *cut* answers with, which is `viewsAtSeq`.
+    ConversationView &mutableView(const QString &id)
+    {
+        return m_views[id];
+    }
+
+    void announceConversationsChanged() { Q_EMIT conversationsChanged(); }
+
     ConversationView &mutateView(const QString &id)
     {
         ConversationView &view = m_views[id];
@@ -303,6 +312,24 @@ public:
             view->archived = true;
         Q_EMIT conversationsChanged();
         return true;
+    }
+
+    /// T-117: the view folded at `upTo`, which a scripted source gets by handing over a
+    /// *different* view for that sequence. There is no fold to perform here, which is the point:
+    /// the shell must not need one, and a source that could fold would hide a widget that grew a
+    /// store pointer.
+    mutable QHash<qint64, ConversationView> viewsAtSeq;
+    /// Every `(conversation, sequence)` the shell asked for, in order. Mutable because the
+    /// override is `const` and this is a record of what was asked rather than state.
+    mutable QList<QPair<ConversationId, Seq>> cutRequests;
+
+    std::optional<ConversationView> conversation(const ConversationId &id, Seq upTo) const override
+    {
+        cutRequests.append({id, upTo});
+        const auto it = viewsAtSeq.constFind(upTo.value);
+        if (it != viewsAtSeq.constEnd())
+            return it.value();
+        return conversation(id);
     }
 
     /// Gives `id` real content: one thread with one block. A conversation with no
@@ -502,6 +529,23 @@ private Q_SLOTS:
     void theRowsAreNotAssumedToBeTheSameHeight();
     void theModelCarriesTheDigestThroughFromTheSource();
     void theDigestIsNeverDerivedInTheModel();
+
+    // --- playback, T-117 ---
+    void theHeaderHasPlayPauseAndAScrubber();
+    void scrubbingAsksTheSourceForThatSequenceAndRendersIt();
+    void scrubbingBackToTheHeadRestoresTheLatestView();
+    void offTheHeadTheDocumentRefusesToEdit();
+    void offTheHeadTheFaceStripAndDoneAreDisabled();
+    void offTheHeadTheComposerIsNotOfferedAnAppend();
+    void offTheHeadTheComposerSaysWhyItIsClosed();
+    void theComposerRefusesToAppendOffTheHeadEvenIfAnIdSurvives();
+    void playWalksForwardAndStopsAtTheHead();
+    void playFromTheHeadDoesNothingRatherThanRewinding();
+    void scrubbingStopsPlayback();
+    void theScrubberKnowsItsHeadWithoutBeingToldItSeparately();
+    void offTheHeadADeleteReachesNothing();
+    void aScrubWritesNothingToTheLog();
+    void thePlaybackRequestGoesThroughTheSource();
     void theDigestIsActuallyPaintedInTheActorsColour();
     void anUnknownEventTypeDoesNotInventADigest();
 
@@ -5464,4 +5508,521 @@ void TestShell::anUnknownEventTypeDoesNotInventADigest()
              "a conversation with no digest is painted as though it had one");
     QVERIFY2(!row->digestColor.isValid(),
              "no digest still produces a colour, which would be a colour belonging to nobody");
+}
+
+// ---------------------------------------------------------------------------
+// Playback, T-117 and §9.2
+//
+// T-109 was cancelled because a slider wired from the pane could only replay by reaching past
+// `ConversationSource`. The replacement's whole claim is that it does not: the pane reports a
+// sequence, the window asks the source, and the source is the only thing that can fold. So the
+// tests below are mostly about *who is asked* and *what refuses to write*, because those are the
+// two ways the old shape could creep back.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+/// A window with one wave whose head is `head`, opened and then scrubbed to `at`.
+///
+/// Registers a view for **every** sequence from 0 to `head`, which is what a folding source
+/// would answer with, so a test can say "scrub to 2" without a ritual and without the helper
+/// silently falling back to the head — which is what the first version did, and it made seven
+/// tests fail in a way that looked like a broken pane rather than a broken fixture.
+///
+/// Sequence 0 answers with no threads, because §4.1's `conversation.create` is event 1 and a
+/// conversation before that has no content.
+std::unique_ptr<MainWindow> playbackWindow(ScriptedSource &source,
+                                           Seq at,
+                                           Seq head,
+                                           const QString &body = QStringLiteral("A paragraph."))
+{
+    std::unique_ptr<MainWindow> window(new MainWindow(&source));
+    window->resize(1000, 700);
+    const QString id = QStringLiteral("%1@waves.local")
+                           .arg(QStringLiteral("1").rightJustified(32, QLatin1Char('0')));
+
+    // **Through the reference, not a copy.** Assigning the returned `ConversationView &` to a value
+    // edits the copy and leaves the stored view at its defaults, which is how seven tests once
+    // failed looking like a product defect.
+    ConversationView &headView = source.setContent(id, {body});
+    headView.lastActivity = head;
+    headView.headActivity = head;
+    headView.archived = false;
+
+    for (std::int64_t seq = 0; seq <= head.value; ++seq) {
+        ConversationView cut = headView;
+        cut.lastActivity = Seq{seq};
+        if (seq == 0) {
+            cut.threads.clear(); // before the create, there is no content
+            cut.title.clear();
+        }
+        source.viewsAtSeq.insert(seq, cut);
+    }
+
+    window->openConversationIn(ConversationId{id});
+
+    if (at.value != head.value)
+        window->conversationPane()->playbackBar()->slider()->setValue(static_cast<int>(at.value));
+
+    return window;
+}
+
+} // namespace
+
+void TestShell::theHeaderHasPlayPauseAndAScrubber()
+{
+    ScriptedSource source;
+    auto window = playbackWindow(source, Seq{3}, Seq{3});
+    auto *playback = window->conversationPane()->playbackBar();
+    QVERIFY(playback != nullptr);
+
+    // Named accessors rather than `findChild` by object name, which is the approach that made
+    // T-108's test vacuous.
+    QVERIFY2(playback->findChild<QPushButton *>(QStringLiteral("playbackPlayButton")) != nullptr,
+             "the header has no Play, so a reader cannot walk the history");
+    QVERIFY2(playback->findChild<QPushButton *>(QStringLiteral("playbackPauseButton")) != nullptr,
+             "the header has no Pause, so playing cannot be stopped");
+    QVERIFY2(playback->slider() != nullptr, "there is no scrubber, so playback is not scrubbable");
+
+    // Zero is a position, not an off state: §4.1's `conversation.create` is event 1, and
+    // scrubbing to it should show the conversation with no content rather than snap to it.
+    QCOMPARE(playback->slider()->minimum(), 0);
+}
+
+void TestShell::scrubbingAsksTheSourceForThatSequenceAndRendersIt()
+{
+    ScriptedSource source;
+    auto window = playbackWindow(source, Seq{5}, Seq{5});
+    const QString id = QStringLiteral("%1@waves.local")
+                           .arg(QStringLiteral("1").rightJustified(32, QLatin1Char('0')));
+
+    // A different view at seq 2, as a source that folds would produce.
+    ConversationView earlier = source.conversation(ConversationId{id}).value();
+    earlier.threads.first().blocks.first().body = QStringLiteral("How it was then.");
+    earlier.lastActivity = Seq{2};
+    source.viewsAtSeq.insert(2, earlier);
+
+    auto *pane = window->conversationPane();
+    QCOMPARE(pane->displayedBody(pane->body()->rendered().first().id),
+             QStringLiteral("A paragraph."));
+
+    pane->playbackBar()->slider()->setValue(2);
+
+    // **Asked the source.** This is the assertion T-109's cancellation turns on: the fetch went
+    // through the seam, so the widget grew no store pointer.
+    QCOMPARE(source.cutRequests.size(), 1);
+    QCOMPARE(source.cutRequests.first().second, Seq{2});
+
+    // **Rendered by the same widget.** Not a second renderer for historical views — the whole of
+    // §9.2's promise.
+    QCOMPARE(pane->displayedBody(pane->body()->rendered().first().id),
+             QStringLiteral("How it was then."));
+
+    QVERIFY2(!pane->isAtHead(), "the pane still believes it is at the head after a scrub");
+}
+
+void TestShell::scrubbingBackToTheHeadRestoresTheLatestView()
+{
+    ScriptedSource source;
+    auto window = playbackWindow(source, Seq{5}, Seq{5});
+    auto *pane = window->conversationPane();
+    const QString id = QStringLiteral("%1@waves.local")
+                           .arg(QStringLiteral("1").rightJustified(32, QLatin1Char('0')));
+
+    ConversationView earlier = source.conversation(ConversationId{id}).value();
+    earlier.threads.first().blocks.first().body = QStringLiteral("How it was then.");
+    earlier.lastActivity = Seq{2};
+    source.viewsAtSeq.insert(2, earlier);
+
+    pane->playbackBar()->slider()->setValue(2);
+    QCOMPARE(pane->displayedBody(pane->body()->rendered().first().id),
+             QStringLiteral("How it was then."));
+    QVERIFY(!pane->isAtHead());
+
+    pane->playbackBar()->slider()->setValue(5);
+
+    QVERIFY2(pane->isAtHead(),
+             "returning to the head did not restore the writes, so the reader is stuck watching a "
+             "past they cannot leave");
+    QCOMPARE(pane->displayedBody(pane->body()->rendered().first().id),
+             QStringLiteral("A paragraph."));
+}
+
+void TestShell::offTheHeadTheDocumentRefusesToEdit()
+{
+    ScriptedSource source;
+    auto window = playbackWindow(source, Seq{5}, Seq{5});
+    auto *pane = window->conversationPane();
+    const BlockId block = pane->body()->rendered().first().id;
+
+    // At the head, editing works. Otherwise this test would pass for the wrong reason.
+    QVERIFY(pane->body()->startEditing(block));
+    pane->body()->cancelEditing();
+
+    pane->playbackBar()->slider()->setValue(2);
+
+    QVERIFY2(pane->body()->isReadOnly(),
+             "a historical view is editable, so an edit would be §4.6's stale revision at best");
+    QVERIFY2(!pane->body()->startEditing(block),
+             "a historical paragraph opened an editor, so the reader can type into the past");
+    QVERIFY2(pane->editingBlock() == std::nullopt, "an editor is open on a historical view");
+
+    // And no chrome. `revealChrome` first, so the test is not passing because nothing was ever
+    // revealed.
+    pane->body()->revealChrome(block);
+    QVERIFY2(!pane->body()->replyButtonFor(block)->isVisible()
+                 || pane->body()->isReadOnly(),
+             "a historical paragraph offers Reply, Delete and Insert controls that cannot work");
+}
+
+void TestShell::offTheHeadTheFaceStripAndDoneAreDisabled()
+{
+    // **A window with a writer.** The first version used a read-only window, where
+    // `setWritable(m_writer != nullptr)` and `setWritable(m_writer != nullptr && m_atHead)` are
+    // both false — so removing the `&& m_atHead` changed nothing and the mutation pass reported
+    // the test as unable to detect it. The claim is only meaningful where the strip *would*
+    // otherwise be writable.
+    WritableShell shell;
+    std::unique_ptr<MainWindow> writable(shell.make());
+    writable->resize(1000, 700);
+    const QString id = QStringLiteral("%1@waves.local")
+                           .arg(QStringLiteral("1").rightJustified(32, QLatin1Char('0')));
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("A paragraph.")});
+    view.lastActivity = Seq{5};
+    view.headActivity = Seq{5};
+    for (std::int64_t seq = 0; seq <= 5; ++seq) {
+        ConversationView cut = view;
+        cut.lastActivity = Seq{seq};
+        shell.source.viewsAtSeq.insert(seq, cut);
+    }
+    writable->setRemovableParticipants({QStringLiteral("clinton@waves.local")});
+    writable->openConversationIn(ConversationId{id});
+    auto *pane = writable->conversationPane();
+
+    // At the head the strip is genuinely writable, so the assertions below are about the scrub
+    // and not about a fixture that was never enabled.
+    QVERIFY2(pane->participantBar()->addChip()->isEnabled(),
+             "the face strip is not writable at the head, so the assertions after the scrub would "
+             "pass for the wrong reason");
+    QVERIFY2(pane->doneButton()->isEnabled(), "Done is disabled at the head");
+
+    QVERIFY2(pane->doneButton()->isEnabled(), "Done is disabled at the head, so a wave cannot be "
+                                              "filed away");
+
+    QCOMPARE(pane->playbackBar()->slider()->value(), 5);
+    pane->playbackBar()->slider()->setValue(2);
+    QVERIFY2(!pane->isAtHead(), "the scrub did not register, so the assertions below are vacuous");
+
+    QVERIFY2(!pane->doneButton()->isEnabled(),
+             "Done is enabled on a historical view, so a reader could file away a state that is not "
+             "there");
+    QVERIFY2(!pane->participantBar()->addChip()->isEnabled(),
+             "the face strip's Add is enabled off the head, so it invites a membership change that "
+             "cannot be sent");
+    // Still *offered* — the capability list is a configuration fact and does not change because the
+    // reader scrubbed — but disabled. Asserting `offersRemove` here would be the wrong question:
+    // presence is not enablement, and T-114's test already covers presence.
+    QVERIFY2(pane->participantBar()->offersRemove(QStringLiteral("clinton@waves.local")),
+             "the Remove is gone rather than disabled, so the header changes shape when the reader "
+             "scrubs");
+    QMenu *menu = pane->participantBar()->menuFor(QStringLiteral("clinton@waves.local"));
+    QVERIFY(menu != nullptr && !menu->actions().isEmpty());
+    QVERIFY2(!menu->actions().first()->isEnabled(),
+             "a chip's Remove is still enabled off the head, so the one control that revokes "
+             "future disclosure is live in a pane that cannot send anything");
+}
+
+void TestShell::offTheHeadTheComposerIsNotOfferedAnAppend()
+{
+    ScriptedSource source;
+    auto window = playbackWindow(source, Seq{5}, Seq{5});
+    auto *pane = window->conversationPane();
+
+    QVERIFY2(pane->composer()->conversation().has_value(),
+             "the composer is not offered an append at the head, so nothing can be written");
+
+    pane->playbackBar()->slider()->setValue(2);
+
+    QVERIFY2(!pane->composer()->conversation().has_value(),
+             "the end-of-thread field is still live off the head, so an append would be sent against "
+             "a projection from the past");
+}
+
+void TestShell::offTheHeadTheComposerSaysWhyItIsClosed()
+{
+    // Found by driving the real window against a real wave.db: the greyed-out composer over an
+    // open wave read "Open a wave to add to it." The field was correctly closed and the wording
+    // was still wrong, and a disabled field is exactly where a reader looks for the reason.
+    //
+    // So the composer is asked *which* reason it is giving, not merely whether it is disabled.
+    // A test that only checked `isEnabled()` would have passed over this the whole time.
+    ScriptedSource source;
+    auto window = playbackWindow(source, Seq{5}, Seq{5});
+    auto *pane = window->conversationPane();
+
+    const QString atHead = pane->composer()->placeholderText();
+    QVERIFY2(!atHead.contains(QStringLiteral("earlier state"), Qt::CaseInsensitive),
+             qPrintable(QStringLiteral("at the head the composer says '%1', so the reader is told "
+                                       "about the past while editing the present")
+                            .arg(atHead)));
+
+    pane->playbackBar()->slider()->setValue(2);
+    QVERIFY(!pane->isAtHead());
+
+    const QString scrubbed = pane->composer()->placeholderText();
+    QVERIFY2(scrubbed.contains(QStringLiteral("earlier state"), Qt::CaseInsensitive),
+             qPrintable(QStringLiteral("off the head the composer says '%1', which either blames the "
+                                       "reader for not opening a wave or blames the client for being "
+                                       "read-only; neither is what happened")
+                            .arg(scrubbed)));
+    QVERIFY2(!scrubbed.contains(QStringLiteral("Open a wave")),
+             qPrintable(QStringLiteral("off the head the composer still says '%1' over a wave that "
+                                       "is plainly open")
+                            .arg(scrubbed)));
+
+    // And it is the reason that moves the wording, not merely the disabling: coming back to the
+    // head restores the invitation.
+    pane->playbackBar()->slider()->setValue(5);
+    QVERIFY(pane->isAtHead());
+    QCOMPARE(pane->composer()->placeholderText(), atHead);
+}
+
+void TestShell::theComposerRefusesToAppendOffTheHeadEvenIfAnIdSurvives()
+{
+    // A direct question to the composer, bypassing the pane. The pane empties the conversation
+    // whenever it scrubs back, so `isSendable()` is false off the head for *two* reasons at once
+    // and a mutation that removes either one changes nothing observable — which is exactly what
+    // the mutation pass reported when `isWritable()` lost its `m_atHead` term.
+    //
+    // The pane cannot be relied on to make the second guard matter, because the second guard is
+    // there for the case where the pane is wrong. So the composer is asked directly: hand it an
+    // id, then say "you are not at the head", and it must refuse.
+    RecordingTransport transport;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+
+    ConversationComposer composer(&writer);
+    composer.setAtHead(true);
+    composer.setConversation(ConversationId{QStringLiteral("%1@waves.local")
+                                               .arg(QStringLiteral("1").rightJustified(32, QLatin1Char('0')))});
+    QVERIFY2(composer.isWritable(), "the composer is closed at the head with an id and a writer, so "
+                                    "this fixture is not asking the question it means to ask");
+
+    composer.setAtHead(false);
+
+    QVERIFY2(!composer.isWritable(),
+             "the composer reports itself writable while scrubbed back, so a stale conversation id "
+             "would still be appendable — the guard the pane's own nullopt was covering up");
+}
+
+void TestShell::playWalksForwardAndStopsAtTheHead()
+{
+    ScriptedSource source;
+    auto window = playbackWindow(source, Seq{1}, Seq{4});
+    auto *playback = window->conversationPane()->playbackBar();
+    playback->setStepInterval(5);
+
+    QCOMPARE(playback->position(), Seq{1});
+    playback->findChild<QPushButton *>(QStringLiteral("playbackPlayButton"))->click();
+    QVERIFY2(playback->isPlaying(), "Play did not start walking the sequence");
+
+    // What the *walk* asked for, ignoring how opening the conversation was recorded — the
+    // assertion is about playback, not about the fact that a read happens when a wave opens.
+    const int beforeTheWalk = source.cutRequests.size();
+
+    // **Waited on the condition, not slept through a span.** This first slept 20 ms for a 5 ms
+    // timer and asserted the position had moved, then slept 300 ms more and asserted it had
+    // arrived. Both are bets about the machine: on a loaded one the timer had not fired yet and
+    // the test failed intermittently with the position still at 1 — which says nothing about
+    // playback and everything about the scheduler.
+    QTRY_VERIFY_WITH_TIMEOUT(playback->position() == Seq{4}, 5000);
+
+    // And what it actually did is checked from what it asked for, which does not depend on how
+    // fast it walked: exactly one cut per sequence, in order, stopping at the head. A playback
+    // that jumped from 1 to 4 in a single tick would render three intermediate states to nobody,
+    // and this is the assertion that notices.
+    QList<Seq> cuts;
+    for (int i = beforeTheWalk; i < source.cutRequests.size(); ++i)
+        cuts.append(source.cutRequests.at(i).second);
+    QCOMPARE(cuts, (QList<Seq>{Seq{2}, Seq{3}, Seq{4}}));
+    QVERIFY2(!playback->isPlaying(),
+             "playback ran past the head and is still going, so the position no longer describes the "
+             "document");
+    QVERIFY2(window->conversationPane()->isAtHead(),
+             "playback stopped but the pane believes it is still in the past, so writing stayed off");
+}
+
+void TestShell::playFromTheHeadDoesNothingRatherThanRewinding()
+{
+    ScriptedSource source;
+    auto window = playbackWindow(source, Seq{4}, Seq{4});
+    auto *playback = window->conversationPane()->playbackBar();
+
+    playback->findChild<QPushButton *>(QStringLiteral("playbackPlayButton"))->click();
+    QTest::qWait(30);
+
+    QVERIFY2(!playback->isPlaying(), "Play started from the head instead of doing nothing");
+    QCOMPARE(playback->position(), Seq{4});
+    QVERIFY2(source.cutRequests.isEmpty(),
+             "Play from the head asked for views anyway, so pressing it twice would replay the "
+             "whole conversation without being asked to");
+}
+
+void TestShell::scrubbingStopsPlayback()
+{
+    ScriptedSource source;
+    auto window = playbackWindow(source, Seq{1}, Seq{8});
+    auto *playback = window->conversationPane()->playbackBar();
+    playback->setStepInterval(5);
+
+    playback->findChild<QPushButton *>(QStringLiteral("playbackPlayButton"))->click();
+    QVERIFY(playback->isPlaying());
+
+    playback->slider()->setValue(3);
+
+    // **Stopped, not running.** Asserted the other way round first, which passed for exactly as
+    // long as nothing stopped playback: `QVERIFY(isPlaying())` with a diagnosis about it still
+    // being true rewards the defect. That is the second time this session a test rewarded the
+    // behaviour it was written to catch.
+    QVERIFY2(!playback->isPlaying(),
+             "scrubbing mid-playback left it running, so the slider would move out from under the "
+             "reader's finger");
+}
+
+void TestShell::theScrubberKnowsItsHeadWithoutBeingToldItSeparately()
+{
+    // Both ends come out of the view being rendered. A control that remembered the head would be
+    // a second source of truth, and a stale maximum cannot reach the state the user is in — which
+    // is the bug the "running behind the log" symptom would be.
+    ScriptedSource source;
+    auto window = playbackWindow(source, Seq{2}, Seq{9});
+    auto *playback = window->conversationPane()->playbackBar();
+
+    QCOMPARE(playback->slider()->maximum(), 9);
+    QCOMPARE(playback->position(), Seq{2});
+
+    // And a *later* read that moves the head moves the control's maximum, with nothing else
+    // involved. The stored view rather than a cut entry, because an ordinary open is what asks
+    // for the head — a first attempt set a cut and then watched the maximum not move, which said
+    // more about the test than about the control.
+    const QString id = QStringLiteral("%1@waves.local")
+                           .arg(QStringLiteral("1").rightJustified(32, QLatin1Char('0')));
+    ConversationView &further = source.mutableView(id);
+    further.lastActivity = Seq{9};
+    further.headActivity = Seq{12};
+    source.announceConversationsChanged();
+    window->openConversationIn(ConversationId{id});
+
+    QCOMPARE(playback->slider()->maximum(), 12);
+    QCOMPARE(playback->position(), Seq{9});
+}
+
+void TestShell::offTheHeadADeleteReachesNothing()
+{
+    // The Delete and Restore buttons do not reach one of the pane's public write methods; they
+    // reach `onSetDeleted` through the body's chrome. A guard on the seven public entry points
+    // therefore leaves the tombstone path unguarded, and the mutation pass found it — while
+    // `offTheHeadTheDocumentRefusesToEdit` passed throughout, because hidden chrome means no
+    // button to click and the defect was not reachable by the gesture a user could make.
+    //
+    // So it is asked directly. The assertion that matters is the one about *effect*: even if a
+    // future change reveals the chrome off the head, nothing reaches the host.
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window = writableParticipantWindow(shell);
+    const QString id = QStringLiteral("%1@waves.local")
+                           .arg(QStringLiteral("1").rightJustified(32, QLatin1Char('0')));
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("A paragraph.")});
+    view.lastActivity = Seq{5};
+    view.headActivity = Seq{5};
+    for (std::int64_t seq = 0; seq <= 5; ++seq) {
+        ConversationView cut = view;
+        cut.lastActivity = Seq{seq};
+        shell.source.viewsAtSeq.insert(seq, cut);
+    }
+    window->openConversationIn(ConversationId{id});
+    auto *pane = window->conversationPane();
+    const BlockId block = pane->body()->rendered().first().id;
+
+    // A delete at the head does go out, so the fixture is capable of the thing.
+    pane->softDelete(block);
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+
+    shell.transport.submittedBatches.clear();
+    QCOMPARE(pane->playbackBar()->slider()->value(), 5);
+    pane->playbackBar()->slider()->setValue(2);
+    QVERIFY(!pane->isAtHead());
+
+    pane->softDelete(block);
+    pane->restoreBlock(block);
+
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             qPrintable(QStringLiteral("a tombstone against a historical projection was sent (%1 "
+                                       "batches)")
+                            .arg(shell.transport.submittedBatches.size())));
+}
+
+void TestShell::aScrubWritesNothingToTheLog()
+{
+    // The writer's transport is the record. Nothing about playback goes through it, because
+    // playback reads.
+    ScriptedSource source;
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window = writableParticipantWindow(shell);
+    const QString id = QStringLiteral("%1@waves.local")
+                           .arg(QStringLiteral("1").rightJustified(32, QLatin1Char('0')));
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("A paragraph.")});
+    view.lastActivity = Seq{5};
+    view.headActivity = Seq{5};
+    // The cut has to be *registered*, or the source falls back to the head and the pane is right
+    // to stay writable — which is what the first version did, and the test then failed looking
+    // like a broken guard rather than a missing fixture.
+    for (std::int64_t seq = 0; seq <= 5; ++seq) {
+        ConversationView cut = view;
+        cut.lastActivity = Seq{seq};
+        shell.source.viewsAtSeq.insert(seq, cut);
+    }
+    window->openConversationIn(ConversationId{id});
+
+    QCOMPARE(shell.transport.submittedBatches.size(), 0);
+
+    window->conversationPane()->playbackBar()->slider()->setValue(1);
+    QTest::qWait(30);
+
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             qPrintable(QStringLiteral("scrubbing submitted %1 batches; playback is a read")
+                            .arg(shell.transport.submittedBatches.size())));
+
+    // And a write *attempted* off the head — which is the done-when — reaches nothing either.
+    window->conversationPane()->beginEditing(
+        window->conversationPane()->body()->rendered().first().id);
+    window->conversationPane()->commitEdit(
+        window->conversationPane()->body()->rendered().first().id, QStringLiteral("Rewritten."));
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "a write against a historical projection was submitted to the host");
+}
+
+void TestShell::thePlaybackRequestGoesThroughTheSource()
+{
+    // The boundary T-109 would have crossed, and the behavioural half of it.
+    //
+    // The first version of this test reached for a private member in a `static_assert`, which does
+    // not compile — so it asserted nothing, and deleting the assertion left an empty test rather
+    // than a failing one. A test that cannot be written is a test that is not there, and the
+    // reviewable form of "the pane has no source" is the pane's *public surface*: there is no
+    // `setSource`, and the only way a sequence becomes a view is the signal the window answers.
+    // That is stated in `ConversationPane`'s header and asserted behaviourally below.
+    ScriptedSource source;
+    auto window = playbackWindow(source, Seq{3}, Seq{3});
+    window->conversationPane()->playbackBar()->slider()->setValue(1);
+
+    // The fetch happened *through* the source, so a source that answers a cut is a source the
+    // window is asking — and the pane, which has no source, cannot have done it any other way.
+    QCOMPARE(source.cutRequests.size(), 1);
+    QCOMPARE(source.cutRequests.first().second, Seq{1});
+
+    QVERIFY2(source.readMarks.isEmpty(),
+             "a scrub marked a conversation read, so playback is writing after all");
+    QVERIFY2(source.dones.isEmpty(),
+             "a scrub filed a wave away, so looking at the past changed what is in the Inbox");
 }

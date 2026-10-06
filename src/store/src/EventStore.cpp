@@ -542,17 +542,29 @@ std::optional<BatchRecord> EventStore::batchRecord(const QString &batchId, const
 // Reads
 // ---------------------------------------------------------------------------
 
-QList<Event> EventStore::readRange(const ConversationId &conversation, Seq afterSeq, bool inclusive) const
+QList<Event> EventStore::readRange(const ConversationId &conversation, Seq afterSeq, bool inclusive,
+                                   std::optional<Seq> throughSeq) const
 {
     QList<Event> events;
     QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
-    query.prepare(QStringLiteral(
-                       "SELECT seq, event_id, type, actor, occurred_at, recorded_at, payload,"
-                       " prev_hash, history_hash FROM event"
-                       " WHERE conversation_id = ? AND seq %1 ? ORDER BY seq")
-                      .arg(inclusive ? QStringLiteral(">=") : QStringLiteral(">")));
+    // The upper bound goes in the WHERE clause rather than into a loop that drops rows: both
+    // comparisons are against `seq` in a query already keyed on `(conversation_id, seq)`, so
+    // SQLite can use the index for both ends and the rows it never returns are never
+    // materialised. Building the string rather than varying the placeholder keeps the
+    // parameter count — and therefore the bind order — a function of the bounds alone.
+    QString sql = QStringLiteral(
+        "SELECT seq, event_id, type, actor, occurred_at, recorded_at, payload,"
+        " prev_hash, history_hash FROM event"
+        " WHERE conversation_id = ? AND seq %1 ?")
+        .arg(inclusive ? QStringLiteral(">=") : QStringLiteral(">"));
+    if (throughSeq.has_value())
+        sql += QStringLiteral(" AND seq <= ?");
+    sql += QStringLiteral(" ORDER BY seq");
+    query.prepare(sql);
     query.addBindValue(conversation.value);
     query.addBindValue(static_cast<qlonglong>(afterSeq.value));
+    if (throughSeq.has_value())
+        query.addBindValue(static_cast<qlonglong>(throughSeq->value));
     if (!query.exec()) {
         return events;
     }
@@ -592,6 +604,19 @@ QList<Event> EventStore::readRange(const ConversationId &conversation, Seq after
 QList<Event> EventStore::eventsAfter(const ConversationId &conversation, Seq afterSeq) const
 {
     return readRange(conversation, afterSeq, false);
+}
+
+QList<Event> EventStore::eventsUpTo(const ConversationId &conversation, Seq throughSeq) const
+{
+    // Deliberately not `eventsAfter(NoSeq)` plus a loop-and-drop. The bounded read is the
+    // primitive: it lets SQLite use the `(conversation_id, seq)` primary key for both ends, and
+    // a scrub asks for a prefix on every tick of the play timer, so the cost is the thing being
+    // designed rather than an accident of how the prefix is obtained.
+    //
+    // It really is bounded at both ends now. The first version read the whole conversation and
+    // filtered in C++, which returned identical events and was slower on exactly the operation
+    // that repeats: correct output, and the comment above it claiming otherwise.
+    return readRange(conversation, Seq{0}, true, throughSeq);
 }
 
 std::optional<Event> EventStore::eventAt(const ConversationId &conversation, Seq seq) const

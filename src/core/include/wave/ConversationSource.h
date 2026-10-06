@@ -224,7 +224,22 @@ struct ConversationView
     /// same thing in fewer words; T-115's digest colours depend on it.
     QStringList participants;
 
+    /// Where **this view** is cut. At the head it equals `headActivity`; scrubbed back, it is the
+    /// sequence the view was folded to, which is what makes it the scrubber's position.
+    ///
+    /// Named for what it is rather than for what it usually is, because the two differ exactly
+    /// when the interesting thing is happening. A field that is "the head, except when you are
+    /// looking at the past" is a field nobody can reason about.
     Seq lastActivity;
+
+    /// The conversation's high-water mark: the highest `seq` this actor may see. The *other* end
+    /// of the scrubber.
+    ///
+    /// Present so the control has both ends from one value and the pane keeps no remembered copy
+    /// of where the head was. That matters because a remembered head is a second source of truth
+    /// that goes stale the moment somebody else writes — and a scrubber whose maximum is stale
+    /// cannot reach the state the user is in.
+    Seq headActivity;
 
     /// Whether this conversation has been filed away with Done, so the pane can say so.
     ///
@@ -271,6 +286,41 @@ public:
     /// non-participant, and is why it is an empty optional rather than a
     /// refusal or an empty view.
     virtual std::optional<ConversationView> conversation(const ConversationId &id) const = 0;
+
+    /// The conversation as it stood at `upTo` — T-117, §9.2, and the replacement for T-109's
+    /// slider. "Nothing" means the same thing it means above: not visible.
+    ///
+    /// ## Why this is a read on the source
+    ///
+    /// Playback was cancelled as a *widget* and reinstated as a *method*. T-109 proposed a
+    /// slider wired from the pane, which could only replay by reaching past this seam — and
+    /// `AGENTS.md`'s first rule is that the seams are the product. The alternative that was
+    /// rejected is not "do it in the store", it is "hand the shell a store pointer and let it
+    /// fold", which is ADR 0007's exact failure. The cut happens behind here.
+    ///
+    /// ## What `upTo` is bounded by, and who bounds it
+    ///
+    /// `upTo` is a *request*. The answer is bounded by **both** it and what this actor may see,
+    /// and the source takes the smaller. Asking for a sequence past `visible_seq` yields the head,
+    /// not a disclosure — §3.1 does not care that the sequence number came from a local widget.
+    ///
+    /// A `upTo` of zero, or `NoSeq`, means "before anything happened": a conversation with an
+    /// identity and no content. That is a legitimate moment to scrub to and it is **not** the
+    /// same answer as "not visible".
+    ///
+    /// ## The head is this method
+    ///
+    /// The default implementation returns `conversation(id)` when `upTo` is the head and folds a
+    /// prefix otherwise, and a source with no history answers the head for every `upTo`. So the
+    /// single-renderer promise holds: `NoSeq` and `seq 0` are the two ends, and "everything" is
+    /// one end of one control.
+    ///
+    /// Nothing here writes. Playback reads, and the log is not a place a viewer leaves marks.
+    virtual std::optional<ConversationView> conversation(const ConversationId &id, Seq upTo) const
+    {
+        Q_UNUSED(upTo)
+        return conversation(id);
+    }
 
     /// §6: records that this user has read `conversation` up to what they can see.
     ///

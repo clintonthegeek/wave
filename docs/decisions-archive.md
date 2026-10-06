@@ -1502,3 +1502,127 @@ The same grab also confirmed the product rule from the outside: after Done, the 
 absent from the Inbox, the **read-but-never-filed** wave was still in it, and the filed wave
 stayed open in the right pane with its button reading "Filed" and disabled. That second case is
 the one the old `unread` filter hid entirely.
+
+## 2026-10-05 — T-117: the fold disclosed a private paragraph, and only a mutation found it
+
+The first playback implementation folded the log up to whatever `upTo` the scrubber held. It
+was correct against every test I wrote, because every test used one actor who could see the
+whole conversation. Then the mutation pass weakened `const Seq cut = upTo.value < visible->value
+? upTo : *visible;` to `const Seq cut = upTo;` and `aScrubCannotSeePastWhatTheActorMaySee`
+failed with sam's view containing Clinton's private paragraph.
+
+This is §9.2 and ADR 0007 meeting a number. The read is *for* an actor, so the sequence it is
+cut at is not a position in the log but a position in **what that actor may see**. Two
+properties fell out of writing that down:
+
+- The clamp is `min(upTo, visibleSeq)`, and it is not a defensive nicety: without it, dragging a
+  slider is an authorisation bypass. Any future "simplification" of that line is a security
+  change, not a refactor.
+- The head fast path — serve from the live projection instead of re-folding — is only correct if
+  the projection's frontier *is* the actor's ceiling. If a projection was built for one actor and
+  handed to another, the fast path silently returns too much. So the fast path checks the
+  frontier and the fold path clamps, and both are asserted by the same test.
+
+The test that catches it is the one worth keeping: it asks sam to scrub *past* his ceiling and
+asserts the private body is absent. A scrubber has no upper bound of its own; the bound comes
+from the ACL, and the widget does not know it.
+
+## 2026-10-05 — T-117: `headActivity` is what makes "at the head" a fact rather than a flag
+
+The pane needs to know whether it is showing the newest state, to decide whether the document,
+Done, the face strip and the composer may be written. Three implementations are wrong. A
+remembered bool is wrong twice a day. A separate "is at head" from the source duplicates
+`lastActivity` and drifts. The view already knows: it carries both ends of the scrubber's range,
+and they are equal exactly when you are at the head.
+
+That also removed an ordering bug I introduced in the same task. `m_atHead` was computed beside
+the Done button, halfway down `setConversation` — so `m_participants->setWritable(...)` above it
+read the *previous* view's answer and left the face strip writable while the reader was scrubbed.
+Every existing assertion still passed, because none of them used a writable fixture: with no
+writer, `setWritable(m_writer != nullptr)` and `setWritable(m_writer != nullptr && m_atHead)` are
+the same value. The mutation pass reported the gap, the test was rewritten with a writable
+window, and the ordering fault surfaced immediately.
+
+The rule that came out of it: **a flag that other decisions depend on is computed before the first
+of them, and the only way to guarantee that is to put it at the top.** Not to remember the order.
+
+## 2026-10-05 — T-117: the greyed-out composer was lying, and a disabled widget is where you read the reason
+
+Driving the real window against a real `wave.db` — not the suite, which was green — the scrubbed
+composer read **"Open a wave to add to it."** over a wave that was plainly open. The field was
+correctly closed; the sentence was wrong, and it blamed the reader for something that was not
+their mistake.
+
+The cause is a genuine modelling gap rather than a missing string. The pane passes
+`std::nullopt` to `ConversationComposer::setConversation()` whenever it scrubs back, so "no wave
+is open" and "a wave is open and this is an earlier state of it" arrive as the same value, and
+the composer infers the first. It cannot know better: `setAtHead` did not exist.
+
+So the pane now says so explicitly, from the same `m_atHead` it gives the playback bar and the
+body — all three agree by construction rather than by being kept in step. It also gates
+`isWritable()`, because the guard is there for the case where the pane is wrong; `isSendable()`
+was already false off the head for two reasons at once, so no mutation of either could be
+observed. `theComposerRefusesToAppendOffTheHeadEvenIfAnIdSurvives` asks the composer directly
+with an id and a writer, because the pane cannot be relied on to make the second guard matter.
+
+The test asserts *which* reason it gives, not merely that the field is disabled. Every test in
+this task before that one would have passed over the bug.
+
+## 2026-10-05 — T-117: a comment that promised a bounded query, and a test that slept for 20 ms
+
+Two things found while finishing, both about a claim being wrong rather than about behaviour.
+
+**`eventsUpTo` read the whole conversation and filtered in C++**, under a comment explaining why
+SQLite could use the primary key for *both* bounds. Identical output, and the comment was the
+opposite of the truth, on the one operation that repeats — the play timer asks for a prefix every
+tick. `readRange` now takes an optional upper bound and puts it in the `WHERE` clause; dropping it
+is caught by four tests including the disclosure one.
+
+**A stale comment named the wrong owner.** `ConversationProjection.h` said `LocalTransport` uses
+a throwaway for playback. It was true when playback arrived as a transport operation; ADR 0007
+moved it behind `ConversationSource` and the header kept the sentence. A comment naming the wrong
+class is worse than no comment, because the next reader goes looking for the flag in a class that
+has nothing to do with it.
+
+And **a test failed intermittently**: `QTest::qWait(20)` waiting for a 5 ms timer, asserting the
+position had moved. On a loaded machine the timer had not fired and the position was still 1 —
+which says nothing about playback and everything about the scheduler. It now waits on the
+condition with `QTRY_VERIFY_WITH_TIMEOUT`, and then asserts the cuts playback *asked for* —
+exactly `2, 3, 4`, in order — rather than how long it took. That is a stronger claim than the
+sleep was: a player that jumped 1→4 in one tick would render three states to nobody, and only the
+second assertion notices.
+
+The same task's harness drove Play with a `QCoreApplication::processEvents` loop and the
+position never moved, which read exactly like a broken timer. `processEvents` returns once the
+queue is empty and never runs the dispatcher's timer wait; a `QEventLoop` is what the application
+actually has when a user clicks Play. Worth writing down because the symptom points confidently
+at the wrong layer.
+
+## 2026-10-05 — T-117: the mutation pass, and the one result left standing
+
+Nineteen mutations. Eighteen caught. The survivor is §9.2's forbidden mutation — playback folding
+into the live projection — and it is **unobservable by construction**: the live projection's reads
+go through its memory, and the writes it would perform are idempotent re-applications of the same
+events, so the head and the row count come out identical either way. `aScrubIsInvisibleToTheLive
+Projection` asserts the observable edge of the guarantee, the in-memory frontier. The real
+guarantee is structural: playback is handed a *different object with no connection*, so there is
+no flag to forget to set. A mutation that cannot be observed is not a gap in the suite; it is
+evidence that the design moved the property somewhere it cannot be violated.
+
+Three results were about the harness, and each was a way of being fooled rather than a way of
+being careful:
+
+- Two mutations of one of several identical `>=` comparisons reported NOTHING FAILED over a
+  genuinely broken stop, because `onTick` checks the head both before and after incrementing.
+  Mutating every occurrence, or none.
+- Restoring the source after the last mutation without rebuilding left the mutated object files
+  linked, and ctest then reported three failures that were not in the tree. The script rebuilds at
+  the end now, and that failure cost a confusing detour because the tests were *right* about a
+  tree that no longer existed.
+- A test that only asked whether the composer's disabled state could not see the sentence it was
+  displaying.
+
+One process note, offered rather than acted on: `PROJECT-STATE.md` says "~30 lines" and had reached
+67 before this task, mostly because each session appends a lesson to it. This one trimmed rather
+than added, but the honest fix is to let the archive hold the reasoning and keep the state file to
+where we are. It is not this task's business to delete other sessions' lessons.

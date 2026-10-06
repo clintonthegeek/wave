@@ -112,6 +112,16 @@ public:
     /// whose every block is deleted.
     int blockCount() const { return m_rendered.size(); }
 
+    /// Whether the document accepts edits.
+    ///
+    /// T-117: a view folded to an earlier sequence is a *historical projection*, and §4.6's
+    /// `expected_revision` is what the user was shown — so an edit against a historical view is a
+    /// stale revision at best and a lost paragraph at worst. Read-only therefore means two
+    /// things, and both are checked: no editor opens, and no hover chrome appears, because a
+    /// control that is present and does nothing is worse than one that is absent.
+    void setReadOnly(bool readOnly);
+    bool isReadOnly() const { return m_readOnly; }
+
     /// The text of the placeholder shown when there are no live blocks.
     QString emptyText() const;
 
@@ -289,6 +299,11 @@ private:
     std::optional<BlockId> m_replyingTo;
     QPlainTextEdit *m_insertEditor = nullptr;
     std::optional<BlockId> m_insertingBelow;
+    /// T-117. See `setReadOnly`.
+    bool m_readOnly = false;
+    /// Which block's chrome a hover revealed, so leaving read-only hides exactly that row and
+    /// returning to the head restores it rather than leaving the document with no hover at all.
+    QSet<QString> m_chromeShown;
 };
 
 } // namespace Wave

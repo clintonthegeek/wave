@@ -591,6 +591,11 @@ QPushButton *ConversationBody::insertButtonFor(const BlockId &block) const
 
 void ConversationBody::revealChrome(const BlockId &block)
 {
+    if (!block.isNull())
+        m_chromeShown = {block.value};
+    else
+        m_chromeShown.clear();
+
     const auto showOne = [](QHash<QString, QPushButton *> &buttons, const QString &id) {
         for (auto it = buttons.begin(); it != buttons.end(); ++it) {
             if (!it.value())
@@ -651,8 +656,40 @@ QString ConversationBody::displayedBody(const BlockId &block) const
     return label ? label->text() : QString();
 }
 
+void ConversationBody::setReadOnly(bool readOnly)
+{
+    if (m_readOnly == readOnly)
+        return;
+    m_readOnly = readOnly;
+
+    if (readOnly) {
+        // Any editor open is closed rather than left usable: an editor whose editor the pane has
+        // declared read-only is a contradiction the user would have to notice.
+        cancelEditing();
+        cancelReplying();
+        cancelInserting();
+    }
+
+    // Chrome hidden as well as refused. `revealChrome` shows three buttons that do nothing, and
+    // a document being watched rather than read should not offer the reader a way to change a
+    // state that is not there. `m_chromeShown` tracks what a hover revealed so leaving read-only
+    // restores the same row rather than none.
+    const QSet<QString> shown = m_chromeShown;
+    for (const QString &id : shown)
+        revealChrome(BlockId{id});
+    if (readOnly) {
+        m_chromeShown.clear();
+        revealChrome(BlockId{});
+    } else {
+        m_chromeShown = shown;
+    }
+}
+
 bool ConversationBody::startEditing(const BlockId &block)
 {
+    if (m_readOnly)
+        return false;
+
     // One editor at a time, always. Two editors would make "which revision am I editing?"
     // ambiguous, and §4.6's conflict detection depends on there being one answer. A reply
     // editor counts: it is a different operation on a different object, and having both
@@ -742,6 +779,9 @@ void ConversationBody::cancelEditing()
 
 bool ConversationBody::startReplying(const BlockId &anchor)
 {
+    if (m_readOnly)
+        return false;
+
     cancelEditing();
     cancelReplying();
     cancelInserting();
@@ -816,6 +856,9 @@ QString ConversationBody::replyText() const
 
 bool ConversationBody::startInserting(const BlockId &after)
 {
+    if (m_readOnly)
+        return false;
+
     cancelEditing();
     cancelReplying();
     cancelInserting();

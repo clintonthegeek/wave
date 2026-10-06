@@ -306,12 +306,19 @@ later stage may and may not change.
   cursor at 5: `user_version` went 1 → 2, the cursor survived, Done wrote one row with
   `archived=1, cursor=4`, and the log gained no event. Opening added no row at all.
   *Found by the tests:* a stale Done silently dropped the archive — see the archive.
-- [ ] **T-117 — Playback through the source.**
-  Replaces T-109. `ConversationSource::conversation(id, upTo)` returns the same
-  view cut at a sequence. Header play, pause, and scrub. Off the head the document
-  is read-only. One renderer.
-  *Done when:* scrubbing to before an edit shows the previous body, the head shows
-  the edited body, and a write attempted off the head is not in the log.
+- [x] **T-117 — Playback through the source.** **Done 2026-10-05.** Replaces T-109.
+  `ConversationSource::conversation(id, upTo)` returns the same view cut at a sequence.
+  `PlaybackBar` gives play, pause and a scrubber; `MainWindow` asks the source and
+  `ConversationPane` renders one way, so there is no second document.
+  *Done when, verified against a real `wave.db`:* a scrubber at seq 3 of 4 showed
+  `We should use XMPP.` and the head showed the seq-4 rewrite of it; the document,
+  Done, the face strip and the composer were all closed at 3 and open at 4; an edit
+  attempted at 3 reached nothing and the log still held exactly four events.
+  *Found by the mutation pass:* the fold ignored the actor's `visible_seq` and
+  disclosed a private paragraph — see the archive. Also fixed: `m_atHead` was computed
+  below the face strip that read it; the composer greeted a reader looking at the past
+  with "Open a wave to add to it."; and a 20 ms sleep for a 5 ms timer made a test
+  fail intermittently.
 
 **Stage 1 gate:** the seven-step script in `ROADMAP.md`. Not before T-117, and not
 by ticking the tasks without running it.

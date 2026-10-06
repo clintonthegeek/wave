@@ -110,6 +110,11 @@ private:
     /// The wave stays open. Done files it away; closing it is what selecting something else does.
     void onDoneRequested(const ConversationId &conversation);
 
+    /// T-117: the reader scrubbed, or Play walked, to `seq`. Asks the source for the view at that
+    /// sequence and hands it to the pane. The window is the one holding a source, so this is where
+    /// the fetch belongs — the pane emits the sequence and nothing else.
+    void onPlaybackPositionRequested(const Wave::Seq &seq);
+
     void onConversationActivated(const ConversationId &conversation);
     void onSourceChanged();
 

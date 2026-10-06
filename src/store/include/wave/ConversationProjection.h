@@ -48,10 +48,17 @@
 ///
 ///   * **live** — folds in place over the real projection tables and keeps
 ///     `appliedSeq()`.
-///   * **throwaway** — folds in place over nothing at all. `LocalTransport` uses
-///     this for playback, and it is why §9.2's "playback MUST NOT mutate the live
-///     projection" is a property of construction rather than of a flag somebody
-///     has to remember to set.
+///   * **throwaway** — folds in place over nothing at all. `StoreConversationSource`
+///     builds one per playback read (T-117), and it is why §9.2's "playback MUST NOT
+///     mutate the live projection" is a property of construction rather than of a
+///     flag somebody has to remember to set.
+///
+///     It used to say `LocalTransport`, and it was true then: playback arrived at
+///     the shell as a transport operation, so the transport built the throwaway.
+///     ADR 0007 moved playback behind `ConversationSource`, and the header kept
+///     the old sentence — a comment naming the wrong owner is worse than none,
+///     because the next reader goes looking for the flag in a class that has
+///     nothing to do with it.
 namespace Wave
 {
 

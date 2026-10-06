@@ -289,6 +289,15 @@ private Q_SLOTS:
     void archivedAndUnreadAreIndependentInTheSummary();
     void openingAConversationWritesNoReadState();
 
+    // --- playback, T-117 ---
+    void aScrubBeforeAnEditShowsTheEarlierBody();
+    void aScrubToTheHeadIsTheSameViewAsTheOrdinaryRead();
+    void aScrubCannotSeePastWhatTheActorMaySee();
+    void aScrubIsInvisibleToTheLiveProjection();
+    void aScrubToZeroIsAnEmptyConversationAndNotNotVisible();
+    void aScrubRestoresTheEarlierMembership();
+    void playbackWritesNothing();
+
     // --- the invalidation rule ---
     void announcesAChangeWhenSomethingIsWritten();
     void doesNotAnnounceAChangeForARejectedWrite();
@@ -1927,4 +1936,292 @@ void tst_store_source::openingAConversationWritesNoReadState()
     QVERIFY2(q.exec(), qPrintable(q.lastError().text()));
     QVERIFY(q.next());
     QCOMPARE(q.value(0).toInt(), 2); // the create and one insert, from the seed
+}
+
+// ---------------------------------------------------------------------------
+// Playback, T-117 and §9.2
+//
+// §9.2's rule is one sentence and it is the whole of the task: "playback MUST NOT mutate the
+// live projection". So the interesting tests here are about the *absence* of an effect. A scrub
+// that returns the right text is easy; a scrub that quietly rewrites the head is the bug the
+// specification forbids and the bug a fixture would never notice.
+// ---------------------------------------------------------------------------
+
+void tst_store_source::aScrubBeforeAnEditShowsTheEarlierBody()
+{
+    // The done-when, verbatim.
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+    const ConversationId id = conversationId(QStringLiteral("a"));
+
+    const std::optional<ConversationView> before = fixture.conversationSource().conversation(id);
+    QVERIFY(before.has_value());
+    QCOMPARE(before->threads.first().blocks.first().body, QStringLiteral("block 1 of Roadmap"));
+
+    ReplaceBody edit;
+    edit.block = blockId(QStringLiteral("a0"));
+    edit.expectedRevision = FirstRevision;
+    edit.body = QStringLiteral("Rewritten much later.");
+    edit.bodyFormat = BodyFormat::textPlain();
+    QVERIFY(applyBatch(fixture.localTransport(), id, {edit}));
+
+    // The head shows the edit.
+    QCOMPARE(fixture.conversationSource().conversation(id)->threads.first().blocks.first().body,
+             QStringLiteral("Rewritten much later."));
+
+    // One sequence before it — seq 2 is the insert, seq 3 the edit — and the earlier body.
+    const std::optional<ConversationView> scrubbed = fixture.conversationSource().conversation(id, Seq{2});
+    QVERIFY2(scrubbed.has_value(), "scrubbing to a sequence returned nothing, so a historical view "
+                                  "is indistinguishable from a conversation the actor cannot see");
+    QCOMPARE(scrubbed->threads.first().blocks.first().body, QStringLiteral("block 1 of Roadmap"));
+
+    // The revision too, not just the body: a historical view that kept the head's revision would
+    // make the next edit an apparently-stale one against text from the past.
+    QCOMPARE(scrubbed->threads.first().blocks.first().revision, FirstRevision);
+
+    // And `lastActivity` is the fold's frontier, so the scrubber can read its position off the
+    // view instead of keeping a second copy of it.
+    QCOMPARE(scrubbed->lastActivity, Seq{2});
+    QCOMPARE(fixture.conversationSource().conversation(id)->lastActivity, Seq{3});
+
+    // `headActivity` is the *other* half of the scrubber's range and it is not the cut: it is
+    // where the conversation has got to, so that dragging right means "the present". Deriving it
+    // from the fold would make it track `lastActivity` and the slider collapse to a dot with
+    // nothing to drag back to — and because `headActivity == lastActivity` is the definition of
+    // being at the head, that failure shows up as the pane believing it is scrubbed while
+    // reading the newest state.
+    //
+    // This assertion is here because that mutation was invisible: with `headActivity` following
+    // the reader, every other test in this file still passed.
+    QCOMPARE(scrubbed->headActivity, Seq{3});
+    QCOMPARE(scrubbed->headActivity.value, fixture.conversationSource().conversation(id)->lastActivity.value);
+}
+
+void tst_store_source::aScrubToTheHeadIsTheSameViewAsTheOrdinaryRead()
+{
+    // "One renderer" is a claim about the *answer*, not about the code path. Asking beyond the
+    // head must not go through the fold, because a fold that disagrees with the projection would
+    // make the last position on the scrubber show a different conversation from All waves.
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 3));
+    const ConversationId id = conversationId(QStringLiteral("a"));
+
+    const std::optional<ConversationView> head = fixture.conversationSource().conversation(id);
+    const std::optional<ConversationView> atHead =
+        fixture.conversationSource().conversation(id, Seq{999});
+    const std::optional<ConversationView> atExactHead =
+        fixture.conversationSource().conversation(id, head->lastActivity);
+
+    QVERIFY(head.has_value() && atHead.has_value() && atExactHead.has_value());
+    QCOMPARE(*atHead, *head);
+    QCOMPARE(*atExactHead, *head);
+}
+
+void tst_store_source::aScrubCannotSeePastWhatTheActorMaySee()
+{
+    // §3.1 does not care that the sequence number came from a local widget. Sam's device has not
+    // synchronised past seq 4; asking for 6 must yield 4's conversation, not a disclosure.
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+    const ConversationId id = conversationId(QStringLiteral("a"));
+
+    AddParticipant addSam;
+    addSam.participant = actorFor(QStringLiteral("sam"));
+    addSam.role = Role::Participant;
+    QVERIFY(applyBatch(fixture.localTransport(), id, {addSam}));
+
+    const InsertBlock sams =
+        insertPayload(blockId(QStringLiteral("a1")), std::nullopt, QStringLiteral("Sam's paragraph"));
+    QVERIFY(applyBatch(fixture.localTransport(), id, {sams}, actorFor(QStringLiteral("sam"))));
+    const InsertBlock clintons =
+        insertPayload(blockId(QStringLiteral("b1")), std::nullopt, QStringLiteral("Clinton's private"));
+    QVERIFY(applyBatch(fixture.localTransport(), id, {clintons}));
+
+    QVERIFY(setHighWater(fixture, QStringLiteral("a"), 4));
+
+    fixture.conversationSource().setActor(actorFor(QStringLiteral("sam")));
+    const std::optional<ConversationView> far = fixture.conversationSource().conversation(id, Seq{6});
+    QVERIFY(far.has_value());
+    QStringList bodies;
+    for (const ThreadSummary &thread : far->threads)
+        for (const BlockSummary &block : thread.blocks)
+            bodies.append(block.body);
+
+    QVERIFY2(!bodies.join(QLatin1Char(' ')).contains(QStringLiteral("private")),
+             qPrintable(QStringLiteral("a scrub past sam's ceiling showed him %1").arg(bodies.join(QStringLiteral(", ")))));
+    QVERIFY2(bodies.contains(QStringLiteral("Sam's paragraph")),
+             "sam's own conversation did not survive a scrub to beyond his ceiling");
+    QCOMPARE(far->lastActivity, Seq{4});
+
+    // Sam is a member, so seq 0 is the empty conversation rather than "not visible" — the
+    // distinction `aScrubToZeroIsAnEmptyConversationAndNotNotVisible` pins properly.
+    QVERIFY(fixture.conversationSource().conversation(id, Seq{0}).has_value());
+}
+
+void tst_store_source::aScrubIsInvisibleToTheLiveProjection()
+{
+    // §9.2's sentence, as a test. A playback that folded into the *live* projection would leave
+    // the head rolled back, and the ordinary read afterwards would show the past — a corruption
+    // no assertion about the scrub's own return value could see.
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 2));
+    const ConversationId id = conversationId(QStringLiteral("a"));
+
+    const QString headBodyBefore =
+        fixture.conversationSource().conversation(id)->threads.first().blocks.first().body;
+    const Seq headSeqBefore = fixture.conversationSource().conversation(id)->lastActivity;
+
+    // **The live projection's own frontier.** This is the assertion that makes §9.2's sentence
+    // observable. A playback that folded into the live projection would roll its `seqHighWater`
+    // back and leave it there; reading the head afterwards would rebuild it, so only the
+    // in-memory frontier during and after the scrub tells you whether it was touched.
+    //
+    // The mutation "give the replay projection a connection" turned out to be *unobservable*,
+    // and that is worth knowing rather than hiding: the reads go through the live projection's
+    // memory and the writes it would perform are idempotent re-applications of the same events, so
+    // both the head and the row count come out identical. The guarantee here is structural — the
+    // replay is a different object that structurally cannot write — and this is the observable
+    // edge of it.
+    const Seq liveBefore = fixture.localTransport().projectionFor(id).appliedSeq();
+
+    QVERIFY(fixture.conversationSource().conversation(id, Seq{1}).has_value());
+    QVERIFY(fixture.conversationSource().conversation(id, Seq{2}).has_value());
+
+    QCOMPARE(fixture.localTransport().projectionFor(id).appliedSeq(), liveBefore);
+    QVERIFY2(fixture.localTransport().projectionFor(id).appliedSeq() == liveBefore,
+             "playback rewound the live projection's frontier, so a reader who scrubbed back would "
+             "leave the application rolled back with them");
+
+    const std::optional<ConversationView> headAfter = fixture.conversationSource().conversation(id);
+    QVERIFY(headAfter.has_value());
+    QCOMPARE(headAfter->lastActivity, headSeqBefore);
+    QCOMPARE(headAfter->threads.first().blocks.first().body, headBodyBefore);
+    QCOMPARE(headAfter->threads.first().blocks.size(),
+             fixture.conversationSource().conversation(id)->threads.first().blocks.size());
+
+    // And the projection tables themselves are untouched: the same rows, the same count.
+    QSqlQuery q(fixture.localTransport().connection());
+    q.prepare(QStringLiteral("SELECT COUNT(*) FROM block WHERE conversation_id = ?1"));
+    q.addBindValue(id.value);
+    QVERIFY(q.exec());
+    QVERIFY(q.next());
+    QCOMPARE(q.value(0).toInt(), 2);
+}
+
+void tst_store_source::aScrubToZeroIsAnEmptyConversationAndNotNotVisible()
+{
+    // §7.3's distinction, at the new end of the control. "Before anything happened" and "you may
+    // not see this" must not be the same answer, or the pane cannot tell an empty wave from an
+    // absent one — and the scrubber's left-hand stop would show an error state for a moment that
+    // is perfectly legitimate.
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 2));
+    const ConversationId id = conversationId(QStringLiteral("a"));
+
+    for (const Seq cut : {Seq{0}, NoSeq}) {
+        const std::optional<ConversationView> view = fixture.conversationSource().conversation(id, cut);
+        QVERIFY2(view.has_value(),
+                 qPrintable(QStringLiteral("scrubbing to seq %1 said 'not visible', which is a "
+                                           "different answer")
+                                .arg(cut.value)));
+        QVERIFY2(view->threads.isEmpty(),
+                 qPrintable(QStringLiteral("scrubbing to seq %1 rendered %2 blocks")
+                                .arg(cut.value)
+                                .arg(view->threads.isEmpty() ? 0 : 1)));
+        QCOMPARE(view->lastActivity, Seq{0});
+        // The identity is **null**, and that is what the fold says rather than a bug: §4.1's
+        // `conversation.create` is event 1 and it is what sets the conversation, so a view folded
+        // from no events names no conversation. Asserting the real id here would have been asserting
+        // that a conversation existed before it was created.
+        //
+        // The distinction §7.3 asks for still holds, and is the reason this is fine: the optional
+        // *has a value*. "A conversation that has not happened yet" and "a conversation you may
+        // not see" remain different answers, and `renderedTitle` and the Done button are disabled
+        // off the head anyway.
+        QVERIFY2(view->id.isNull(),
+                 qPrintable(QStringLiteral("a view folded from no events names the conversation "
+                                           "'%1', so it claims it existed before it was created")
+                                .arg(view->id.value)));
+    }
+
+    // Sam, who cannot see it, still cannot — at any sequence, including zero.
+    fixture.conversationSource().setActor(actorFor(QStringLiteral("nobody")));
+    QVERIFY2(!fixture.conversationSource().conversation(id, Seq{0}).has_value(),
+             "a conversation this actor cannot see answered at seq 0, so 'before anything "
+             "happened' has become a disclosure");
+}
+
+void tst_store_source::aScrubRestoresTheEarlierMembership()
+{
+    // A face strip is a rendering of membership, so this is what a scrub of a membership change
+    // has to show: the strip as it was, with the person still on it. Testing it on the summary
+    // rather than the view would be the weaker claim, and the view is what the strip reads.
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+    const ConversationId id = conversationId(QStringLiteral("a"));
+
+    AddParticipant addSam;
+    addSam.participant = actorFor(QStringLiteral("sam"));
+    addSam.role = Role::Participant;
+    QVERIFY(applyBatch(fixture.localTransport(), id, {addSam}));
+
+    // seq 2 is the insert, seq 3 the grant. At seq 2 sam is not yet here.
+    QVERIFY(fixture.conversationSource().conversation(id)->participants.contains(
+        QStringLiteral("sam@example.net")));
+    const std::optional<ConversationView> before = fixture.conversationSource().conversation(id, Seq{2});
+    QVERIFY(before.has_value());
+    QVERIFY2(!before->participants.contains(QStringLiteral("sam@example.net")),
+             "the scrubbed face strip still shows somebody who had not joined yet");
+
+    RemoveParticipant removeSam;
+    removeSam.participant = actorFor(QStringLiteral("sam"));
+    QVERIFY(applyBatch(fixture.localTransport(), id, {removeSam}));
+
+    // At seq 3 they were here; at seq 4 they are gone. The intermediate state is real, and a
+    // scrub has to be able to reach it.
+    QVERIFY(!fixture.conversationSource().conversation(id)->participants.contains(
+        QStringLiteral("sam@example.net")));
+    const std::optional<ConversationView> during = fixture.conversationSource().conversation(id, Seq{3});
+    QVERIFY(during.has_value());
+    QVERIFY2(during->participants.contains(QStringLiteral("sam@example.net")),
+             "a scrub cannot show a member who had joined and not yet left, so the face strip has "
+             "no history to show");
+}
+
+void tst_store_source::playbackWritesNothing()
+{
+    // Nothing about playback is written anywhere. §2 puts read state strictly local and never in
+    // the log, and §9.2's playback is a read — so a scrub must not appear in `event` *and* must
+    // not appear in `read_state` either, because looking is not reading.
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 2));
+    const ConversationId id = conversationId(QStringLiteral("a"));
+    const Actor clinton = actorFor(QStringLiteral("clinton"));
+
+    auto eventCount = [&fixture, &id] {
+        QSqlQuery q(fixture.localTransport().connection());
+        q.prepare(QStringLiteral("SELECT COUNT(*) FROM event WHERE conversation_id = ?1"));
+        q.addBindValue(id.value);
+        if (!q.exec() || !q.next())
+            return -1;
+        return q.value(0).toInt();
+    };
+    const int eventsBefore = eventCount();
+    const std::optional<Seq> cursorBefore = fixture.localStore().lastSeen(clinton, id);
+
+    for (std::int64_t cut = 0; cut <= 3; ++cut) {
+        QVERIFY(fixture.conversationSource().conversation(id, Seq{cut}).has_value());
+    }
+
+    QCOMPARE(eventCount(), eventsBefore);
+    QCOMPARE(fixture.localStore().lastSeen(clinton, id), cursorBefore);
+    QVERIFY2(!fixture.localStore().isArchivedIn(clinton, id),
+             "scrubbing filed a wave away, so looking at the past changed what is in the Inbox");
 }

@@ -166,6 +166,19 @@ void ConversationPane::buildUi()
     // `ONBOARDING.md` lists first, one widget out.
     openLayout->addWidget(m_done, 0, Qt::AlignRight);
     m_done->show();
+
+    // Play, pause and the scrubber, on their own line under the header. T-117.
+    //
+    // A transport for history is a header concern rather than a document one: it is about the
+    // conversation as a whole, not about a paragraph, and putting it inside the scroll column
+    // would make it scroll away with the text and drag a fixed control out of step with a
+    // document that is being scrubbed.
+    m_playback = new PlaybackBar(m_openPage);
+    m_playback->setObjectName(QStringLiteral("conversationPlayback"));
+    connect(m_playback, &PlaybackBar::positionRequested, this,
+            &ConversationPane::playbackPositionRequested);
+    openLayout->addWidget(m_playback);
+    m_playback->show();
     openLayout->addSpacing(8);
 
     // --- the body -------------------------------------------------------------
@@ -267,13 +280,29 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
     // the moment a name arrives the pane would change it under the user.
     m_title->setText(m_view->title);
 
+    // T-117: at the head or not, derived from the view rather than remembered.
+    //
+    // **First, before anything reads it.** It used to sit beside the Done button, which is
+    // halfway down `setConversation` — so `m_participants->setWritable(...)` above it was handed
+    // the *previous* view's answer and left the face strip writable while scrubbing. A flag that
+    // other decisions depend on has to be computed before the first of them, and the only way to
+    // guarantee that is to put it at the top rather than to remember the order.
+    //
+    // `headActivity` is the conversation's high-water mark for this actor and `lastActivity` is
+    // where this view is cut, so the two being equal is the definition of "the head" — a fact in
+    // the value rather than a flag the pane has to keep true.
+    m_atHead = !m_view.has_value()
+               || m_view->headActivity.value <= m_view->lastActivity.value;
+
     const QStringList participants = m_view->participants;
 
     // Membership and nothing else. `ConversationSource` documents `participants` as
     // "membership, not roles: the GUI has no authorisation decisions to make", so the bar is
     // handed addresses and a capability list and nothing else.
     m_participants->setParticipants(participants, m_removableParticipants);
-    m_participants->setWritable(m_writer != nullptr);
+    // Off the head the strip is readable and not writable. A chip's menu that opens onto a Remove
+    // which cannot be sent is a control offering something it will refuse.
+    m_participants->setWritable(m_writer != nullptr && m_atHead);
     m_membershipError.clear();
     m_creator->clear();
 
@@ -287,7 +316,14 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
     // is done cannot answer "is this filed?" at all.
     if (m_done) {
         m_done->setText(m_view->archived ? i18n("Filed") : i18n("Done"));
-        m_done->setEnabled(!m_view->archived);
+        // Off the head, Done is disabled as well as the document: filing away a wave while looking
+        // at a state that is not there would file away a past nobody is looking at.
+        m_done->setEnabled(!m_view->archived && m_atHead);
+    }
+
+    if (m_playback) {
+        m_playback->setRange(m_view->headActivity, m_view->lastActivity);
+        m_playback->setAtHead(m_atHead);
     }
 
     // The blocks, in the manifest's order, with nesting as indentation. Re-rendered
@@ -295,7 +331,19 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
     // keep in step with the view.
     renderBody();
 
-    m_composer->setConversation(m_view->id);
+    // Off the head the document is read-only, before the composer is offered: a
+    // `ConversationComposer` with a conversation id is an invitation to append, and an append
+    // against a historical view is a lost paragraph rather than a conflict.
+    m_body->setReadOnly(!m_atHead);
+    // Built as one optional rather than a conditional over `std::nullopt_t`: the two have no
+    // common type and the ternary would silently pick one.
+    std::optional<ConversationId> appendable;
+    if (m_atHead)
+        appendable = m_view->id;
+    // Told separately, because emptying the conversation cannot say *why*: the composer would
+    // otherwise greet a reader who is looking at the past with "Open a wave to add to it."
+    m_composer->setAtHead(m_atHead);
+    m_composer->setConversation(appendable);
     m_stack->setCurrentWidget(m_openPage);
 }
 
@@ -381,6 +429,9 @@ std::optional<Revision> ConversationPane::revisionFor(const BlockId &block) cons
 
 void ConversationPane::beginEditing(const BlockId &block)
 {
+    if (!m_atHead)
+        return;
+
     // One editor. A reply or an insert left open beside a block editor is how a new
     // paragraph overwrites the sentence it was written against. The pane's record has
     // to follow the body, or the next re-render puts the abandoned draft back.
@@ -421,6 +472,9 @@ void ConversationPane::cancelEdit(const BlockId &)
 
 void ConversationPane::commitEdit(const BlockId &block, const QString &body)
 {
+    if (!m_atHead)
+        return;
+
     const std::optional<Revision> revision = m_editingRevision;
     const std::optional<ConversationId> conversation = m_view.has_value()
                                                            ? std::optional<ConversationId>(m_view->id)
@@ -458,6 +512,9 @@ QString ConversationPane::displayedBody(const BlockId &block) const
 
 void ConversationPane::beginReply(const BlockId &block)
 {
+    if (!m_atHead)
+        return;
+
     if (!m_writer) {
         m_composer->reportError(i18n("This client is read-only."));
         return;
@@ -485,6 +542,9 @@ void ConversationPane::cancelReply(const BlockId &)
 
 void ConversationPane::commitReply(const BlockId &anchor, const QString &body)
 {
+    if (!m_atHead)
+        return;
+
     const std::optional<ConversationId> conversation = m_view.has_value()
                                                            ? std::optional<ConversationId>(m_view->id)
                                                            : std::nullopt;
@@ -523,6 +583,9 @@ void ConversationPane::commitReply(const BlockId &anchor, const QString &body)
 
 void ConversationPane::beginInsertBelow(const BlockId &block)
 {
+    if (!m_atHead)
+        return;
+
     if (!m_writer) {
         m_composer->reportError(i18n("This client is read-only."));
         return;
@@ -547,6 +610,9 @@ void ConversationPane::cancelInsertBelow(const BlockId &)
 
 void ConversationPane::commitInsertBelow(const BlockId &after, const QString &body)
 {
+    if (!m_atHead)
+        return;
+
     const std::optional<ConversationId> conversation = m_view.has_value()
                                                            ? std::optional<ConversationId>(m_view->id)
                                                            : std::nullopt;
@@ -839,6 +905,13 @@ void ConversationPane::restoreBlock(const BlockId &block)
 
 void ConversationPane::onSetDeleted(const BlockId &block, bool deleted)
 {
+    // Off the head, a tombstone would mark a projection that is not the conversation. Missed by
+    // the first pass, which guarded the seven *public* entry points and forgot that the Delete
+    // and Restore buttons reach this slot rather than one of them — the same shape as the bug
+    // where `openingAConversationWritesNoReadState` had to assert the negative.
+    if (!m_atHead)
+        return;
+
     const std::optional<ConversationId> conversation =
         m_view.has_value() ? std::optional<ConversationId>(m_view->id) : std::nullopt;
 
@@ -995,6 +1068,9 @@ void ConversationPane::renderBody()
 
 void ConversationPane::submitContribution(const QString &body)
 {
+    if (!m_atHead)
+        return;
+
     if (!m_view.has_value() || !m_writer) {
         m_composer->reportError(i18n("There is no open conversation to add to."));
         m_composer->restoreText(body);

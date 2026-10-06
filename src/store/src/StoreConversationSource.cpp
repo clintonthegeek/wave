@@ -231,6 +231,174 @@ QString placeholdersFor(int count)
     return out;
 }
 
+/// One thread row, as either source of ordered rows produces it.
+struct ThreadRow
+{
+    QString id;
+    std::optional<QString> anchorBlock;
+};
+
+/// One block row, as either source of ordered rows produces it.
+struct BlockRow
+{
+    QString id;
+    QString threadId;
+    QString body;
+    QString author;
+    Revision revision = NoRevision;
+    bool deleted = false;
+};
+
+/// The ordered thread and block rows for one conversation, read from the live projection tables.
+///
+/// SQL rather than the in-memory `ProjectionState`, on purpose. `AGENTS.md`'s "every table here
+/// is a cache over replay" and `tst_store_source`'s `readsProjectionsNotRawEvents` both insist
+/// the read side answers *from the projection*, and reading the state would make the fast path
+/// and the shipped path the same path by accident. T-117's playback folds in memory for a
+/// different reason — it is asking about a moment no projection row describes — and says so
+/// where it does it.
+bool readProjectionRows(QSqlDatabase &db,
+                        const ConversationId &id,
+                        QList<ThreadRow> &threads,
+                        QList<BlockRow> &blocks,
+                        QString &error)
+{
+    // Threads first, so blocks can be attached to one and the ordering is the manifest's rather
+    // than the block query's incidental row order.
+    QHash<QString, int> threadIndex;
+    QSqlQuery threadQuery(db);
+    threadQuery.prepare(QString::fromUtf8(kThreadsQuery));
+    threadQuery.addBindValue(id.value);
+    if (!threadQuery.exec()) {
+        error = QStringLiteral("thread query failed for %1: %2").arg(id.value, threadQuery.lastError().text());
+        return false;
+    }
+    while (threadQuery.next()) {
+        ThreadRow thread;
+        thread.id = threadQuery.value(0).toString();
+        if (!threadQuery.value(1).isNull())
+            thread.anchorBlock = threadQuery.value(1).toString();
+        threadIndex.insert(thread.id, threads.size());
+        threads.append(thread);
+    }
+
+    QSqlQuery blockQuery(db);
+    blockQuery.prepare(QString::fromUtf8(kBlocksQuery));
+    blockQuery.addBindValue(id.value);
+    if (!blockQuery.exec()) {
+        error = QStringLiteral("block query failed for %1: %2").arg(id.value, blockQuery.lastError().text());
+        return false;
+    }
+    while (blockQuery.next()) {
+        BlockRow block;
+        block.id = blockQuery.value(0).toString();
+        block.threadId = blockQuery.value(1).toString();
+        block.body = blockQuery.value(2).toString();
+        block.author = blockQuery.value(3).toString();
+        block.revision = Revision{blockQuery.value(4).toLongLong()};
+        block.deleted = blockQuery.value(5).toInt() != 0;
+
+        if (!threadIndex.contains(block.threadId)) {
+            // A block naming a thread row that does not exist. §1.4's foreign keys should make
+            // this impossible, so it is real corruption rather than a case to tolerate: skipping
+            // the block silently would render a conversation that is missing content.
+            error = QStringLiteral("block %1 names thread %2, which has no row in conversation %3")
+                        .arg(block.id, block.threadId, id.value);
+            return false;
+        }
+        blocks.append(block);
+    }
+
+    return true;
+}
+
+/// Fills `view`'s threads and blocks from ordered rows, and applies §4.8's emptied-thread rule.
+///
+/// **One copy, two sources.** The head path's rows come from the projection tables and the
+/// playback path's come from a folded prefix, and the rules deciding what a reader sees — which
+/// threads survive, what a reply anchors to, the order of a thread's blocks — are the same rules
+/// in both. Two copies would drift, and the drift would be invisible: a scrub would render a
+/// conversation the head does not, which is exactly what §9.2's single-document promise exists
+/// to prevent.
+bool assembleView(const ProjectionState &state,
+                  const QList<ThreadRow> &threadRows,
+                  const QList<BlockRow> &blockRows,
+                  ConversationView &view,
+                  QString &error)
+{
+    for (const ThreadRow &row : threadRows) {
+        ThreadSummary thread;
+        thread.id = ThreadId{row.id};
+        if (row.anchorBlock.has_value())
+            thread.anchorBlock = BlockId{*row.anchorBlock};
+        view.threads.append(thread);
+    }
+
+    for (const BlockRow &row : blockRows) {
+        const auto it = std::find_if(view.threads.begin(), view.threads.end(),
+                                     [&row](const ThreadSummary &thread) {
+                                         return thread.id.value == row.threadId;
+                                     });
+        if (it == view.threads.end()) {
+            // Unreachable on the SQL path, which refuses such a block before it gets here. Kept
+            // rather than asserted because `at()` would abort the process and a missing row would
+            // take the window with it.
+            error = QStringLiteral("block %1 names thread %2, which is not in conversation %3")
+                        .arg(row.id, row.threadId, state.conversation.value);
+            return false;
+        }
+
+        BlockSummary block;
+        block.id = BlockId{row.id};
+        block.body = row.body;
+        block.author = Actor{row.author};
+        block.revision = row.revision;
+        block.deleted = row.deleted;
+        it->blocks.append(block);
+    }
+
+    // Which blocks a reply thread anchors to, per §4.5.1's derived thread ids. Collected before
+    // any thread is removed, because the answer depends on threads that may themselves be about
+    // to go.
+    QSet<QString> anchored;
+    for (const ThreadSummary &thread : view.threads) {
+        if (thread.anchorBlock.has_value())
+            anchored.insert(thread.anchorBlock->value);
+    }
+
+    // A thread with no live blocks is dropped — unless something anchors to one of its blocks, in
+    // which case it stays and its tombstones render struck through with the replies beneath it.
+    //
+    // §4.8 says a thread whose last block is deleted "becomes empty and is discarded by the read
+    // model", and §4.5.1 says a tombstoned anchor "renders as a tombstone with its replies beneath
+    // it". The second sentence is the more specific one and it is about the case the first does
+    // not describe: §4.8's line is about a thread nothing points at, where dropping it and keeping
+    // it differ only by an empty indentation. Where a reply *does* anchor, "discarded" would
+    // delete the anchor out from under it — which is Wave's behaviour, and the thing this
+    // codebase exists to not do.
+    //
+    // The previous version dropped such threads unconditionally. It passed every test, because
+    // every test seeded a thread with a live block left in it or checked only that an emptied
+    // thread went away; deleting the last live block of a block that had replies under it removed
+    // the anchor from the view and left the replies orphaned at depth 0. It was found by clicking
+    // the real Delete button against a real store and reading what came back, which is the only
+    // way a fixture-seeded test could not have known to check.
+    view.threads.erase(std::remove_if(view.threads.begin(), view.threads.end(),
+                                      [&anchored](const ThreadSummary &thread) {
+                                          if (std::any_of(thread.blocks.cbegin(),
+                                                          thread.blocks.cend(),
+                                                          [&anchored](const BlockSummary &block) {
+                                                              return !block.deleted
+                                                                     || anchored.contains(block.id.value);
+                                                          }))
+                                              return false;
+                                          return true;
+                                      }),
+                       view.threads.end());
+
+    return true;
+}
+
 } // namespace
 
 StoreConversationSource::StoreConversationSource(EventStore &store,
@@ -562,6 +730,10 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
     view.title = state.title;
     view.creator = state.creator;
     view.lastActivity = state.seqHighWater;
+    // The same number twice, at the head: a live view is cut where the conversation is. Kept as
+    // two fields rather than one so the scrubber has both ends from one value and the pane never
+    // has to remember where the head was.
+    view.headActivity = state.seqHighWater;
     // The header's Done needs to know whether the wave is already filed, and §3.1's visibility
     // has already been established above — so this is the same predicate `markDone` guards
     // with, and asking it here means the button and the write can never disagree about who may
@@ -599,99 +771,149 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
 
     QSqlDatabase db = m_transport->connection();
 
-    // Threads first, so blocks can be attached to one and the ordering is the
-    // manifest's rather than the block query's incidental row order.
-    QHash<QString, int> threadIndex;
-    QSqlQuery threads(db);
-    threads.prepare(QString::fromUtf8(kThreadsQuery));
-    threads.addBindValue(id.value);
-    if (!threads.exec()) {
-        m_error = QStringLiteral("thread query failed for %1: %2").arg(id.value, threads.lastError().text());
+    QList<ThreadRow> threadRows;
+    QList<BlockRow> blockRows;
+    if (!readProjectionRows(db, id, threadRows, blockRows, m_error))
         return std::nullopt;
-    }
-    while (threads.next()) {
-        ThreadSummary thread;
-        thread.id = ThreadId{threads.value(0).toString()};
-        if (!threads.value(1).isNull())
-            thread.anchorBlock = BlockId{threads.value(1).toString()};
-        threadIndex.insert(thread.id.value, view.threads.size());
-        view.threads.append(thread);
+
+    if (!assembleView(state, threadRows, blockRows, view, m_error))
+        return std::nullopt;
+
+    m_error.clear();
+    return view;
+}
+
+std::optional<ConversationView> StoreConversationSource::conversation(const ConversationId &id,
+                                                                       Seq upTo) const
+{
+    if (m_actor.isNull()) {
+        m_error.clear();
+        return std::nullopt;
     }
 
-    QSqlQuery blocks(db);
-    blocks.prepare(QString::fromUtf8(kBlocksQuery));
-    blocks.addBindValue(id.value);
-    if (!blocks.exec()) {
-        m_error = QStringLiteral("block query failed for %1: %2").arg(id.value, blocks.lastError().text());
+    // §3.1 first, and identically to the unbounded overload. A conversation this actor does not
+    // participate in answers with nothing whatever `upTo` says, because §3.1 does not care that
+    // the sequence number came from a local widget.
+    const std::optional<Seq> visible = visibleSeqFor(id);
+    if (!visible.has_value()) {
+        m_error.clear();
         return std::nullopt;
     }
-    while (blocks.next()) {
-        const QString threadId = blocks.value(1).toString();
-        const auto it = threadIndex.constFind(threadId);
-        if (it == threadIndex.constEnd()) {
-            // A block naming a thread row that does not exist. §1.4's foreign keys
-            // should make this impossible, so it is a real corruption rather than a
-            // case to tolerate: skipping the block silently would render a
-            // conversation that is missing content.
-            m_error = QStringLiteral("block %1 names thread %2, which has no row in conversation %3")
-                          .arg(blocks.value(0).toString(), threadId, id.value);
-            return std::nullopt;
+
+    if (!m_transport) {
+        m_error = QStringLiteral("cannot replay %1: no projection attached").arg(id.value);
+        return std::nullopt;
+    }
+
+    // The head, through the live projection: no fold, no copy, and the answer is the same one the
+    // ordinary read gives. That is the whole of "the head is this method", and it is why a scrub
+    // back to the end is not a different code path with a possibly different answer.
+    //
+    // **Gated on the projection's own frontier, not on `upTo` alone.** The first version asked
+    // only `upTo >= visible` and returned the live read — which was a disclosure, caught by
+    // `aScrubCannotSeePastWhatTheActorMaySee`: when the two differ, the projection's *rows* still
+    // describe events past the ceiling, so handing back the live read answers a question about
+    // the head with content from beyond it.
+    //
+    // For a current member the two cannot differ — `visibleSeqFor` reads the very column the
+    // projection maintains — so this is belt and braces rather than a fix for a reachable state.
+    // It is here because the guard's soundness depended on an argument about two columns being
+    // the same column, and a one-comparison check is worth more than the argument.
+    const ProjectionState &live = m_transport->projectionFor(id).state();
+    if (upTo.value >= visible->value && live.seqHighWater.value == visible->value)
+        return conversation(id);
+
+    // §9.2, folded into a value that touches nothing.
+    //
+    // A throwaway `ConversationProjection`: no connection, so nothing is materialised, and its
+    // state is a pure fold over the prefix. That is what makes "playback MUST NOT mutate the live
+    // projection" a property of construction rather than a flag somebody has to remember to set —
+    // and the live projection genuinely is not consulted here, so a scrub can neither leave a row
+    // behind nor pull one out.
+    // **The fold is bounded by `min(upTo, visible)`, not by `upTo`.** Clamping only the fast path
+    // above was the second version of this bug: with the fast path gated, a `upTo` beyond the
+    // ceiling fell through to a fold that read *every* event up to it, and
+    // `aScrubCannotSeePastWhatTheActorMaySee` showed a second actor's private paragraph.
+    //
+    // The ceiling is applied to the fold itself so that §3.1's rule is a property of the answer
+    // rather than a property of which branch was taken — which is the only way it stays true when
+    // a third branch is added later.
+    const Seq cut = upTo.value < visible->value ? upTo : *visible;
+
+    ConversationProjection replayed(QSqlDatabase{}, ProjectionState{});
+    replayed.applyAll(m_store.eventsUpTo(id, cut));
+
+    const ProjectionState &state = replayed.state();
+
+    ConversationView view;
+    view.id = state.conversation;
+    view.title = state.title;
+    view.creator = state.creator;
+    // `seqHighWater` here is the highest seq *in this fold*, so `lastActivity` answers "how far
+    // along is the view in front of me" rather than "how far along is the log". That is what lets
+    // the scrubber's position be a fact about the rendered view instead of a second piece of
+    // state the header has to keep in step with the document.
+    view.lastActivity = state.seqHighWater;
+    // The head, not the fold's frontier. `visibleSeqFor` already answered §3.1's question —
+    // "the highest seq this actor may see" — and that *is* the head from this actor's side of the
+    // screen. Using the projection's frontier instead would put the scrubber's maximum somewhere
+    // this actor may not look; using the fold's frontier would make the maximum depend on where
+    // the reader currently is, so dragging the slider would move its own end.
+    view.headActivity = *visible;
+    // Deliberately the *current* archive flag rather than a historical one. `archived` is read
+    // state (schema §2), read state is not in the log, and so there is no version of it to
+    // replay: a scrubbed view claiming a wave was filed then would be inventing a history that
+    // does not exist. Nothing reads it off the head anyway — the header disables Done there.
+    view.archived = m_local.isArchivedIn(m_actor, id);
+
+    // Membership in join order, exactly as the head path does it: a `QHash` iteration order is
+    // the hash seed's, and Qt randomises that per process.
+    QStringList members;
+    for (auto it = state.participants.cbegin(); it != state.participants.cend(); ++it) {
+        if (it.value().isMember())
+            members.append(it.key());
+    }
+    std::sort(members.begin(), members.end(), [&state](const QString &a, const QString &b) {
+        return state.participants.value(a).joinedSeq.value < state.participants.value(b).joinedSeq.value;
+    });
+    view.participants = members;
+
+    // Ordered rows out of the folded state, in the order the SQL would have produced them:
+    // `visibleThreads()` and `threadOrder()` both sort by the manifest's own keys, which is what
+    // §1.2 calls a total order and what the live path's
+    // `ORDER BY sort_key, block_id COLLATE BINARY` reproduces.
+    QList<ThreadRow> threadRows;
+    QList<BlockRow> blockRows;
+
+    for (const ThreadId &threadId : state.visibleThreads()) {
+        const ThreadProjection *thread = state.thread(threadId);
+        if (!thread)
+            continue;
+        ThreadRow row;
+        row.id = threadId.value;
+        if (thread->anchorBlock.has_value())
+            row.anchorBlock = thread->anchorBlock->value;
+        threadRows.append(row);
+    }
+
+    for (const ThreadRow &thread : threadRows) {
+        for (const BlockId &blockId : state.threadOrder(ThreadId{thread.id})) {
+            const BlockProjection *block = state.block(blockId);
+            if (!block)
+                continue;
+            BlockRow row;
+            row.id = blockId.value;
+            row.threadId = thread.id;
+            row.body = block->body;
+            row.author = block->author.address;
+            row.revision = block->revision;
+            row.deleted = block->deleted;
+            blockRows.append(row);
         }
-
-        BlockSummary block;
-        block.id = BlockId{blocks.value(0).toString()};
-        block.body = blocks.value(2).toString();
-        block.author = Actor{blocks.value(3).toString()};
-        block.revision = Revision{blocks.value(4).toLongLong()};
-        block.deleted = blocks.value(5).toInt() != 0;
-        view.threads[it.value()].blocks.append(block);
     }
 
-    // Which blocks a reply thread anchors to, per §4.5.1's derived thread ids. Collected
-    // before any thread is removed, because the answer depends on threads that may
-    // themselves be about to go.
-    QSet<QString> anchored;
-    for (const ThreadSummary &thread : view.threads) {
-        if (thread.anchorBlock.has_value())
-            anchored.insert(thread.anchorBlock->value);
-    }
-
-    // A thread with no live blocks is dropped — unless something anchors to one of its
-    // blocks, in which case it stays and its tombstones render struck through with the
-    // replies beneath them.
-    //
-    // §4.8 says a thread whose last block is deleted "becomes empty and is discarded by
-    // the read model", and §4.5.1 says a tombstoned anchor "renders as a tombstone with
-    // its replies beneath it". The second sentence is the more specific one and it is
-    // about the case the first sentence does not describe: §4.8's line is about a thread
-    // nothing points at, where dropping it and keeping it differ only by an empty
-    // indentation. Where a reply *does* anchor, "discarded" would delete the anchor out
-    // from under it — which is Wave's behaviour, and the thing this codebase exists to
-    // not do.
-    //
-    // The previous version dropped such threads unconditionally. It passed every test,
-    // because every test seeded a thread with a live block left in it or checked only
-    // that an emptied thread went away; deleting the last live block of a block that had
-    // replies under it removed the anchor from the view and left the replies orphaned at
-    // depth 0. It was found by clicking the real Delete button against a real store and
-    // reading what came back, which is the only way a fixture-seeded test could not have
-    // known to check.
-    //
-    // Safe by construction: a thread that a reply anchors to keeps its own tombstone, and
-    // §4.5.1's rule that a reply is not deleted just because its anchor was means that
-    // thread always has a live block.
-    view.threads.erase(std::remove_if(view.threads.begin(), view.threads.end(),
-                                      [&anchored](const ThreadSummary &thread) {
-                                          if (std::any_of(thread.blocks.cbegin(),
-                                                          thread.blocks.cend(),
-                                                          [&anchored](const BlockSummary &block) {
-                                                              return !block.deleted
-                                                                     || anchored.contains(block.id.value);
-                                                          }))
-                                              return false;
-                                          return true;
-                                      }),
-                       view.threads.end());
+    if (!assembleView(state, threadRows, blockRows, view, m_error))
+        return std::nullopt;
 
     m_error.clear();
     return view;

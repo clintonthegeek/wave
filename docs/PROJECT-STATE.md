@@ -5,13 +5,10 @@ New here: [ONBOARDING.md](ONBOARDING.md).
 
 ## Current focus
 
-**Stage 1, held.** ADR 0008 makes the open wave a document; the gate is the script
-in `ROADMAP.md`. T-116 is done: Inbox is Done, unread is paint, opening writes nothing.
-**Next: T-117**, playback through the source — the last task before the gate script.
-Plan: `docs/plans/2026-10-05-stage1-document-surface.md`.
-
-**All 9/9 ctest targets pass.** shell 155, store-source 54, event-log 40, foundation 31,
-seams 13, mainwindow 6 — none skipped. Dev and release both build.
+**Stage 1 tasks done, gate not run.** T-117 finished playback: a `ConversationSource` read cut
+at a sequence, scrubber 0→head, every write closed off the head. **Next: the stage 1 gate** —
+the seven-step script in `ROADMAP.md`, run by hand. 9/9 ctest (shell 170, store-source 61,
+event-log 40, foundation 31, seams 13, mainwindow 6); dev and release both build.
 
 ## Decisions in force
 
@@ -29,6 +26,12 @@ seams 13, mainwindow 6 — none skipped. Dev and release both build.
   deciding what to offer, and that is a client's opinion about authorisation.
 - **A participant list has an order: join order**, from the log's `joined_seq`. It used to be
   hash order, whose seed Qt randomises per process, so the face strip reshuffled every launch.
+- **A historical view is the same view, cut.** `lastActivity` is where this view is cut,
+  `headActivity` is where the conversation has got to; equal means at the head, so that is a
+  fact in the value rather than a flag to keep true. The cut is `min(upTo, visible_seq)` and
+  the live fast path is taken only when the projection frontier equals the actor's ceiling.
+  The first version folded to raw `upTo` and disclosed a private paragraph — the worst
+  defect so far, and the mutation pass found it rather than the tests I wrote.
 - **A digest is the newest event the actor may see**, with the per-conversation ceiling bound in
   `StoreConversationSource`. `visible_seq` is per conversation, not per actor.
 
@@ -43,10 +46,16 @@ seams 13, mainwindow 6 — none skipped. Dev and release both build.
   actor's colour cannot see a delegate that paints the base text colour; an unshown window puts
   every child at (0, 0), so measuring early compares zeroes. When the claim is about the screen,
   paint into an image and scan the pixels.
-- **Reproduce a defect before reporting it, and check a new test fails without the fix** —
-  asserting the mutation *applied* first, because several times a `sed` that matched nothing, or a
-  mutation aimed at the wrong binary, reported itself as a test that could not detect the defect.
-  It also keeps finding dead code whose comments claim it is load-bearing.
+- **Reproduce a defect before reporting it, and check a new test fails without the fix.** Assert
+  the mutation *applied* first: a `sed` matching nothing, a mutation aimed at the wrong binary, or
+  one site out of several identical guards has each reported itself as "the test cannot detect
+  this". It also keeps finding dead code whose comments claim it is load-bearing.
+- **A sleep is a bet about the machine, and `processEvents` is not an event loop.** A 20 ms
+  `qWait` for a 5 ms timer failed intermittently; drive the timer from a `QEventLoop` and assert
+  on the condition with `QTRY_VERIFY_WITH_TIMEOUT`, then assert *what was asked for* rather than
+  how long it took.
+- **Restoring a file is not rebuilding it.** The mutation script restored its last mutation and
+  left the object files, so ctest reported three failures that were not in the tree.
 - **`QString()` is null and `QString("")` is empty; Qt binds the first as SQL NULL.** Two
   `TEXT NOT NULL DEFAULT ''` columns dropped their writes for eight tasks, *after* the log had
   accepted the event, so the caller was told it had committed. Use `Bind.h::bindText`.

@@ -93,8 +93,26 @@ void ConversationComposer::buildUi()
     connect(m_input, &QPlainTextEdit::textChanged, this, &ConversationComposer::refreshEnabled);
 }
 
+void ConversationComposer::setAtHead(bool atHead)
+{
+    if (m_atHead == atHead)
+        return;
+
+    // The placeholder and the enabled state, same as `setWriter`. Nothing is cleared: the
+    // composer is emptied by `setConversation`, and the pane calls the two in an order where
+    // the conversation is already `std::nullopt` off the head.
+    m_atHead = atHead;
+    m_input->setPlaceholderText(placeholderText());
+    refreshEnabled();
+}
+
 QString ConversationComposer::placeholderText() const
 {
+    // Ahead of the `std::nullopt` case, because the pane empties the conversation precisely
+    // when it scrubs back: testing the optional first is what produced "Open a wave to add
+    // to it." over an open, greyed-out wave.
+    if (!m_atHead)
+        return i18n("This is an earlier state of the wave, so nothing can be added to it.");
     if (!m_conversation.has_value())
         return i18n("Open a wave to add to it.");
     if (!m_writer)
@@ -115,7 +133,7 @@ bool ConversationComposer::isSendable() const
 
 bool ConversationComposer::isWritable() const
 {
-    return m_conversation.has_value() && m_writer != nullptr;
+    return m_conversation.has_value() && m_writer != nullptr && m_atHead;
 }
 
 void ConversationComposer::setWriter(ConversationWriter *writer)
