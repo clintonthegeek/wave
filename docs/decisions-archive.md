@@ -1626,3 +1626,59 @@ One process note, offered rather than acted on: `PROJECT-STATE.md` says "~30 lin
 67 before this task, mostly because each session appends a lesson to it. This one trimmed rather
 than added, but the honest fix is to let the archive hold the reasoning and keep the state file to
 where we are. It is not this task's business to delete other sessions' lessons.
+
+## 2026-10-05 — Stage 1 gate: all seven steps, and two bugs in the script that ran them
+
+The gate passed. `ROADMAP.md`'s seven-step script, run as written in one window, offline,
+against a real `wave.db` built by `EventStore` and read back through `LocalStore` — no stubs and
+no mocked widget. 24 checks. Then re-run under AddressSanitizer, which reported nothing. The
+three-pane form built by T-101–T-111 never passed this; T-112 through T-117 replaced it, and the
+replacement is what got checked.
+
+| Step | What it proved |
+|---|---|
+| 1 Create | `createConversation` and the header both name the wave |
+| 2 Three paragraphs, second between | order is `first, second, third` — the anchoring case, not an append |
+| 3 Reply under the middle, soft-delete the anchor | anchor renders struck through, reply still beneath it, `1 reply` collapsed |
+| 4 Edit in place | one event written, body and revision both replaced |
+| 5 Add a participant; last owner refused | sam joins and leaves; Remove is *offered* on the only member and §3.1 refuses |
+| 6 Done | Inbox empties, All keeps it, not unread; the button reads "Filed" and is off |
+| 7 Scrub before the edit | earlier text shown, document/Done/strip closed, a write reaches nothing, head restores, Play walks 1→9 and stops |
+
+Step 5 is the one worth reading twice, because "offered and refused" is two different owners.
+`ParticipantBar` is offered Remove on the only member *on purpose*: it holds a capability list and
+has no idea who an owner is, and a widget that knew would be deciding authorisation. §3.1 is the
+server's rule and it refused. The harness asserted both halves — `offersRemove()` true, then the
+member still present afterwards.
+
+### The gate script had two bugs, and both looked like product failures
+
+**A range-for over an accessor that returns by value.** The transcript helper iterated
+`pane->conversation()->participants`. `ConversationPane::conversation()` returns
+`std::optional<ConversationView>` **by value**, so the range-for bound iterators into a temporary
+destroyed at the end of the range-init expression. It read freed stack and corrupted the heap:
+the process aborted inside `malloc` for an unrelated `QByteArray` two steps later, with the
+backtrace pointing at `i18n()` in `PlaybackBar::refreshLabel` and nothing whatsoever to do with
+the actual fault. Nothing in `src/` does this — worth re-grepping whenever an accessor's return
+type changes shape. It is the same family as `ONBOARDING.md`'s fixed-name scratch connection: a
+lifetime that outlives its owner, noticed somewhere else entirely.
+
+**"Before the edit" is not "one before the head".** Step 7 computed `headActivity - 1` at the
+moment it ran. By then steps 5 and 6 had written three more events, so the edit was three back
+and the scrub landed *after* it — a FAIL against a perfectly correct product. The gate says "scrub
+to before the edit", and that sequence is a fact about the edit, not a constant offset from
+wherever the head happens to be when you get round to asking. Captured from
+`lastActivity` immediately before the edit, which is the only value that means the sentence.
+
+Both are worth writing down because the gate is a *script*, and a script with a wrong assumption
+reports the product's verdict on the script's question. The gate's own first draft had three.
+
+### One thing the gate did not check, on purpose
+
+The wave list keeps showing the live digest while the document beside it is scrubbed back. That is
+deliberate and not yet argued anywhere: playback is a read on *one open conversation's* document
+(ADR 0007, T-117), and the list summarises every conversation including ones this reader is not
+inside. Rewinding the list because one row's document is historical would be a different rule, and
+a stranger one — you would lose sight of what happened elsewhere while reading the past of one
+wave. It is noted here rather than decided, because stage 2 changes the question: with a live
+server, "what is new" is not something the client should be holding still.

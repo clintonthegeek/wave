@@ -5,10 +5,10 @@ New here: [ONBOARDING.md](ONBOARDING.md).
 
 ## Current focus
 
-**Stage 1 tasks done, gate not run.** T-117 finished playback: a `ConversationSource` read cut
-at a sequence, scrubber 0→head, every write closed off the head. **Next: the stage 1 gate** —
-the seven-step script in `ROADMAP.md`, run by hand. 9/9 ctest (shell 170, store-source 61,
-event-log 40, foundation 31, seams 13, mainwindow 6); dev and release both build.
+**Stage 1 gate passed 2026-10-05** — all seven steps of `ROADMAP.md`'s script, one window,
+offline, against a real `wave.db`, clean under ASan. **Next: T-201**, the stage 2 server.
+9/9 ctest (shell 170, store-source 61, event-log 40, foundation 31, seams 13, mainwindow 6);
+dev and release both build.
 
 ## Decisions in force
 
@@ -50,6 +50,11 @@ event-log 40, foundation 31, seams 13, mainwindow 6); dev and release both build
   the mutation *applied* first: a `sed` matching nothing, a mutation aimed at the wrong binary, or
   one site out of several identical guards has each reported itself as "the test cannot detect
   this". It also keeps finding dead code whose comments claim it is load-bearing.
+- **Never range-for over an accessor that returns by value.** `ConversationPane::conversation()`
+  hands back `std::optional<ConversationView>` *by value*, and iterating
+  `pane->conversation()->participants` binds iterators into a temporary destroyed before the first
+  iteration. It read freed stack and corrupted the heap; the abort surfaced inside an unrelated
+  `malloc` two steps later and only ASan named it. Hold it in a local.
 - **A sleep is a bet about the machine, and `processEvents` is not an event loop.** A 20 ms
   `qWait` for a 5 ms timer failed intermittently; drive the timer from a `QEventLoop` and assert
   on the condition with `QTRY_VERIFY_WITH_TIMEOUT`, then assert *what was asked for* rather than

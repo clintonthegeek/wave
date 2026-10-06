@@ -41,7 +41,8 @@ The three things a newcomer most often gets wrong:
 end of the thread, a participant header that is a face strip, and a wave list that is a
 digest of the newest change each actor may see; Inbox is Done and opening writes nothing.
 Playback is a `ConversationSource` read cut at a sequence, and everything writable is closed
-when the scrubber is off the head. **Next: the stage-1 gate script** in `ROADMAP.md`.
+when the scrubber is off the head. **The stage-1 gate passed 2026-10-05** — all seven steps in `ROADMAP.md`, one window, offline,
+against a real `wave.db`, clean under ASan. **Next: T-201.**
 
 ```bash
 cmake --preset dev
@@ -221,17 +222,22 @@ a plain `-l` order drops `applyConversationFilter` and fails at link time.
    the face strip reshuffle. No suite checks this on itself; running the harness against one
    `wave.db` twice and comparing the output does.
 
-13. **A sleep is a bet about the machine.** `QTest::qWait(20)` for a 5 ms timer failed
+13. **Never range-for over an accessor that returns by value.** `conversation()` and
+    `rendered()` hand back their containers by value, so iterating `pane->conversation()->participants`
+    binds iterators into a temporary that is destroyed before the first iteration. It read freed
+    stack and corrupted the heap, and the abort landed inside an unrelated `malloc` two steps
+    later. Hold the value in a local first.
+14. **A sleep is a bet about the machine.** `QTest::qWait(20)` for a 5 ms timer failed
     intermittently with the position unmoved — nothing about playback, everything about the
     scheduler. `QTRY_VERIFY_WITH_TIMEOUT` on the condition, then assert *what was asked for*
     rather than how long it took. Related: `QCoreApplication::processEvents` is not an event
     loop — it returns once the queue empties and never runs the dispatcher's timer wait, so a
     harness driven by it watches a perfectly good timer do nothing. Use a `QEventLoop`.
-14. **A disabled widget still has to say why.** The greyed-out composer over an open wave read
+15. **A disabled widget still has to say why.** The greyed-out composer over an open wave read
     "Open a wave to add to it." A test asserting `isEnabled()` is green over that sentence, so
     assert *which* reason is given. Same shape as trap 1: the value can be right and the screen
     wrong.
-15. **A mutation aimed at one of several identical guards proves nothing.** `onTick` checked the
+16. **A mutation aimed at one of several identical guards proves nothing.** `onTick` checked the
     head both before and after incrementing, so weakening one comparison left the other standing
     and two single-site mutations reported NOTHING FAILED over a genuinely broken stop. Mutate
     every occurrence or none. And restoring a mutated file is not rebuilding it — the stale

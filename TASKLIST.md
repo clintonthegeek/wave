@@ -320,8 +320,11 @@ later stage may and may not change.
   with "Open a wave to add to it."; and a 20 ms sleep for a 5 ms timer made a test
   fail intermittently.
 
-**Stage 1 gate:** the seven-step script in `ROADMAP.md`. Not before T-117, and not
-by ticking the tasks without running it.
+**Stage 1 gate: PASSED 2026-10-05.** Run as written, one window, offline, against a real
+`wave.db` — 24 checks over the seven steps, and clean under AddressSanitizer. All seven pass;
+the transcript and what each step proved is in the archive. The three-pane form of T-101–T-111
+never passed it and is gone.
+**Next: T-201.** Stage 2 is the same UI over a server, and the plan assumes this gate.
 
 ## Stage 2 — Actual chat, same UI
 
