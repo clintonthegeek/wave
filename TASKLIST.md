@@ -338,9 +338,18 @@ never passed it and is gone.
   properties are each caught by at least one of them.
   *Found by driving the real binary:* the DDL splitter I wrote on the first try could not
   survive a multi-line `CREATE TABLE` — see the archive.
-- [ ] **T-202 — `WebSocketTransport`.**
+- [~] **T-202 — `WebSocketTransport`.**
   Second implementation of T-003's interface. If this task requires touching the
   conversation model, the interface is wrong — fix T-003 first.
+  *Done so far:* `wavewire`, the frame codec. Eleven frames, a closed set, and an
+  unknown type decodes to nothing rather than to a guess. An operation and an event
+  ride the wire as the **exact bytes `Canonical::payloadBytes` produced**, inside a JSON
+  string so nothing re-encodes them; the receiver rebuilds the operation, recomputes
+  `Canonical::eventId`, and **refuses the frame if it disagrees with the `event_id` that
+  came with it**. A submit carries `batchContentHash` so §7.1's dedupe works across a
+  process boundary. 45 tests, including one that alters a body and asserts refusal; removing
+  the id check is caught by two of them.
+  *Still to do:* the `WaveTransport` implementation, and the server side that speaks to it.
 - [ ] **T-203 — Server-side revision assignment.**
   Monotonic revisions per conversation, single writer.
 - [ ] **T-204 — Optimistic local application.**

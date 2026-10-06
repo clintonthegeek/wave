@@ -11,6 +11,7 @@
 add_subdirectory(core)
 add_subdirectory(store)
 add_subdirectory(shell)
+add_subdirectory(wire)
 add_subdirectory(server)
 add_subdirectory(app)
 

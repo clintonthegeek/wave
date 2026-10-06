@@ -22,7 +22,11 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # ctest run and a manual launch are the same few keystrokes apart.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Sql Network)
+# WebSockets is for T-202's transport. Listed here rather than only in src/wire so that a
+# missing component is a configure-time error with a Qt message, instead of `-lQt6::WebSockets`
+# reaching the linker as a library *name* — which is what happened, and which fails with a
+# message that says nothing about a Qt component.
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Sql Network WebSockets)
 qt_standard_project_setup()
 
 find_package(ECM 6.0 REQUIRED NO_MODULE)

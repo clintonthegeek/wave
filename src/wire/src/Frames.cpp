@@ -1,0 +1,535 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "wave/wire/Frames.h"
+
+#include "wave/Canonical.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QJsonValue>
+
+namespace Wave::Wire
+{
+
+namespace
+{
+
+QString typeId(FrameType type)
+{
+    switch (type) {
+    case FrameType::Hello:
+        return QStringLiteral("hello");
+    case FrameType::Auth:
+        return QStringLiteral("auth");
+    case FrameType::Submit:
+        return QStringLiteral("submit");
+    case FrameType::Request:
+        return QStringLiteral("request");
+    case FrameType::Subscribe:
+        return QStringLiteral("subscribe");
+    case FrameType::Unsubscribe:
+        return QStringLiteral("unsubscribe");
+    case FrameType::Welcome:
+        return QStringLiteral("welcome");
+    case FrameType::Refused:
+        return QStringLiteral("refused");
+    case FrameType::Resolved:
+        return QStringLiteral("resolved");
+    case FrameType::Events:
+        return QStringLiteral("events");
+    case FrameType::HistoryMismatch:
+        return QStringLiteral("mismatch");
+    }
+    return QString();
+}
+
+/// Reads a member that must be a string. `ok` says whether it was, so one helper covers
+/// "absent", "wrong kind" and "present" without three near-identical blocks per member.
+QString requiredString(const QJsonObject &object, const QByteArray &key, bool *ok)
+{
+    const QJsonValue value = object.value(QLatin1String(key.constData()));
+    if (!value.isString()) {
+        *ok = false;
+        return QString();
+    }
+    return value.toString();
+}
+
+/// Reads a member that must be a JSON integer. `QJsonValue::toInteger` would quietly accept a
+/// double and truncate it, and a truncated sequence number is an event from the wrong place.
+qint64 requiredInteger(const QJsonObject &object, const QByteArray &key, bool *ok)
+{
+    const QJsonValue value = object.value(QLatin1String(key.constData()));
+    if (!value.isDouble()) {
+        *ok = false;
+        return 0;
+    }
+    const double raw = value.toDouble();
+    // Outside this range a double has lost the integer's value, so treating it as one would be
+    // a lie rather than a rounding.
+    if (raw != static_cast<double>(static_cast<qlonglong>(raw))) {
+        *ok = false;
+        return 0;
+    }
+    return static_cast<qlonglong>(raw);
+}
+
+bool requiredBool(const QJsonObject &object, const QByteArray &key, bool *ok)
+{
+    const QJsonValue value = object.value(QLatin1String(key.constData()));
+    if (!value.isBool()) {
+        *ok = false;
+        return false;
+    }
+    return value.toBool();
+}
+
+/// The payload rides the wire as the *exact* canonical bytes, inside a JSON string.
+///
+/// This is the load-bearing choice in the whole file. `QJsonDocument` round-trips a JSON
+/// *string* faithfully — whatever it escapes on the way out, it decodes on the way back — but a
+/// JSON *value* it does not: a number, a key order, a `\uXXXX` escape can all come back
+/// different, and one differing byte is a different canonical encoding and therefore a different
+/// `event_id`. As a string, the bytes that `Canonical::payloadBytes` produced arrive intact and
+/// the `event_id` check below is a real check rather than a comparison of two things this codec
+/// mangled in different ways.
+QByteArray payloadString(const Operation &operation)
+{
+    return Canonical::payloadBytes(operation);
+}
+
+std::optional<Operation> operationFromPayload(const OperationType type,
+                                              const QByteArray &payload, bool *ok)
+{
+    auto decoded = Canonical::decodePayload(type, payload);
+    if (!decoded.has_value()) {
+        *ok = false;
+        return std::nullopt;
+    }
+    return decoded;
+}
+
+// --- events -----------------------------------------------------------------
+
+QJsonObject eventToJson(const Event &event)
+{
+    QJsonObject object;
+    object.insert(QStringLiteral("event_id"), event.id.value);
+    object.insert(QStringLiteral("conversation_id"), event.conversation.value);
+    object.insert(QStringLiteral("seq"), static_cast<qlonglong>(event.seq.value));
+    object.insert(QStringLiteral("actor"), event.actor.address);
+    object.insert(QStringLiteral("occurred_at"), static_cast<qlonglong>(event.occurredAt));
+    object.insert(QStringLiteral("recorded_at"), static_cast<qlonglong>(event.recordedAt));
+    object.insert(QStringLiteral("type"), Canonical::operationTypeId(event.type()));
+    object.insert(QStringLiteral("payload"), QString::fromUtf8(payloadString(event.operation)));
+    object.insert(QStringLiteral("prev_hash"), QString::fromLatin1(event.prevHash.bytes().toHex()));
+    object.insert(QStringLiteral("history_hash"),
+                  QString::fromLatin1(event.historyHash.bytes().toHex()));
+    return object;
+}
+
+/// Rebuilds an event and **checks its own `event_id`**.
+///
+/// The three derived members travel with the frame so a reader can see what the sender believed,
+/// and so a mismatch is detectable. A frame whose recomputed id disagrees is dropped: it means
+/// either a corrupted message or two peers that do not share a canonical encoding, and both are
+/// things to stop on rather than paper over.
+std::optional<Event> eventFromJson(const QJsonObject &object, bool *ok)
+{
+    Event event;
+    event.id = EventId{requiredString(object, QByteArrayLiteral("event_id"), ok)};
+    event.conversation = ConversationId{requiredString(object, QByteArrayLiteral("conversation_id"),
+                                                       ok)};
+    event.seq = Seq{requiredInteger(object, QByteArrayLiteral("seq"), ok)};
+    event.actor = Actor{requiredString(object, QByteArrayLiteral("actor"), ok)};
+    event.occurredAt = requiredInteger(object, QByteArrayLiteral("occurred_at"), ok);
+    event.recordedAt = requiredInteger(object, QByteArrayLiteral("recorded_at"), ok);
+
+    const QString typeIdText = requiredString(object, QByteArrayLiteral("type"), ok);
+    OperationType type = OperationType::CreateConversation;
+    if (!*ok || !Canonical::operationTypeFromId(typeIdText, &type)) {
+        *ok = false;
+        return std::nullopt;
+    }
+
+    const QByteArray payload = requiredString(object, QByteArrayLiteral("payload"), ok).toUtf8();
+    if (!*ok)
+        return std::nullopt;
+    const auto operation = operationFromPayload(type, payload, ok);
+    if (!*ok || !operation.has_value())
+        return std::nullopt;
+    event.operation = *operation;
+
+    event.prevHash = HistoryHash{QByteArray::fromHex(
+        requiredString(object, QByteArrayLiteral("prev_hash"), ok).toLatin1())};
+    event.historyHash = HistoryHash{QByteArray::fromHex(
+        requiredString(object, QByteArrayLiteral("history_hash"), ok).toLatin1())};
+    if (!*ok)
+        return std::nullopt;
+
+    if (Canonical::eventId(event) != event.id) {
+        *ok = false;
+        return std::nullopt;
+    }
+    return event;
+}
+
+// --- outcomes ----------------------------------------------------------------
+
+QJsonObject outcomeToJson(const OperationOutcome &outcome)
+{
+    QJsonObject object;
+    if (const auto *applied = std::get_if<Applied>(&outcome)) {
+        object.insert(QStringLiteral("kind"), QStringLiteral("applied"));
+        object.insert(QStringLiteral("seq"), static_cast<qlonglong>(applied->seq.value));
+    } else if (const auto *rejected = std::get_if<Rejected>(&outcome)) {
+        object.insert(QStringLiteral("kind"), QStringLiteral("rejected"));
+        object.insert(QStringLiteral("reason"), rejectionReasonId(rejected->reason));
+        object.insert(QStringLiteral("detail"), rejected->detail);
+    } else if (std::holds_alternative<Refusal>(outcome)) {
+        object.insert(QStringLiteral("kind"), QStringLiteral("refused"));
+    } else if (const auto *failed = std::get_if<Failed>(&outcome)) {
+        object.insert(QStringLiteral("kind"), QStringLiteral("failed"));
+        object.insert(QStringLiteral("reason"), failed->reason);
+        object.insert(QStringLiteral("retry"), failed->retryMeaningful);
+    }
+    return object;
+}
+
+std::optional<OperationOutcome> outcomeFromJson(const QJsonObject &object, bool *ok)
+{
+    const QString kind = requiredString(object, QByteArrayLiteral("kind"), ok);
+    if (!*ok)
+        return std::nullopt;
+
+    if (kind == QLatin1String("applied"))
+        return OperationOutcome{Applied{Seq{requiredInteger(object, QByteArrayLiteral("seq"), ok)}}};
+
+    if (kind == QLatin1String("rejected")) {
+        Rejected rejected;
+        const QString reasonId = requiredString(object, QByteArrayLiteral("reason"), ok);
+        if (!*ok || !rejectionReasonFromId(reasonId, &rejected.reason)) {
+            *ok = false;
+            return std::nullopt;
+        }
+        // A detail is permitted here and only here: a rejection implies the actor was already
+        // entitled to the content, which is the whole difference between it and a refusal.
+        rejected.detail = requiredString(object, QByteArrayLiteral("detail"), ok);
+        if (!*ok)
+            return std::nullopt;
+        return OperationOutcome{rejected};
+    }
+
+    if (kind == QLatin1String("refused"))
+        return OperationOutcome{Refusal::instance()};
+
+    if (kind == QLatin1String("failed")) {
+        Failed failed;
+        failed.reason = requiredString(object, QByteArrayLiteral("reason"), ok);
+        failed.retryMeaningful = requiredBool(object, QByteArrayLiteral("retry"), ok);
+        if (!*ok)
+            return std::nullopt;
+        return OperationOutcome{failed};
+    }
+
+    *ok = false;
+    return std::nullopt;
+}
+
+} // namespace
+
+QString frameTypeId(FrameType type)
+{
+    return typeId(type);
+}
+
+std::optional<FrameType> frameTypeFromId(const QString &id)
+{
+    static const QList<FrameType> all{
+        FrameType::Hello,       FrameType::Auth,         FrameType::Submit,
+        FrameType::Request,      FrameType::Subscribe,    FrameType::Unsubscribe,
+        FrameType::Welcome,      FrameType::Refused,      FrameType::Resolved,
+        FrameType::Events,       FrameType::HistoryMismatch,
+    };
+    for (FrameType candidate : all) {
+        if (typeId(candidate) == id)
+            return candidate;
+    }
+    return std::nullopt;
+}
+
+bool frameSentByClient(FrameType type)
+{
+    switch (type) {
+    case FrameType::Hello:
+    case FrameType::Auth:
+    case FrameType::Submit:
+    case FrameType::Request:
+    case FrameType::Subscribe:
+    case FrameType::Unsubscribe:
+        return true;
+    case FrameType::Welcome:
+    case FrameType::Refused:
+    case FrameType::Resolved:
+    case FrameType::Events:
+    case FrameType::HistoryMismatch:
+        return false;
+    }
+    return false;
+}
+
+FrameType frameTypeOf(const Frame &frame)
+{
+    return std::visit(
+        [](const auto &held) -> FrameType {
+            using T = std::decay_t<decltype(held)>;
+            if constexpr (std::is_same_v<T, Hello>)
+                return FrameType::Hello;
+            else if constexpr (std::is_same_v<T, Auth>)
+                return FrameType::Auth;
+            else if constexpr (std::is_same_v<T, Submit>)
+                return FrameType::Submit;
+            else if constexpr (std::is_same_v<T, Request>)
+                return FrameType::Request;
+            else if constexpr (std::is_same_v<T, Subscribe>)
+                return FrameType::Subscribe;
+            else if constexpr (std::is_same_v<T, Unsubscribe>)
+                return FrameType::Unsubscribe;
+            else if constexpr (std::is_same_v<T, Welcome>)
+                return FrameType::Welcome;
+            else if constexpr (std::is_same_v<T, RefusalFrame>)
+                return FrameType::Refused;
+            else if constexpr (std::is_same_v<T, Resolved>)
+                return FrameType::Resolved;
+            else if constexpr (std::is_same_v<T, Events>)
+                return FrameType::Events;
+            else
+                return FrameType::HistoryMismatch;
+        },
+        frame);
+}
+
+std::optional<QByteArray> encode(const Frame &frame)
+{
+    QJsonObject object;
+    object.insert(QStringLiteral("type"), typeId(frameTypeOf(frame)));
+
+    std::visit(
+        [&object](const auto &held) {
+            using T = std::decay_t<decltype(held)>;
+            if constexpr (std::is_same_v<T, Hello>) {
+                object.insert(QStringLiteral("user"), held.user.address);
+                object.insert(QStringLiteral("password"), held.password);
+            } else if constexpr (std::is_same_v<T, Auth>) {
+                object.insert(QStringLiteral("token"), QString::fromLatin1(held.token.toHex()));
+            } else if constexpr (std::is_same_v<T, Submit>) {
+                object.insert(QStringLiteral("conversation_id"), held.conversation.value);
+                object.insert(QStringLiteral("batch_id"), held.batchId);
+                object.insert(QStringLiteral("content_hash"), held.contentHash);
+                // Each operation is `{type, payload}` — the same shape an event uses. A bare
+                // payload string cannot work: `decodePayload` is keyed by type, and the
+                // canonical bytes of a `block.insert` do not say they are one. The type sits in
+                // the envelope and the canonical bytes stay a string, so nothing re-encodes them.
+                QJsonArray operations;
+                for (const Operation &operation : held.operations) {
+                    QJsonObject entry;
+                    entry.insert(QStringLiteral("type"),
+                                 Canonical::operationTypeId(operationType(operation)));
+                    entry.insert(QStringLiteral("payload"),
+                                 QString::fromUtf8(payloadString(operation)));
+                    operations.append(entry);
+                }
+                object.insert(QStringLiteral("operations"), operations);
+            } else if constexpr (std::is_same_v<T, Request>) {
+                object.insert(QStringLiteral("conversation_id"), held.conversation.value);
+                object.insert(QStringLiteral("after_seq"), static_cast<qlonglong>(held.afterSeq.value));
+                object.insert(QStringLiteral("verify"), held.history.verify);
+                object.insert(QStringLiteral("expected_hash"),
+                              QString::fromLatin1(held.history.expected.bytes().toHex()));
+            } else if constexpr (std::is_same_v<T, Subscribe> || std::is_same_v<T, Unsubscribe>) {
+                object.insert(QStringLiteral("conversation_id"), held.conversation.value);
+            } else if constexpr (std::is_same_v<T, Welcome>) {
+                object.insert(QStringLiteral("actor"), held.actor.address);
+                object.insert(QStringLiteral("token"), QString::fromLatin1(held.token.toHex()));
+                object.insert(QStringLiteral("expires_at"), static_cast<qlonglong>(held.expiresAt));
+            } else if constexpr (std::is_same_v<T, Resolved>) {
+                object.insert(QStringLiteral("conversation_id"), held.conversation.value);
+                object.insert(QStringLiteral("batch_id"), held.batchId);
+                QJsonArray outcomes;
+                for (const OperationOutcome &outcome : held.outcomes)
+                    outcomes.append(outcomeToJson(outcome));
+                object.insert(QStringLiteral("outcomes"), outcomes);
+            } else if constexpr (std::is_same_v<T, Events>) {
+                object.insert(QStringLiteral("conversation_id"), held.conversation.value);
+                object.insert(QStringLiteral("from_seq"), static_cast<qlonglong>(held.fromSeq.value));
+                object.insert(QStringLiteral("to_seq"), static_cast<qlonglong>(held.toSeq.value));
+                object.insert(QStringLiteral("history_hash"),
+                              QString::fromLatin1(held.historyHash.bytes().toHex()));
+                QJsonArray events;
+                for (const Event &event : held.events)
+                    events.append(eventToJson(event));
+                object.insert(QStringLiteral("events"), events);
+            } else if constexpr (std::is_same_v<T, HistoryMismatchFrame>) {
+                object.insert(QStringLiteral("conversation_id"), held.conversation.value);
+                object.insert(QStringLiteral("requested_after"), static_cast<qlonglong>(held.requestedAfter.value));
+                object.insert(QStringLiteral("expected"),
+                              QString::fromLatin1(held.expected.bytes().toHex()));
+                object.insert(QStringLiteral("served"),
+                              QString::fromLatin1(held.served.bytes().toHex()));
+            }
+            // `RefusalFrame` and `Subscribe`/`Unsubscribe` need no other members, and
+            // `RefusalFrame` must have none: that is §7.3.
+        },
+        frame);
+
+    return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+
+std::optional<Frame> decode(const QByteArray &bytes)
+{
+    QJsonParseError error{};
+    const QJsonDocument document = QJsonDocument::fromJson(bytes, &error);
+    if (error.error != QJsonParseError::NoError || !document.isObject())
+        return std::nullopt;
+
+    const QJsonObject object = document.object();
+    bool ok = true;
+
+    const auto type = frameTypeFromId(requiredString(object, QByteArrayLiteral("type"), &ok));
+    if (!ok || !type.has_value())
+        return std::nullopt;
+
+    switch (*type) {
+    case FrameType::Hello: {
+        Hello hello;
+        hello.user = Actor{requiredString(object, QByteArrayLiteral("user"), &ok)};
+        hello.password = requiredString(object, QByteArrayLiteral("password"), &ok);
+        return ok ? std::optional<Frame>(hello) : std::nullopt;
+    }
+    case FrameType::Auth: {
+        Auth auth;
+        auth.token = QByteArray::fromHex(requiredString(object, QByteArrayLiteral("token"), &ok)
+                                             .toLatin1());
+        return ok ? std::optional<Frame>(auth) : std::nullopt;
+    }
+    case FrameType::Submit: {
+        Submit submit;
+        submit.conversation =
+            ConversationId{requiredString(object, QByteArrayLiteral("conversation_id"), &ok)};
+        submit.batchId = requiredString(object, QByteArrayLiteral("batch_id"), &ok);
+        submit.contentHash = requiredString(object, QByteArrayLiteral("content_hash"), &ok);
+        const QJsonValue array = object.value(QStringLiteral("operations"));
+        if (!ok || !array.isArray())
+            return std::nullopt;
+        for (const QJsonValue &value : array.toArray()) {
+            if (!value.isObject()) {
+                ok = false;
+                break;
+            }
+            const QJsonObject entry = value.toObject();
+            OperationType type = OperationType::CreateConversation;
+            if (!Canonical::operationTypeFromId(
+                    requiredString(entry, QByteArrayLiteral("type"), &ok), &type)) {
+                ok = false;
+                break;
+            }
+            const QByteArray payload =
+                requiredString(entry, QByteArrayLiteral("payload"), &ok).toUtf8();
+            if (!ok)
+                break;
+            const auto operation = operationFromPayload(type, payload, &ok);
+            if (!ok || !operation.has_value()) {
+                ok = false;
+                break;
+            }
+            submit.operations.append(*operation);
+        }
+        return ok ? std::optional<Frame>(submit) : std::nullopt;
+    }
+    case FrameType::Request: {
+        Request request;
+        request.conversation =
+            ConversationId{requiredString(object, QByteArrayLiteral("conversation_id"), &ok)};
+        request.afterSeq = Seq{requiredInteger(object, QByteArrayLiteral("after_seq"), &ok)};
+        request.history.verify = requiredBool(object, QByteArrayLiteral("verify"), &ok);
+        request.history.expected = HistoryHash{QByteArray::fromHex(
+            requiredString(object, QByteArrayLiteral("expected_hash"), &ok).toLatin1())};
+        return ok ? std::optional<Frame>(request) : std::nullopt;
+    }
+    case FrameType::Subscribe:
+        return Frame{Subscribe{ConversationId{
+            requiredString(object, QByteArrayLiteral("conversation_id"), &ok)}}};
+    case FrameType::Unsubscribe:
+        return Frame{Unsubscribe{ConversationId{
+            requiredString(object, QByteArrayLiteral("conversation_id"), &ok)}}};
+    case FrameType::Welcome: {
+        Welcome welcome;
+        welcome.actor = Actor{requiredString(object, QByteArrayLiteral("actor"), &ok)};
+        welcome.token = QByteArray::fromHex(requiredString(object, QByteArrayLiteral("token"), &ok)
+                                                .toLatin1());
+        welcome.expiresAt = requiredInteger(object, QByteArrayLiteral("expires_at"), &ok);
+        return ok ? std::optional<Frame>(welcome) : std::nullopt;
+    }
+    case FrameType::Refused:
+        return Frame{RefusalFrame{}};
+    case FrameType::Resolved: {
+        Resolved resolved;
+        resolved.conversation =
+            ConversationId{requiredString(object, QByteArrayLiteral("conversation_id"), &ok)};
+        resolved.batchId = requiredString(object, QByteArrayLiteral("batch_id"), &ok);
+        const QJsonValue array = object.value(QStringLiteral("outcomes"));
+        if (!ok || !array.isArray())
+            return std::nullopt;
+        for (const QJsonValue &value : array.toArray()) {
+            if (!value.isObject()) {
+                ok = false;
+                break;
+            }
+            const auto outcome = outcomeFromJson(value.toObject(), &ok);
+            if (!ok || !outcome.has_value())
+                return std::nullopt;
+            resolved.outcomes.append(*outcome);
+        }
+        return ok ? std::optional<Frame>(resolved) : std::nullopt;
+    }
+    case FrameType::Events: {
+        Events events;
+        events.conversation =
+            ConversationId{requiredString(object, QByteArrayLiteral("conversation_id"), &ok)};
+        events.fromSeq = Seq{requiredInteger(object, QByteArrayLiteral("from_seq"), &ok)};
+        events.toSeq = Seq{requiredInteger(object, QByteArrayLiteral("to_seq"), &ok)};
+        events.historyHash = HistoryHash{QByteArray::fromHex(
+            requiredString(object, QByteArrayLiteral("history_hash"), &ok).toLatin1())};
+        const QJsonValue array = object.value(QStringLiteral("events"));
+        if (!ok || !array.isArray())
+            return std::nullopt;
+        for (const QJsonValue &value : array.toArray()) {
+            if (!value.isObject()) {
+                ok = false;
+                break;
+            }
+            const auto event = eventFromJson(value.toObject(), &ok);
+            if (!ok || !event.has_value())
+                return std::nullopt;
+            events.events.append(*event);
+        }
+        return ok ? std::optional<Frame>(events) : std::nullopt;
+    }
+    case FrameType::HistoryMismatch: {
+        HistoryMismatchFrame mismatch;
+        mismatch.conversation =
+            ConversationId{requiredString(object, QByteArrayLiteral("conversation_id"), &ok)};
+        mismatch.requestedAfter =
+            Seq{requiredInteger(object, QByteArrayLiteral("requested_after"), &ok)};
+        mismatch.expected = HistoryHash{QByteArray::fromHex(
+            requiredString(object, QByteArrayLiteral("expected"), &ok).toLatin1())};
+        mismatch.served = HistoryHash{QByteArray::fromHex(
+            requiredString(object, QByteArrayLiteral("served"), &ok).toLatin1())};
+        return ok ? std::optional<Frame>(mismatch) : std::nullopt;
+    }
+    }
+    return std::nullopt;
+}
+
+} // namespace Wave::Wire

@@ -96,3 +96,13 @@ target_link_libraries(tst_server PRIVATE
     Qt6::Test
 )
 add_test(NAME tst_server COMMAND tst_server)
+
+# The stage 2 socket's codec.
+#
+# Its central test is the one that corrupts an event's body on purpose and asserts the frame is
+# refused: the wire carries the canonical bytes verbatim and recomputes `event_id` on arrival, so
+# history cannot be rewritten in transit. A round-trip-only suite would be green against a codec
+# that drops that check, because the untampered case still decodes.
+add_executable(tst_wire tst_wire.cpp)
+target_link_libraries(tst_wire PRIVATE Wave::Wire Qt6::Test)
+add_test(NAME tst_wire COMMAND tst_wire)

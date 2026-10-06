@@ -5,6 +5,8 @@
 
 #include <QString>
 
+#include <optional>
+
 #include <cstdint>
 #include <variant>
 
@@ -119,5 +121,9 @@ using OperationOutcome = std::variant<Applied, Rejected, Refusal, Failed>;
 /// accident of the type: there is nothing else for them to be.
 
 QString rejectionReasonId(Rejected::Reason reason);
+
+/// The inverse, for a peer that sends a reason. Nothing for an id this build does not know —
+/// see the implementation for why that is not an error to swallow.
+std::optional<Rejected::Reason> rejectionReasonFromId(const QString &id, Rejected::Reason *out = nullptr);
 
 } // namespace Wave

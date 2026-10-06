@@ -9,8 +9,11 @@ New here: [ONBOARDING.md](ONBOARDING.md).
 their own `server.db`, and a conversation registry with **no table behind it**. It links
 `Wave::Store` — the server now owns the canonical log and writes the same `EventStore` the
 client replays. **Next: T-202**, the WebSocket transport.
-10/10 ctest (server 18, shell 170, store-source 61, event-log 40, foundation 31, seams 13,
-mainwindow 6); dev and release both build.
+T-202 is half done: `wavewire` holds the frame codec, carrying the canonical bytes verbatim
+and refusing any event whose recomputed `event_id` disagrees. **Next: the `WaveTransport`
+implementation and the server side that speaks to it.**
+11/11 ctest (wire 45, server 18, shell 170, store-source 61, event-log 40, foundation 31, seams
+13, mainwindow 6); dev and release both build.
 
 ## Decisions in force
 
