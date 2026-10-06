@@ -326,4 +326,17 @@ void LocalTransport::unsubscribe(const ConversationId &conversation)
     m_delivered.remove(conversation.value);
 }
 
+void LocalTransport::publishDraft(const DraftPreview &)
+{
+    // This transport is one participant talking to the store it also is. There
+    // is nobody else in the process to show a preview to, and emitting it here
+    // would paint the author's own keystrokes as someone else's. The socket
+    // host is where a preview meets another reader. Nothing is written: a
+    // draft that reached `event` would be a keystroke in the log.
+}
+
+void LocalTransport::withdrawDraft(const ConversationId &, const BlockId &)
+{
+}
+
 } // namespace Wave

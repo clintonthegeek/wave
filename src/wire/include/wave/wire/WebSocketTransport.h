@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "wave/DraftCoalescer.h"
 #include "wave/WaveTransport.h"
 #include "wave/wire/Frames.h"
 
@@ -8,6 +9,7 @@
 #include <QHash>
 #include <QObject>
 #include <QString>
+#include <QTimer>
 #include <QUrl>
 
 class QWebSocket;
@@ -77,6 +79,8 @@ public:
     void subscribe(const ConversationId &conversation, Seq afterSeq = NoSeq,
                    const HistoryExpectation &history = HistoryExpectation{}) override;
     void unsubscribe(const ConversationId &conversation) override;
+    void publishDraft(const DraftPreview &draft) override;
+    void withdrawDraft(const ConversationId &conversation, const BlockId &block) override;
     ConnectionState connectionState() const override { return m_state; }
     bool isOffline() const override { return m_state != ConnectionState::Online; }
     QString describe() const override { return QStringLiteral("websocket %1").arg(m_url.toString()); }
@@ -95,6 +99,8 @@ private:
 
     void send(const Frame &frame);
     void resolveAsFailed(const OperationBatch &batch, const QString &reason);
+    void flushDrafts();
+    void armDraftTimer(qint64 nowMs);
 
     QUrl m_url;
     Actor m_actor;
@@ -107,6 +113,11 @@ private:
     /// §7.1 needs a repeated `batchId` to re-emit rather than re-apply, so the id is the key
     /// and a retry of the same id replaces the entry.
     QHash<QString, OperationBatch> m_inFlight;
+
+    /// Previews not yet sent. Cleared when the socket drops: a queued keystroke
+    /// would go out later as if the editor were still there.
+    DraftCoalescer m_drafts;
+    QTimer m_draftTimer;
 };
 
 } // namespace Wave::Wire

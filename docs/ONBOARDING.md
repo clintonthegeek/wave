@@ -45,7 +45,7 @@ when the scrubber is off the head. The stage-1 gate passed 2026-10-05 — all se
 one window, offline, against a real `wave.db`, clean under ASan. **Stage 2's first three tasks
 are done:** `waveserver` owns the canonical log and holds users, Argon2id hashes and sessions in
 `server.db`; `wavewire` holds the frame codec and the `WaveTransport` implementation,
-`Server::SocketServer` is the other end of the same twelve frames, and revisions are assigned by
+`Server::SocketServer` is the other end of the same sixteen frames, and revisions are assigned by
 the host with no field in which a client could choose one. **T-204 is done.** The client's read
 model is a `LogCache`, `main.cpp` takes `--server`, and `wave-server listen` is the other end.
 The stage-2 gate passed on 2026-10-06: two windows, one shared conversation, edits both ways,
@@ -54,9 +54,8 @@ revision tells the user and puts their text back in the editor against the reloa
 **T-206 is done:** a non-member's read is the same refusal as a conversation the server does
 not hold, and that check runs before any history hash is returned. **T-207 is done:** the
 host tells a session which conversations it may read, and subscribe quotes the history
-hash before sending a backlog. **T-301 is done** (ADR 0009: a within-block
-anchor is an identity; losing it rehomes the reply onto the block). **Next:
-T-302**, the ephemeral draft preview.
+hash before sending a backlog. **T-301 is done** (ADR 0009). **T-302 is done:**
+a draft preview is relayed and never written. **Next: T-303**, painting it.
 
 ```bash
 cmake --preset dev
@@ -64,8 +63,8 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-13/13 targets pass; optimistic 10 + socket 20 + wire 46 + server 18 + event-log 54 + shell 176 +
-store-source 61 + foundation 31 + seams 13 + mainwindow 6 QtTest results, none skipped.
+13/13 targets pass; optimistic 10 + socket 23 + wire 50 + server 18 + event-log 54 + shell 176 +
+store-source 61 + foundation 32 + seams 13 + mainwindow 6 QtTest results, none skipped.
 Dev and release both build. **These counts are a snapshot, not a claim to believe** — a
 previous version of this line listed `event-log` twice, with two different numbers, because
 an edit appended a new list without removing the old one. `ctest` is the authority.
@@ -297,6 +296,11 @@ a plain `-l` order drops `applyConversationFilter` and fails at link time.
     runs on `connectionStateChanged(Online)`, which fires *inside* `connectToHost()`, so the
     request and the host's answer are both done before `comeOnline()` returns. A `connect(...)`
     after it misses them and the wait times out on a client that is behaving perfectly.
+23. **A lambda connected to `this` outlives the test.** The fixture is one object for the
+    whole binary, and `refusedFrame` keeps firing. A slot that captures a stack `int` and
+    connects it to `this` increments whatever later occupies that address. T-302's suite
+    segfaulted in a later test because the spilled `this` sat where an earlier `refusals`
+    had been. Connect to a `QObject` guard declared after the locals it captures.
 
 These are also summarised in [`PROJECT-STATE.md`](PROJECT-STATE.md) § Carry forward.
 

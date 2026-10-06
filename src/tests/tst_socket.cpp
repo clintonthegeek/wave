@@ -70,6 +70,9 @@ private Q_SLOTS:
     void aReaderMayReadAndARemovedMemberMayNot();
     void aClientIsToldWhichConversationsItIsIn();
     void aSubscribeThatQuotesTheWrongHashIsNotBackfilled();
+    void aDraftReachesAnotherReaderAndLeavesTheLogAlone();
+    void aDepartingEditorWithdrawsThePreview();
+    void aDraftFromSomeoneWhoMayNotReadIsRefused();
 
 private:
     /// Spins the event loop until `predicate` holds or the deadline passes.
@@ -250,7 +253,11 @@ void TestSocket::aSubscriptionToSomethingThisServerDoesNotHoldIsRefused()
     QVERIFY(waitFor([&] { return !transport->isOffline(); }));
 
     int refusals = 0;
-    connect(m_server, &Server::SocketServer::refusedFrame, this,
+    // The connection dies with `guard`. Connected to `this`, this lambda
+    // outlives the function and the next refusal increments whatever now
+    // occupies `refusals` on the stack.
+    QObject guard;
+    connect(m_server, &Server::SocketServer::refusedFrame, &guard,
             [&refusals](const QString &) { ++refusals; });
 
     const ConversationId absent{QStringLiteral("%1@waves.local")
@@ -985,6 +992,159 @@ void TestSocket::aSubscribeThatQuotesTheWrongHashIsNotBackfilled()
              "so the wait cannot say whether the forked quote stayed unsubscribed");
     QVERIFY2(samEvents.isEmpty(),
              "a subscribe the host rejected for a bad hash still received a later append");
+}
+
+void TestSocket::aDraftReachesAnotherReaderAndLeavesTheLogAlone()
+{
+    ConversationWriter *writer = writerFor(Actor{QStringLiteral("clinton@waves.local")});
+    const auto wave = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                QStringLiteral("Draft"));
+    QVERIFY2(wave.has_value(), "cannot create a conversation, so a draft has nowhere to go");
+    QVERIFY(writer->addParticipant(*wave, Actor{QStringLiteral("sam@waves.local")}, Role::Participant));
+
+    Wire::WebSocketTransport *clinton =
+        loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("clinton-password"));
+    Wire::WebSocketTransport *sam =
+        loggedIn(Actor{QStringLiteral("sam@waves.local")}, QStringLiteral("sam-password"));
+    QVERIFY(waitFor([&] { return !clinton->isOffline() && !sam->isOffline(); }));
+
+    int deliveries = 0;
+    int echoes = 0;
+    int withdrawn = 0;
+    QList<DraftPreview> seen;
+    QList<Actor> authors;
+    QObject guard;
+    connect(sam, &WaveTransport::operationsDelivered, &guard,
+            [&](const ConversationId &, Seq, Seq, const QList<Event> &, const HistoryHash &) {
+                ++deliveries;
+            });
+    connect(sam, &WaveTransport::draftPreviewed, &guard,
+            [&](const Actor &author, const DraftPreview &draft) {
+                authors.append(author);
+                seen.append(draft);
+            });
+    connect(sam, &WaveTransport::draftWithdrawn, &guard,
+            [&](const Actor &, const ConversationId &, const BlockId &) { ++withdrawn; });
+    connect(clinton, &WaveTransport::draftPreviewed, &guard,
+            [&](const Actor &, const DraftPreview &) { ++echoes; });
+
+    sam->subscribe(*wave);
+    QVERIFY2(waitFor([&] { return deliveries >= 1; }),
+             "subscribe did not deliver the conversation, so a draft has no subscriber to land on");
+    const int afterBackfill = deliveries;
+    const Seq seq = m_store->committedSeq(*wave);
+
+    const BlockId block{QStringLiteral("00000000-0000-4000-8000-0000000000d1")};
+    DraftPreview draft;
+    draft.conversation = *wave;
+    draft.block = block;
+    draft.baseRevision = FirstRevision;
+    draft.cursor = 1;
+    draft.text = QStringLiteral("a");
+    clinton->publishDraft(draft);
+    draft.text = QStringLiteral("b");
+    draft.cursor = 2;
+    clinton->publishDraft(draft);
+    draft.text = QStringLiteral("c");
+    draft.cursor = 3;
+    clinton->publishDraft(draft);
+
+    QVERIFY2(waitFor([&] { return seen.size() >= 2; }, 2000),
+             "the other reader did not see both the first preview and the coalesced latest");
+    QCOMPARE(seen.size(), 2);
+    QCOMPARE(seen.at(0).text, QStringLiteral("a"));
+    QCOMPARE(seen.at(1).text, QStringLiteral("c"));
+    QCOMPARE(seen.at(1).cursor, 3);
+    QCOMPARE(seen.at(1).baseRevision, FirstRevision);
+    QCOMPARE(authors.at(0).address, QStringLiteral("clinton@waves.local"));
+    QCOMPARE(echoes, 0);
+    QCOMPARE(deliveries, afterBackfill);
+    QCOMPARE(m_store->committedSeq(*wave), seq);
+
+    clinton->withdrawDraft(*wave, block);
+    QVERIFY2(waitFor([&] { return withdrawn == 1; }),
+             "withdrawing a preview the other reader had seen produced no withdraw");
+    QCOMPARE(deliveries, afterBackfill);
+    QCOMPARE(m_store->committedSeq(*wave), seq);
+}
+
+void TestSocket::aDepartingEditorWithdrawsThePreview()
+{
+    ConversationWriter *writer = writerFor(Actor{QStringLiteral("clinton@waves.local")});
+    const auto wave = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                QStringLiteral("Departing"));
+    QVERIFY(wave.has_value());
+    QVERIFY(writer->addParticipant(*wave, Actor{QStringLiteral("sam@waves.local")}, Role::Participant));
+
+    Wire::WebSocketTransport *clinton =
+        loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("clinton-password"));
+    Wire::WebSocketTransport *sam =
+        loggedIn(Actor{QStringLiteral("sam@waves.local")}, QStringLiteral("sam-password"));
+    QVERIFY(waitFor([&] { return !clinton->isOffline() && !sam->isOffline(); }));
+
+    int deliveries = 0;
+    int withdrawn = 0;
+    int previews = 0;
+    QObject guard;
+    connect(sam, &WaveTransport::operationsDelivered, &guard,
+            [&](const ConversationId &, Seq, Seq, const QList<Event> &, const HistoryHash &) {
+                ++deliveries;
+            });
+    connect(sam, &WaveTransport::draftPreviewed, &guard,
+            [&](const Actor &, const DraftPreview &) { ++previews; });
+    connect(sam, &WaveTransport::draftWithdrawn, &guard,
+            [&](const Actor &author, const ConversationId &, const BlockId &) {
+                if (author.address == QStringLiteral("clinton@waves.local"))
+                    ++withdrawn;
+            });
+    sam->subscribe(*wave);
+    QVERIFY(waitFor([&] { return deliveries >= 1; }));
+    const int afterBackfill = deliveries;
+    const Seq seq = m_store->committedSeq(*wave);
+
+    DraftPreview draft;
+    draft.conversation = *wave;
+    draft.block = BlockId{QStringLiteral("00000000-0000-4000-8000-0000000000d2")};
+    draft.baseRevision = FirstRevision;
+    draft.text = QStringLiteral("still typing");
+    draft.cursor = 4;
+    clinton->publishDraft(draft);
+    QVERIFY2(waitFor([&] { return previews == 1; }),
+             "the other reader never saw the preview, so a later withdraw proves nothing");
+    clinton->disconnectFromHost();
+    QVERIFY2(waitFor([&] { return withdrawn == 1; }),
+             "an editor who left did not take their preview with them");
+    QCOMPARE(deliveries, afterBackfill);
+    QCOMPARE(m_store->committedSeq(*wave), seq);
+}
+
+void TestSocket::aDraftFromSomeoneWhoMayNotReadIsRefused()
+{
+    ConversationWriter *writer = writerFor(Actor{QStringLiteral("clinton@waves.local")});
+    const auto wave = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                QStringLiteral("Closed"));
+    QVERIFY(wave.has_value());
+    const Seq seq = m_store->committedSeq(*wave);
+
+    Wire::WebSocketTransport *sam =
+        loggedIn(Actor{QStringLiteral("sam@waves.local")}, QStringLiteral("sam-password"));
+    QVERIFY(waitFor([&] { return !sam->isOffline(); }));
+
+    int refusals = 0;
+    QObject guard;
+    connect(m_server, &Server::SocketServer::refusedFrame, &guard,
+            [&](const QString &) { ++refusals; });
+
+    DraftPreview draft;
+    draft.conversation = *wave;
+    draft.block = BlockId{QStringLiteral("00000000-0000-4000-8000-0000000000d3")};
+    draft.text = QStringLiteral("no");
+    sam->publishDraft(draft);
+
+    QVERIFY2(waitFor([&] { return refusals >= 1 && sam->isOffline(); }),
+             "a preview from an actor who may not read was not refused");
+    QCOMPARE(m_store->committedSeq(*wave), seq);
+    QVERIFY(sam->token().isEmpty());
 }
 
 QTEST_MAIN(TestSocket)

@@ -11,6 +11,7 @@ set(wavecore_PUBLIC_HEADERS
     include/wave/Operation.h
     include/wave/Event.h
     include/wave/WaveTransport.h
+    include/wave/DraftCoalescer.h
     include/wave/Document.h
     include/wave/FederationAdapter.h
     include/wave/ConversationSource.h
@@ -34,6 +35,7 @@ add_library(wavecore STATIC
     src/Refusal.cpp
     src/Operation.cpp
     src/WaveTransport.cpp
+    src/DraftCoalescer.cpp
     src/Document.cpp
     src/FederationAdapter.cpp
     src/ConversationSource.cpp

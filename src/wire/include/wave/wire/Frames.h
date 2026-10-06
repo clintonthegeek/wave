@@ -27,11 +27,12 @@ namespace Wave::Wire
 ///
 /// So the rules here are narrow on purpose:
 ///
-///   * **The closed frame set.** Six client frames, six server frames, one `Refusal` with no
+///   * **The closed frame set.** Eight client frames, eight server frames, one `Refusal` with no
 ///     members. An unknown `type` decodes to *nothing* rather than to a best guess, because
 ///     guessing is how a peer ends up executing an instruction nobody wrote. `Membership` is
-///     the sixth server frame: the ids this actor may read, and nothing about the ones they
-///     may not.
+///     the ids this actor may read, and nothing about the ones they may not. `publish_draft`
+///     and `draft` are the ephemeral pair (§9.4): a preview is not an event, and it is not
+///     smuggled in as a flag on `submit`.
 ///   * **Canonical bytes travel verbatim.** An event's payload rides the wire as the exact
 ///     bytes `Canonical::payloadBytes` produced, inside a JSON string so nothing can re-encode
 ///     it. On arrival the receiver rebuilds the `Operation`, recomputes
@@ -56,6 +57,8 @@ enum class FrameType : std::uint8_t {
     Request,
     Subscribe,
     Unsubscribe,
+    PublishDraft,
+    WithdrawDraft,
     // Server → client.
     Welcome,
     Refused,
@@ -63,6 +66,8 @@ enum class FrameType : std::uint8_t {
     Events,
     HistoryMismatch,
     Membership,
+    Draft,
+    DraftWithdrawn,
 };
 
 QString frameTypeId(FrameType type);
@@ -132,6 +137,18 @@ struct Unsubscribe
     ConversationId conversation;
 };
 
+/// §9.4. The publisher does not name themselves. The session already has.
+struct PublishDraft
+{
+    DraftPreview draft;
+};
+
+struct WithdrawDraft
+{
+    ConversationId conversation;
+    BlockId block;
+};
+
 // ---------------------------------------------------------------------------
 // Server → client
 // ---------------------------------------------------------------------------
@@ -183,13 +200,28 @@ struct Membership
     QList<ConversationId> conversations;
 };
 
+/// §9.4, as relayed. `author` is the authenticated publisher, written by the host.
+struct Draft
+{
+    Actor author;
+    DraftPreview draft;
+};
+
+struct DraftWithdrawn
+{
+    Actor author;
+    ConversationId conversation;
+    BlockId block;
+};
+
 // ---------------------------------------------------------------------------
 
 /// Every frame, and nothing else. A closed `std::variant` rather than a `QJsonObject` with a
 /// type tag: a type tag plus an object bag is an untyped payload, and this codebase has a rule
 /// about those.
-using Frame = std::variant<Hello, Auth, Submit, Request, Subscribe, Unsubscribe, Welcome,
-                           RefusalFrame, Resolved, Events, HistoryMismatchFrame, Membership>;
+using Frame = std::variant<Hello, Auth, Submit, Request, Subscribe, Unsubscribe, PublishDraft,
+                           WithdrawDraft, Welcome, RefusalFrame, Resolved, Events, HistoryMismatchFrame,
+                           Membership, Draft, DraftWithdrawn>;
 
 FrameType frameTypeOf(const Frame &frame);
 

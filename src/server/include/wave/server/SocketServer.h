@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "wave/DraftCoalescer.h"
 #include "wave/EventStore.h"
 #include "wave/LocalTransport.h"
 #include "wave/Types.h"
@@ -9,9 +10,11 @@
 
 #include <QByteArray>
 #include <QHash>
+#include <QList>
 #include <QObject>
 #include <QSet>
 #include <QString>
+#include <QTimer>
 
 #include <optional>
 
@@ -21,7 +24,7 @@ namespace Wave::Server
 {
 
 /// The host's side of the socket: accepts connections, authenticates them, and answers the
-/// five client frames.
+/// client frames. Drafts are relayed and never written.
 ///
 /// ## Why this is here and not in `wavewire`
 ///
@@ -99,6 +102,16 @@ private:
         /// Later announcements go out only when the set changes.
         bool toldMembership = false;
         QList<ConversationId> announcedMembership;
+        /// Previews this peer has actually been shown to others. A disconnect
+        /// withdraws these. A preview still inside the throttle has not been
+        /// shown, so it is dropped instead.
+        struct LiveDraft
+        {
+            ConversationId conversation;
+            BlockId block;
+            friend bool operator==(const LiveDraft &, const LiveDraft &) = default;
+        };
+        QList<LiveDraft> liveDrafts;
     };
 
     void onNewConnection();
@@ -125,6 +138,18 @@ private:
     void handleRequest(Peer &peer, const Wire::Request &request);
     void handleSubscribe(Peer &peer, const Wire::Subscribe &subscribe);
     void handleUnsubscribe(Peer &peer, const ConversationId &conversation);
+    void handlePublishDraft(Peer &peer, const Wire::PublishDraft &publish);
+    void handleWithdrawDraft(Peer &peer, const Wire::WithdrawDraft &withdraw);
+
+    /// Sends `draft` to the other subscribers who may still read it. Not to
+    /// `author`, and not into the log.
+    void relayDraft(Peer &author, const DraftPreview &draft);
+    void relayWithdraw(const Actor &author, const ConversationId &conversation, const BlockId &block);
+    /// True when that preview had already been relayed.
+    bool dropLiveDraft(Peer &author, const ConversationId &conversation, const BlockId &block);
+    void withdrawLiveDrafts(Peer &author);
+    void flushDrafts();
+    void armDraftTimer(qint64 nowMs);
 
     /// §9.1. True when the quote agrees, or when the caller did not quote one.
     /// A disagreement sends the mismatch frame and returns false; the caller must
@@ -155,6 +180,11 @@ private:
     /// batch is answered during `submit`; a transport that answered later would need this to
     /// outlive the call, which is why it is a map and not a single pointer.
     QHash<QString, Peer *> m_pendingBatches;
+
+    /// Per publisher, per block. A client that ignores its own throttle still
+    /// cannot make every keystroke a broadcast.
+    DraftCoalescer m_drafts;
+    QTimer m_draftTimer;
 };
 
 } // namespace Wave::Server

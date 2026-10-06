@@ -448,7 +448,7 @@ never passed it and is gone.
 **Stage 2 gate: PASSED 2026-10-06.** Two windows, one shared conversation, edits both ways,
 against a real `wave.db`, driven twice and diffed. The transcript is in the archive. T-205,
 the gate's crude conflict, is done. T-206 and T-207 are done. Stage 2's queue is
-empty. Next is stage 3. T-301 is done. Next open task is T-302.
+empty. Next is stage 3. T-301 and T-302 are done. Next open task is T-303.
 
 ## Stage 3 — Live typing illusion
 
@@ -461,9 +461,15 @@ empty. Next is stage 3. T-301 is done. Next open task is T-302.
   operation, one thread per block. `WholeDocumentDocument` does not return
   `Detached`, because it cannot see a node. §5.2 matches.
 
-- [ ] **T-302 — Ephemeral `draft-preview` transport.**
-  50–150 ms throttle. Never persisted, never in the event log, never counted
-  toward read state.
+- [x] **T-302 — Ephemeral `draft-preview` transport.**
+  *Done 2026-10-06.* `publishDraft` / `withdrawDraft` on `WaveTransport`, four
+  frames (`publish_draft`, `withdraw_draft`, `draft`, `draft_withdrawn`), §9.4.
+  The host relays to other subscribers and writes nothing. The first preview
+  in a quiet window goes at once; the rest of that block from that actor
+  collapse to the latest text inside 100 ms. A withdraw is immediate. A
+  session ending withdraws what was shown. A non-member is refused. The
+  publisher is not echoed. `LocalTransport` has nobody else to tell, and it
+  does not write.
 - [ ] **T-303 — Remote draft rendering.**
   Provisional text and cursor painted with the editor's name beside it.
 - [ ] **T-304 — Commit on pause.**

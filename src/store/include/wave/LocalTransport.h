@@ -82,6 +82,8 @@ public:
     void subscribe(const ConversationId &conversation, Seq afterSeq = NoSeq,
                    const HistoryExpectation &history = HistoryExpectation{}) override;
     void unsubscribe(const ConversationId &conversation) override;
+    void publishDraft(const DraftPreview &draft) override;
+    void withdrawDraft(const ConversationId &conversation, const BlockId &block) override;
 
     ConnectionState connectionState() const override
     { return m_store.isOpen() ? ConnectionState::Online : ConnectionState::Offline; }

@@ -40,6 +40,31 @@ struct HistoryExpectation
     }
 };
 
+/// How often a draft of one block may be sent. The stage-3 band is 50–150 ms.
+/// One constant, at the middle, so the client and the server do not pick two
+/// numbers and stack them. The first draft in a quiet window is not delayed.
+inline constexpr int DraftPreviewIntervalMs = 100;
+
+/// A preview is a paragraph someone is typing, not a document. Past this the
+/// frame is not a draft and is not sent.
+inline constexpr int DraftPreviewMaxChars = 64 * 1024;
+
+/// One person's uncommitted text in one block (§9.4).
+///
+/// `cursor` is where to draw the caret. It is a display offset, not a
+/// `Position`, and it must not be stored as an anchor (ADR 0009).
+/// `baseRevision` is the block revision the text was typed against, so a
+/// reader can drop a preview once that revision is no longer current. Neither
+/// field is authoritative: the host relays them and does not check them.
+struct DraftPreview
+{
+    ConversationId conversation;
+    BlockId block;
+    Revision baseRevision = NoRevision;
+    QString text;
+    int cursor = 0;
+};
+
 /// The seam between the conversation model and whatever carries operations to
 /// the authoritative host.
 ///
@@ -70,11 +95,11 @@ struct HistoryExpectation
 ///     decision: above the transport it is conversation-model state that must be
 ///     replayed after a crash, below it it is a property of the connection.
 ///     Adding it now would be a guess.
-///   * **An ephemeral path.** Stage 3's `draft-preview` broadcast must never
-///     touch the event log, and whether that belongs on this interface or beside
-///     it is a stage-3 decision. Adding a "send something that is not durable"
-///     method to a durable-operation interface is how a protocol amendment
-///     happens by accident.
+///
+/// `publishDraft` is on this interface and is not a submission. A draft is a
+/// rendering hint (§9.4). It has no outcome, no sequence number, and no path
+/// into the event log. Calling `submit` to carry one would make a keystroke
+/// durable, which is the mistake the method exists to keep separate.
 ///
 /// Signalling is `QObject` signals because every operation here is asynchronous
 /// and none of them may block the UI: optimistic UI is a property, not a
@@ -135,6 +160,16 @@ public:
 
     virtual void unsubscribe(const ConversationId &conversation) = 0;
 
+    /// Sends one uncommitted preview (§9.4). Not a submission: no outcome, no
+    /// sequence number, and nothing is written. An implementation coalesces to
+    /// the latest text per block inside `DraftPreviewIntervalMs`. Offline, the
+    /// preview is dropped. It is not queued — a queue of keystrokes is a log.
+    virtual void publishDraft(const DraftPreview &draft) = 0;
+
+    /// The preview is gone: the editor committed, cleared, or closed. Sent at
+    /// once, and it cancels a preview the throttle has not sent yet.
+    virtual void withdrawDraft(const ConversationId &conversation, const BlockId &block) = 0;
+
     /// Connection state, observable and pollable. Stage 5's whole gate is "kill
     /// the network, keep editing, reconnect", which cannot be built on top of a
     /// transport that will not say it is offline.
@@ -183,6 +218,16 @@ Q_SIGNALS:
     /// This is how a client with an empty cache learns an id. It is not a second
     /// membership record — the log is the record, and this is which logs to ask for.
     void membershipAnnounced(const QList<ConversationId> &conversations);
+
+    /// Someone else's uncommitted text. The author is whoever the host
+    /// authenticated, never a name the publisher wrote into the preview.
+    /// The publisher is not handed their own preview back.
+    void draftPreviewed(const Actor &author, const DraftPreview &draft);
+
+    /// A preview this client was shown has been withdrawn, or the publisher's
+    /// session ended. There is no backlog: a preview missed while unsubscribed
+    /// is gone.
+    void draftWithdrawn(const Actor &author, const ConversationId &conversation, const BlockId &block);
 };
 
 } // namespace Wave

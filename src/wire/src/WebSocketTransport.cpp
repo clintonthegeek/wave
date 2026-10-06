@@ -4,6 +4,7 @@
 #include "wave/Canonical.h"
 #include "wave/wire/Frames.h"
 
+#include <QDateTime>
 #include <QWebSocket>
 
 namespace Wave::Wire
@@ -18,6 +19,8 @@ WebSocketTransport::WebSocketTransport(QUrl url, QObject *parent)
     connect(m_socket, &QWebSocket::disconnected, this, &WebSocketTransport::onDisconnected);
     connect(m_socket, &QWebSocket::textMessageReceived, this,
             &WebSocketTransport::onTextMessageReceived);
+    m_draftTimer.setSingleShot(true);
+    connect(&m_draftTimer, &QTimer::timeout, this, &WebSocketTransport::flushDrafts);
 }
 
 WebSocketTransport::~WebSocketTransport() = default;
@@ -77,6 +80,8 @@ void WebSocketTransport::onDisconnected()
     // `Failed` with `retryMeaningful = true`, not a refusal: the batch was well-formed and may
     // well be committed on the host. The client should keep the provisional application and
     // retry — which is §7.3's rule for a host error and the reason this is not a refusal.
+    m_drafts.clear();
+    m_draftTimer.stop();
     const QList<OperationBatch> orphaned = m_inFlight.values();
     m_inFlight.clear();
     for (const OperationBatch &batch : orphaned) {
@@ -132,6 +137,51 @@ void WebSocketTransport::subscribe(const ConversationId &conversation, Seq after
     if (isOffline())
         return;
     send(Subscribe{conversation, afterSeq, history});
+}
+
+void WebSocketTransport::publishDraft(const DraftPreview &draft)
+{
+    // Dropped, not failed. A preview has no optimistic block to withdraw, and
+    // holding it until the socket returns would publish text the editor has
+    // since committed.
+    if (isOffline() || draft.block.value.isEmpty() || draft.text.size() > DraftPreviewMaxChars)
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QString key = draftPreviewKey(Actor{}, draft.conversation, draft.block);
+    if (const auto sendNow = m_drafts.note(key, Actor{}, draft, now))
+        send(PublishDraft{sendNow->draft});
+    armDraftTimer(now);
+}
+
+void WebSocketTransport::withdrawDraft(const ConversationId &conversation, const BlockId &block)
+{
+    m_drafts.cancel(draftPreviewKey(Actor{}, conversation, block));
+    armDraftTimer(QDateTime::currentMSecsSinceEpoch());
+    if (isOffline() || block.value.isEmpty())
+        return;
+    send(WithdrawDraft{conversation, block});
+}
+
+void WebSocketTransport::flushDrafts()
+{
+    if (isOffline()) {
+        m_drafts.clear();
+        return;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (const DraftCoalescer::Held &held : m_drafts.flush(now))
+        send(PublishDraft{held.draft});
+    armDraftTimer(now);
+}
+
+void WebSocketTransport::armDraftTimer(qint64 nowMs)
+{
+    const qint64 due = m_drafts.nextDue(nowMs);
+    if (due < 0) {
+        m_draftTimer.stop();
+        return;
+    }
+    m_draftTimer.start(static_cast<int>(qMax<qint64>(0, due - nowMs)));
 }
 
 void WebSocketTransport::unsubscribe(const ConversationId &conversation)
@@ -198,6 +248,16 @@ void WebSocketTransport::onTextMessageReceived(const QString &message)
 
     if (const auto *membership = std::get_if<Membership>(&*decoded)) {
         Q_EMIT membershipAnnounced(membership->conversations);
+        return;
+    }
+
+    if (const auto *draft = std::get_if<Draft>(&*decoded)) {
+        Q_EMIT draftPreviewed(draft->author, draft->draft);
+        return;
+    }
+
+    if (const auto *withdrawn = std::get_if<DraftWithdrawn>(&*decoded)) {
+        Q_EMIT draftWithdrawn(withdrawn->author, withdrawn->conversation, withdrawn->block);
         return;
     }
 }

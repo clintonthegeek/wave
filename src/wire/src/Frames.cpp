@@ -9,6 +9,8 @@
 #include <QJsonParseError>
 #include <QJsonValue>
 
+#include <limits>
+
 namespace Wave::Wire
 {
 
@@ -30,6 +32,10 @@ QString typeId(FrameType type)
         return QStringLiteral("subscribe");
     case FrameType::Unsubscribe:
         return QStringLiteral("unsubscribe");
+    case FrameType::PublishDraft:
+        return QStringLiteral("publish_draft");
+    case FrameType::WithdrawDraft:
+        return QStringLiteral("withdraw_draft");
     case FrameType::Welcome:
         return QStringLiteral("welcome");
     case FrameType::Refused:
@@ -42,6 +48,10 @@ QString typeId(FrameType type)
         return QStringLiteral("mismatch");
     case FrameType::Membership:
         return QStringLiteral("membership");
+    case FrameType::Draft:
+        return QStringLiteral("draft");
+    case FrameType::DraftWithdrawn:
+        return QStringLiteral("draft_withdrawn");
     }
     return QString();
 }
@@ -251,8 +261,10 @@ std::optional<FrameType> frameTypeFromId(const QString &id)
     static const QList<FrameType> all{
         FrameType::Hello,       FrameType::Auth,         FrameType::Submit,
         FrameType::Request,      FrameType::Subscribe,    FrameType::Unsubscribe,
-        FrameType::Welcome,      FrameType::Refused,      FrameType::Resolved,
-        FrameType::Events,       FrameType::HistoryMismatch, FrameType::Membership,
+        FrameType::PublishDraft, FrameType::WithdrawDraft, FrameType::Welcome,
+        FrameType::Refused,      FrameType::Resolved,     FrameType::Events,
+        FrameType::HistoryMismatch, FrameType::Membership, FrameType::Draft,
+        FrameType::DraftWithdrawn,
     };
     for (FrameType candidate : all) {
         if (typeId(candidate) == id)
@@ -270,6 +282,8 @@ bool frameSentByClient(FrameType type)
     case FrameType::Request:
     case FrameType::Subscribe:
     case FrameType::Unsubscribe:
+    case FrameType::PublishDraft:
+    case FrameType::WithdrawDraft:
         return true;
     case FrameType::Welcome:
     case FrameType::Refused:
@@ -277,6 +291,8 @@ bool frameSentByClient(FrameType type)
     case FrameType::Events:
     case FrameType::HistoryMismatch:
     case FrameType::Membership:
+    case FrameType::Draft:
+    case FrameType::DraftWithdrawn:
         return false;
     }
     return false;
@@ -299,6 +315,10 @@ FrameType frameTypeOf(const Frame &frame)
                 return FrameType::Subscribe;
             else if constexpr (std::is_same_v<T, Unsubscribe>)
                 return FrameType::Unsubscribe;
+            else if constexpr (std::is_same_v<T, PublishDraft>)
+                return FrameType::PublishDraft;
+            else if constexpr (std::is_same_v<T, WithdrawDraft>)
+                return FrameType::WithdrawDraft;
             else if constexpr (std::is_same_v<T, Welcome>)
                 return FrameType::Welcome;
             else if constexpr (std::is_same_v<T, RefusalFrame>)
@@ -311,6 +331,10 @@ FrameType frameTypeOf(const Frame &frame)
                 return FrameType::HistoryMismatch;
             else if constexpr (std::is_same_v<T, Membership>)
                 return FrameType::Membership;
+            else if constexpr (std::is_same_v<T, Draft>)
+                return FrameType::Draft;
+            else if constexpr (std::is_same_v<T, DraftWithdrawn>)
+                return FrameType::DraftWithdrawn;
             else
                 return FrameType::Refused;
         },
@@ -319,6 +343,14 @@ FrameType frameTypeOf(const Frame &frame)
 
 std::optional<QByteArray> encode(const Frame &frame)
 {
+    if (const auto *publish = std::get_if<PublishDraft>(&frame)) {
+        if (publish->draft.text.size() > DraftPreviewMaxChars)
+            return std::nullopt;
+    } else if (const auto *draft = std::get_if<Draft>(&frame)) {
+        if (draft->draft.text.size() > DraftPreviewMaxChars)
+            return std::nullopt;
+    }
+
     QJsonObject object;
     object.insert(QStringLiteral("type"), typeId(frameTypeOf(frame)));
 
@@ -362,6 +394,16 @@ std::optional<QByteArray> encode(const Frame &frame)
                               QString::fromLatin1(held.history.expected.bytes().toHex()));
             } else if constexpr (std::is_same_v<T, Unsubscribe>) {
                 object.insert(QStringLiteral("conversation_id"), held.conversation.value);
+            } else if constexpr (std::is_same_v<T, PublishDraft>) {
+                object.insert(QStringLiteral("conversation_id"), held.draft.conversation.value);
+                object.insert(QStringLiteral("block_id"), held.draft.block.value);
+                object.insert(QStringLiteral("revision"),
+                              static_cast<qlonglong>(held.draft.baseRevision.value));
+                object.insert(QStringLiteral("text"), held.draft.text);
+                object.insert(QStringLiteral("cursor"), held.draft.cursor);
+            } else if constexpr (std::is_same_v<T, WithdrawDraft>) {
+                object.insert(QStringLiteral("conversation_id"), held.conversation.value);
+                object.insert(QStringLiteral("block_id"), held.block.value);
             } else if constexpr (std::is_same_v<T, Welcome>) {
                 object.insert(QStringLiteral("actor"), held.actor.address);
                 object.insert(QStringLiteral("token"), QString::fromLatin1(held.token.toHex()));
@@ -395,6 +437,18 @@ std::optional<QByteArray> encode(const Frame &frame)
                 for (const ConversationId &conversation : held.conversations)
                     conversations.append(conversation.value);
                 object.insert(QStringLiteral("conversations"), conversations);
+            } else if constexpr (std::is_same_v<T, Draft>) {
+                object.insert(QStringLiteral("actor"), held.author.address);
+                object.insert(QStringLiteral("conversation_id"), held.draft.conversation.value);
+                object.insert(QStringLiteral("block_id"), held.draft.block.value);
+                object.insert(QStringLiteral("revision"),
+                              static_cast<qlonglong>(held.draft.baseRevision.value));
+                object.insert(QStringLiteral("text"), held.draft.text);
+                object.insert(QStringLiteral("cursor"), held.draft.cursor);
+            } else if constexpr (std::is_same_v<T, DraftWithdrawn>) {
+                object.insert(QStringLiteral("actor"), held.author.address);
+                object.insert(QStringLiteral("conversation_id"), held.conversation.value);
+                object.insert(QStringLiteral("block_id"), held.block.value);
             }
             // `RefusalFrame` and `Unsubscribe` need no other members, and
             // `RefusalFrame` must have none: that is §7.3.
@@ -484,6 +538,51 @@ std::optional<Frame> decode(const QByteArray &bytes)
         subscribe.history.expected = HistoryHash{QByteArray::fromHex(
             requiredString(object, QByteArrayLiteral("expected_hash"), &ok).toLatin1())};
         return ok ? std::optional<Frame>(subscribe) : std::nullopt;
+    }
+    case FrameType::PublishDraft:
+    case FrameType::Draft: {
+        DraftPreview preview;
+        preview.conversation =
+            ConversationId{requiredString(object, QByteArrayLiteral("conversation_id"), &ok)};
+        preview.block = BlockId{requiredString(object, QByteArrayLiteral("block_id"), &ok)};
+        preview.baseRevision = Revision{requiredInteger(object, QByteArrayLiteral("revision"), &ok)};
+        preview.text = requiredString(object, QByteArrayLiteral("text"), &ok);
+        const qint64 cursor = requiredInteger(object, QByteArrayLiteral("cursor"), &ok);
+        // A preview with no block cannot be drawn, and a cursor past what an int
+        // holds is not a caret. Over-long text is not a paragraph someone is typing.
+        if (!ok || preview.conversation.value.isEmpty() || preview.block.value.isEmpty()
+            || cursor < 0 || cursor > std::numeric_limits<int>::max()
+            || preview.text.size() > DraftPreviewMaxChars)
+            return std::nullopt;
+        preview.cursor = static_cast<int>(cursor);
+        if (*type == FrameType::PublishDraft)
+            return Frame{PublishDraft{preview}};
+        Draft relayed;
+        relayed.author = Actor{requiredString(object, QByteArrayLiteral("actor"), &ok)};
+        relayed.draft = preview;
+        if (!ok || relayed.author.address.isEmpty())
+            return std::nullopt;
+        return Frame{relayed};
+    }
+    case FrameType::WithdrawDraft: {
+        WithdrawDraft withdraw;
+        withdraw.conversation =
+            ConversationId{requiredString(object, QByteArrayLiteral("conversation_id"), &ok)};
+        withdraw.block = BlockId{requiredString(object, QByteArrayLiteral("block_id"), &ok)};
+        if (!ok || withdraw.conversation.value.isEmpty() || withdraw.block.value.isEmpty())
+            return std::nullopt;
+        return Frame{withdraw};
+    }
+    case FrameType::DraftWithdrawn: {
+        DraftWithdrawn withdrawn;
+        withdrawn.author = Actor{requiredString(object, QByteArrayLiteral("actor"), &ok)};
+        withdrawn.conversation =
+            ConversationId{requiredString(object, QByteArrayLiteral("conversation_id"), &ok)};
+        withdrawn.block = BlockId{requiredString(object, QByteArrayLiteral("block_id"), &ok)};
+        if (!ok || withdrawn.author.address.isEmpty() || withdrawn.conversation.value.isEmpty()
+            || withdrawn.block.value.isEmpty())
+            return std::nullopt;
+        return Frame{withdrawn};
     }
     case FrameType::Unsubscribe:
         return Frame{Unsubscribe{ConversationId{

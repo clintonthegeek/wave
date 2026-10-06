@@ -149,6 +149,8 @@ public:
     {
     }
     void unsubscribe(const ConversationId &) override {}
+    void publishDraft(const DraftPreview &) override {}
+    void withdrawDraft(const ConversationId &, const BlockId &) override {}
     ConnectionState connectionState() const override { return ConnectionState::Online; }
     bool isOffline() const override { return false; }
     QString describe() const override { return QStringLiteral("recording test transport"); }

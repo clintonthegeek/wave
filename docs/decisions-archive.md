@@ -2353,3 +2353,55 @@ engine, no wire change, no new operation. Release was not rebuilt; dev linked
 
 What this does not do: T-302. Draft preview is the next task. Stage 4 still has
 no engine.
+
+## 2026-10-06 — T-302: a draft preview is relayed and never written
+
+A draft is not an operation and not a flag on submit. `publishDraft` and
+`withdrawDraft` are on `WaveTransport` and they are not submissions: no
+outcome, no sequence number, no path into the event log. Offline, a preview
+is dropped. `Failed` is for a submission the user can see, and a keystroke
+queue would be a second log.
+
+The closed frame set grows from six and six to eight and eight. The client
+sends `publish_draft` and `withdraw_draft` and does not name itself. The host
+stamps the authenticated actor onto `draft` and `draft_withdrawn`. A client
+frame from the server is still refused and the connection closed. §9.4 is the
+spec. The operation set stays closed. ADR 0009 is untouched: `cursor` is where
+to draw a caret, and it is not a `Position`.
+
+The throttle is one constant, 100 ms, the middle of the 50–150 ms band. The
+first preview of a block in a quiet window is sent at once. Later notes for
+that actor and that block inside the window replace the held text, and the
+flush sends the latest. The client and the host both coalesce, and the host's
+window starts when the frame arrives, so an honest client's second hop is
+already due and the burst waits once. A hostile client is bounded by the
+host. A withdraw is immediate, cancels a preview the window has not sent, and
+does not restart the window. Text longer than 64 Ki characters does not
+encode and does not decode. An empty block id does not either. Empty text is
+a legal draft.
+
+The host relays to the other subscribers of that conversation who may still
+read it. No echo to the publisher. No backlog on subscribe. The host does not
+check that the block exists. A non-member gets the same refusal as subscribe,
+and the wire frame is still empty. A removed subscriber is dropped from
+delivery and sent nothing further, including no refusal, because any
+`RefusalFrame` takes that client offline. When the publisher's session ends,
+the host withdraws the previews it had already relayed and drops one that was
+only held. `LocalTransport` does nothing with a preview: one participant
+talking to the store it also is has nobody else to show it to, and emitting
+would paint the author's own keystrokes as someone else's. Nothing is written,
+`committedSeq` does not move, and `operationsDelivered` does not fire.
+
+The full socket suite segfaulted in `aDraftFromSomeoneWhoMayNotReadIsRefused`
+after that test had already passed in isolation. An earlier test connected
+`refusedFrame` to the fixture, capturing a stack `int`. The fixture lives for
+the whole binary, so the new refusal incremented the dead local. That address
+was the spilled `this` of the later frame, and `++` turned `0x7fff…` into
+`0x8000…`. The connection now dies with a `QObject` guard, which the later
+tests already used.
+
+Validation: dev `ctest` 13/13, 24.81s. QtTest totals: socket 23, wire 50,
+foundation 32. Release was not rebuilt.
+
+What this does not do: T-303, painting the preview. T-304, committing it on
+pause. The stage-3 gate is still open.

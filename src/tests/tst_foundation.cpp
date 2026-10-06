@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "wave/DraftCoalescer.h"
 #include "wave/Inverter.h"
 #include "wave/LocalTransport.h"
 #include "wave/Schema.h"
@@ -472,6 +473,42 @@ class Foundation : public QObject
         InversionOutcome inverse;
         inverse.result = InverseResult::Conflict;
         QCOMPARE(Inverter::reconciliationFor(inverse), Reconciliation::Conflict);
+    }
+    void aDraftCollapsesToTheLatestAndWritesNothing()
+    {
+        const Seq before = store->lastSeq(conversation(1));
+        const qint64 events = count(QStringLiteral("event"));
+        DraftPreview draft;
+        draft.conversation = conversation(1);
+        draft.block = block(1);
+        draft.baseRevision = FirstRevision;
+        draft.text = QStringLiteral("typing");
+        draft.cursor = 3;
+        transport->publishDraft(draft);
+        transport->withdrawDraft(conversation(1), block(1));
+        QCOMPARE(store->lastSeq(conversation(1)), before);
+        QCOMPARE(count(QStringLiteral("event")), events);
+
+        DraftCoalescer coalescer;
+        const QString key = draftPreviewKey(Alice, conversation(1), block(1));
+        draft.text = QStringLiteral("a");
+        const auto first = coalescer.note(key, Alice, draft, 0);
+        QVERIFY2(first.has_value(), "the first preview in a quiet window must not be delayed");
+        QCOMPARE(first->draft.text, QStringLiteral("a"));
+        draft.text = QStringLiteral("b");
+        QVERIFY2(!coalescer.note(key, Alice, draft, 50).has_value(),
+                 "a preview inside the window was sent instead of held");
+        draft.text = QStringLiteral("c");
+        QVERIFY(!coalescer.note(key, Alice, draft, 60).has_value());
+        QVERIFY2(coalescer.flush(99).isEmpty(), "the window elapsed early");
+        const auto due = coalescer.flush(DraftPreviewIntervalMs);
+        QCOMPARE(due.size(), 1);
+        QCOMPARE(due.first().draft.text, QStringLiteral("c"));
+        draft.text = QStringLiteral("d");
+        QVERIFY(!coalescer.note(key, Alice, draft, DraftPreviewIntervalMs + 50).has_value());
+        QVERIFY2(coalescer.cancel(key), "the held preview was already gone");
+        QVERIFY2(coalescer.flush(DraftPreviewIntervalMs * 2).isEmpty(),
+                 "a withdrawn preview was sent after the window");
     }
 };
 

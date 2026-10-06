@@ -3,6 +3,7 @@
 
 #include "wave/wire/Frames.h"
 
+#include <QDateTime>
 #include <QWebSocket>
 #include <QWebSocketServer>
 
@@ -23,6 +24,8 @@ SocketServer::SocketServer(EventStore &store, UserStore &users, LocalTransport &
 {
     m_transport.setActor(Actor{});
     connect(&m_transport, &WaveTransport::batchResolved, this, &SocketServer::onBatchResolved);
+    m_draftTimer.setSingleShot(true);
+    connect(&m_draftTimer, &QTimer::timeout, this, &SocketServer::flushDrafts);
 }
 
 SocketServer::~SocketServer()
@@ -91,7 +94,11 @@ void SocketServer::onDisconnected()
     auto *socket = qobject_cast<QWebSocket *>(sender());
     for (int i = 0; i < m_peers.size(); ++i) {
         if (m_peers.at(i)->socket == socket) {
-            Peer *peer = m_peers.takeAt(i);
+            Peer *peer = m_peers.at(i);
+            // Tell the others before the peer is gone, or the withdraw has
+            // nobody left who remembers which previews were on screen.
+            withdrawLiveDrafts(*peer);
+            m_peers.removeAt(i);
             peer->socket->deleteLater();
             delete peer;
             return;
@@ -176,6 +183,10 @@ void SocketServer::onTextMessageReceived(const QString &message)
         handleSubscribe(peer, *subscribe);
     } else if (const auto *unsubscribe = std::get_if<Wire::Unsubscribe>(&*decoded)) {
         handleUnsubscribe(peer, unsubscribe->conversation);
+    } else if (const auto *publish = std::get_if<Wire::PublishDraft>(&*decoded)) {
+        handlePublishDraft(peer, *publish);
+    } else if (const auto *withdraw = std::get_if<Wire::WithdrawDraft>(&*decoded)) {
+        handleWithdrawDraft(peer, *withdraw);
     } else {
         sendRefusal(peer, QStringLiteral("unhandled client frame %1")
                              .arg(Wire::frameTypeId(type)));
@@ -373,6 +384,124 @@ void SocketServer::handleUnsubscribe(Peer &peer, const ConversationId &conversat
         return;
     }
     peer.subscriptions.remove(conversation);
+}
+
+void SocketServer::handlePublishDraft(Peer &peer, const Wire::PublishDraft &publish)
+{
+    if (!peer.actor.has_value() || !m_store.actorMayRead(publish.draft.conversation, *peer.actor)) {
+        sendRefusal(peer, QStringLiteral("draft a conversation this actor may not read"));
+        return;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QString key = draftPreviewKey(*peer.actor, publish.draft.conversation, publish.draft.block);
+    if (const auto sendNow = m_drafts.note(key, *peer.actor, publish.draft, now))
+        relayDraft(peer, sendNow->draft);
+    armDraftTimer(now);
+}
+
+void SocketServer::handleWithdrawDraft(Peer &peer, const Wire::WithdrawDraft &withdraw)
+{
+    if (!peer.actor.has_value() || !m_store.actorMayRead(withdraw.conversation, *peer.actor)) {
+        sendRefusal(peer, QStringLiteral("draft a conversation this actor may not read"));
+        return;
+    }
+    const QString key = draftPreviewKey(*peer.actor, withdraw.conversation, withdraw.block);
+    const bool held = m_drafts.cancel(key);
+    armDraftTimer(QDateTime::currentMSecsSinceEpoch());
+    const bool shown = dropLiveDraft(peer, withdraw.conversation, withdraw.block);
+    // A preview nobody has been shown does not need a withdraw. One that was
+    // only held in the throttle is the same: it never left this process.
+    if (shown)
+        relayWithdraw(*peer.actor, withdraw.conversation, withdraw.block);
+    Q_UNUSED(held)
+}
+
+void SocketServer::relayDraft(Peer &author, const DraftPreview &draft)
+{
+    if (!author.actor.has_value())
+        return;
+    const Peer::LiveDraft live{draft.conversation, draft.block};
+    if (!author.liveDrafts.contains(live))
+        author.liveDrafts.append(live);
+
+    for (Peer *peer : m_peers) {
+        if (peer == &author || !peer->actor.has_value())
+            continue;
+        if (!peer->subscriptions.contains(draft.conversation))
+            continue;
+        if (!m_store.actorMayRead(draft.conversation, *peer->actor)) {
+            peer->subscriptions.remove(draft.conversation);
+            continue;
+        }
+        send(*peer, Wire::Draft{*author.actor, draft});
+    }
+}
+
+void SocketServer::relayWithdraw(const Actor &author, const ConversationId &conversation,
+                                 const BlockId &block)
+{
+    for (Peer *peer : m_peers) {
+        if (!peer->actor.has_value() || *peer->actor == author)
+            continue;
+        if (!peer->subscriptions.contains(conversation))
+            continue;
+        if (!m_store.actorMayRead(conversation, *peer->actor)) {
+            peer->subscriptions.remove(conversation);
+            continue;
+        }
+        send(*peer, Wire::DraftWithdrawn{author, conversation, block});
+    }
+}
+
+bool SocketServer::dropLiveDraft(Peer &author, const ConversationId &conversation, const BlockId &block)
+{
+    const Peer::LiveDraft live{conversation, block};
+    const bool shown = author.liveDrafts.contains(live);
+    author.liveDrafts.removeAll(live);
+    return shown;
+}
+
+void SocketServer::withdrawLiveDrafts(Peer &author)
+{
+    if (!author.actor.has_value())
+        return;
+    const Actor actor = *author.actor;
+    const QList<Peer::LiveDraft> shown = author.liveDrafts;
+    author.liveDrafts.clear();
+    for (const Peer::LiveDraft &live : shown) {
+        m_drafts.cancel(draftPreviewKey(actor, live.conversation, live.block));
+        relayWithdraw(actor, live.conversation, live.block);
+    }
+    armDraftTimer(QDateTime::currentMSecsSinceEpoch());
+}
+
+void SocketServer::flushDrafts()
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (const DraftCoalescer::Held &held : m_drafts.flush(now)) {
+        Peer *author = nullptr;
+        for (Peer *peer : m_peers) {
+            if (peer->actor.has_value() && *peer->actor == held.author) {
+                author = peer;
+                break;
+            }
+        }
+        // The publisher left during the window. The held text is not shown.
+        if (author == nullptr)
+            continue;
+        relayDraft(*author, held.draft);
+    }
+    armDraftTimer(now);
+}
+
+void SocketServer::armDraftTimer(qint64 nowMs)
+{
+    const qint64 due = m_drafts.nextDue(nowMs);
+    if (due < 0) {
+        m_draftTimer.stop();
+        return;
+    }
+    m_draftTimer.start(static_cast<int>(qMax<qint64>(0, due - nowMs)));
 }
 
 void SocketServer::deliverToSubscribers(const ConversationId &conversation)

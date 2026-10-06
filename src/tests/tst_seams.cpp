@@ -23,6 +23,8 @@
 #include "wave/WaveTransport.h"
 #include "wave/WholeDocumentDocument.h"
 
+#include <QPair>
+
 #include <QSignalSpy>
 #include <QTest>
 
@@ -119,6 +121,11 @@ public:
         subscriptions.append(conversation);
     }
     void unsubscribe(const ConversationId &conversation) override { subscriptions.removeAll(conversation); }
+    void publishDraft(const DraftPreview &draft) override { drafts.append(draft); }
+    void withdrawDraft(const ConversationId &conversation, const BlockId &block) override
+    {
+        withdrawals.append(qMakePair(conversation, block));
+    }
 
     ConnectionState connectionState() const override { return state; }
     bool isOffline() const override { return state != ConnectionState::Online; }
@@ -130,6 +137,8 @@ public:
     Seq lastAfterSeq;
     HistoryExpectation lastHistory;
     QList<ConversationId> subscriptions;
+    QList<DraftPreview> drafts;
+    QList<QPair<ConversationId, BlockId>> withdrawals;
     ConnectionState state = ConnectionState::Offline;
 };
 

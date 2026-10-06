@@ -108,6 +108,10 @@ void TestWire::everyFrameTypeRoundTrips_data()
     QTest::newRow("events") << Wire::FrameType::Events;
     QTest::newRow("mismatch") << Wire::FrameType::HistoryMismatch;
     QTest::newRow("membership") << Wire::FrameType::Membership;
+    QTest::newRow("publish-draft") << Wire::FrameType::PublishDraft;
+    QTest::newRow("withdraw-draft") << Wire::FrameType::WithdrawDraft;
+    QTest::newRow("draft") << Wire::FrameType::Draft;
+    QTest::newRow("draft-withdrawn") << Wire::FrameType::DraftWithdrawn;
 }
 
 void TestWire::everyFrameTypeRoundTrips()
@@ -172,6 +176,34 @@ void TestWire::everyFrameTypeRoundTrips()
         frame = Wire::Membership{{conversation(),
                                   ConversationId{QStringLiteral("b@waves.local")}}};
         break;
+    case Wire::FrameType::PublishDraft: {
+        DraftPreview preview;
+        preview.conversation = conversation();
+        preview.block = BlockId{QStringLiteral("00000000-0000-4000-8000-0000000000d1")};
+        preview.baseRevision = Revision{3};
+        preview.text = QStringLiteral("half a sentence");
+        preview.cursor = 6;
+        frame = Wire::PublishDraft{preview};
+        break;
+    }
+    case Wire::FrameType::WithdrawDraft:
+        frame = Wire::WithdrawDraft{conversation(),
+                                    BlockId{QStringLiteral("00000000-0000-4000-8000-0000000000d1")}};
+        break;
+    case Wire::FrameType::Draft: {
+        DraftPreview preview;
+        preview.conversation = conversation();
+        preview.block = BlockId{QStringLiteral("00000000-0000-4000-8000-0000000000d1")};
+        preview.baseRevision = Revision{3};
+        preview.text = QStringLiteral("half a sentence");
+        preview.cursor = 6;
+        frame = Wire::Draft{Actor{QStringLiteral("clinton@waves.local")}, preview};
+        break;
+    }
+    case Wire::FrameType::DraftWithdrawn:
+        frame = Wire::DraftWithdrawn{Actor{QStringLiteral("clinton@waves.local")}, conversation(),
+                                     BlockId{QStringLiteral("00000000-0000-4000-8000-0000000000d1")}};
+        break;
     case Wire::FrameType::Refused:
         break;
     }
@@ -225,6 +257,12 @@ void TestWire::aMalformedMemberIsRefusedRatherThanSkipped()
     QVERIFY(!Wire::decode(QByteArrayLiteral(R"({"type":"subscribe","conversation_id":"a@waves.local"})"))
                  .has_value());
     QVERIFY(!Wire::decode(QByteArrayLiteral(R"({"type":"membership","conversations":[1]})"))
+                 .has_value());
+    QVERIFY(!Wire::decode(QByteArrayLiteral(
+                              R"({"type":"publish_draft","conversation_id":"a@waves.local","block_id":"b","revision":1,"text":"t","cursor":-1})"))
+                 .has_value());
+    QVERIFY(!Wire::decode(QByteArrayLiteral(
+                              R"({"type":"draft","conversation_id":"a@waves.local","block_id":"b","revision":1,"text":"t","cursor":0})"))
                  .has_value());
     // An events frame whose `events` is not an array, and one whose event is not an object.
     QVERIFY(!Wire::decode(QByteArrayLiteral(R"({"type":"events","events":"none"})"))
@@ -441,13 +479,15 @@ void TestWire::aFrameFromTheWrongDirectionIsIdentifiable()
     // a login frame is indistinguishable from a client that failed to log in.
     for (Wire::FrameType type : {Wire::FrameType::Hello, Wire::FrameType::Auth,
                                  Wire::FrameType::Submit, Wire::FrameType::Request,
-                                 Wire::FrameType::Subscribe, Wire::FrameType::Unsubscribe}) {
+                                 Wire::FrameType::Subscribe, Wire::FrameType::Unsubscribe,
+                                 Wire::FrameType::PublishDraft, Wire::FrameType::WithdrawDraft}) {
         QVERIFY2(Wire::frameSentByClient(type), qPrintable(QStringLiteral("%1 should be client-sent")
                                                                .arg(Wire::frameTypeId(type))));
     }
     for (Wire::FrameType type : {Wire::FrameType::Welcome, Wire::FrameType::Refused,
                                  Wire::FrameType::Resolved, Wire::FrameType::Events,
-                                 Wire::FrameType::HistoryMismatch, Wire::FrameType::Membership}) {
+                                 Wire::FrameType::HistoryMismatch, Wire::FrameType::Membership,
+                                 Wire::FrameType::Draft, Wire::FrameType::DraftWithdrawn}) {
         QVERIFY2(!Wire::frameSentByClient(type), qPrintable(QStringLiteral("%1 should be server-sent")
                                                                 .arg(Wire::frameTypeId(type))));
     }
