@@ -1,6 +1,6 @@
 # Stage 3: live typing through the existing seams
 
-**Status:** ready for T-303; T-304 follows. **Gate:** two real clients can watch
+**Status:** T-303 complete; T-304 next. **Gate:** two real clients can watch
 one another edit a shared paragraph, and a pause or blur leaves one durable edit.
 This plan implements [ROADMAP stage 3](../../ROADMAP.md#stage-3--the-illusion-of-live-typing)
 under [protocol §9.4](../specs/0001-wave-0.1-protocol.md#94-draft-preview),
@@ -103,3 +103,21 @@ the event log. Check that a non-member sees neither draft nor body. Record the
 command, screenshot/log evidence and any limitation in this plan's completion
 footer; only then mark the stage gate passed and proceed to T-305. If a task
 cannot meet its check, leave it open and record the failing case.
+
+## T-303 completion, 2026-10-10
+
+`ConversationWriter` forwards the existing transport's ephemeral draft methods
+and signals; the shell does not link wire or Store. `ConversationBody` paints
+separate preview labels beside committed rows, preserving the local editor and
+caret through refresh. The pane drops previews on withdraw, stale revision,
+navigation, playback and disconnect. Its publisher withdraws on editor close
+and before a draft exceeds the 64 Ki character limit.
+
+`CCACHE_DIR=/tmp/wave-ccache cmake --build --preset dev -j 10` passed.
+`QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure`
+passed 13/13 targets. A real-host, two-client `tst_optimistic` case showed
+Clinton's provisional text and caret in Sam's window, then Sam's in Clinton's;
+the host event count stayed fixed until a durable edit. The captures at
+`/tmp/wave-t303-sam.png` and `/tmp/wave-t303-clinton.png` were inspected. The
+first paint was too faint; palette text and an accent border corrected it.
+Pause/blur commit and the full stage-3 gate remain T-304.

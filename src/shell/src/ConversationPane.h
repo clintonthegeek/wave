@@ -2,12 +2,14 @@
 #pragma once
 
 #include "wave/ConversationSource.h"
+#include "wave/WaveTransport.h"
 
 #include "ConversationBody.h"
 #include "ParticipantBar.h"
 #include "PlaybackBar.h"
 
 #include <QWidget>
+#include <QHash>
 
 class QLabel;
 class QLineEdit;
@@ -304,6 +306,21 @@ Q_SIGNALS:
 
 private:
     ConversationWriter *m_writer = nullptr;
+
+    struct RemoteDraft
+    {
+        Actor author;
+        DraftPreview preview;
+    };
+    /// Current conversation only; cleared on navigation, playback and disconnect.
+    QHash<QString, QList<RemoteDraft>> m_remoteDrafts;
+    std::optional<DraftPreview> m_publishedDraft;
+    void publishLocalDraft(const BlockId &block, const QString &body, int cursor);
+    void withdrawLocalDraft();
+    void onRemoteDraft(const Actor &author, const DraftPreview &draft);
+    void onRemoteWithdraw(const Actor &author, const ConversationId &conversation,
+                          const BlockId &block);
+    void refreshRemoteDrafts();
 
     /// The revision of the block being edited, as last read.
     ///

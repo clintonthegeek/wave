@@ -36,10 +36,29 @@ ConversationWriter::ConversationWriter(WaveTransport *transport, QObject *parent
     // nothing now.
     if (m_transport) {
         connect(m_transport, &WaveTransport::batchResolved, this, &ConversationWriter::onBatchResolved);
+        connect(m_transport, &WaveTransport::draftPreviewed, this, &ConversationWriter::draftPreviewed);
+        connect(m_transport, &WaveTransport::draftWithdrawn, this, &ConversationWriter::draftWithdrawn);
+        connect(m_transport, &WaveTransport::connectionStateChanged, this,
+                [this](ConnectionState state) {
+                    if (state != ConnectionState::Online)
+                        Q_EMIT draftConnectionLost();
+                });
     }
 }
 
 ConversationWriter::~ConversationWriter() = default;
+
+void ConversationWriter::publishDraft(const DraftPreview &draft)
+{
+    if (m_transport)
+        m_transport->publishDraft(draft);
+}
+
+void ConversationWriter::withdrawDraft(const ConversationId &conversation, const BlockId &block)
+{
+    if (m_transport)
+        m_transport->withdrawDraft(conversation, block);
+}
 
 void ConversationWriter::setActor(const Actor &actor)
 {

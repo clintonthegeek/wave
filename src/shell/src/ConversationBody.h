@@ -4,6 +4,7 @@
 #include "wave/ConversationSource.h"
 
 #include <QList>
+#include <QHash>
 #include <QSet>
 #include <QString>
 
@@ -41,6 +42,14 @@ struct RenderedBlock
     int depth = 0;
 
     friend bool operator==(const RenderedBlock &, const RenderedBlock &) = default;
+};
+
+/// Transient paint data. Never folded into a ConversationView or event.
+struct RemoteDraftDisplay
+{
+    QString author;
+    QString text;
+    int cursor = 0; ///< QString UTF-16 code units; a display caret, not an anchor.
 };
 
 /// Renders a `ConversationView`'s blocks, and nothing else.
@@ -188,6 +197,12 @@ public:
     /// The text currently in the editor, for a caller that needs it before the edit
     /// resolves. Empty when nothing is being edited.
     QString editingText() const;
+    int editingCursor() const;
+    void setEditingCursor(int cursor);
+
+    /// Refreshes only preview labels, preserving any open local editor and caret.
+    void setRemoteDrafts(const QHash<QString, QList<RemoteDraftDisplay>> &drafts);
+    QString renderedDraftsFor(const BlockId &block) const;
 
     /// The body text shown for `block`, or nothing if it is not on screen. So a test can
     /// assert what the pane *displays* rather than what it was handed.
@@ -203,6 +218,9 @@ Q_SIGNALS:
     /// the revision, because the revision is the *host's* answer about what the user was
     /// shown and only the pane knows which read produced it.
     void editCommitted(const Wave::BlockId &block, const QString &body);
+
+    /// The user's current block text/caret, not a durable edit.
+    void editingChanged(const Wave::BlockId &block, const QString &body, int cursor);
 
     /// The user abandoned an edit with Escape. Not an error and not a submission: the
     /// body was never sent, so nothing is withdrawn.
@@ -271,6 +289,7 @@ private:
 
     /// Re-measures every wrapped body at the width actually available.
     void relayoutRows();
+    void updateDraftLabel(const QString &block);
 
     QVBoxLayout *m_layout = nullptr;
     QList<RenderedBlock> m_rendered;
@@ -278,6 +297,8 @@ private:
     /// the same reason the pending blocks are keyed by conversation: a row index is
     /// invalidated by any re-render, and the block it pointed at is not.
     QHash<QString, QWidget *> m_rows;
+    QHash<QString, QLabel *> m_draftLabels;
+    QHash<QString, QList<RemoteDraftDisplay>> m_remoteDrafts;
     /// The reply button per block, so the pane and the tests can reach the affordance
     /// rather than the tests synthesising clicks on coordinates.
     QHash<QString, QPushButton *> m_replyButtons;

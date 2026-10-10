@@ -45,6 +45,7 @@
 #include <QLineEdit>
 #include <QListView>
 #include <QMenu>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSplitter>
 #include <QTest>
@@ -149,8 +150,19 @@ public:
     {
     }
     void unsubscribe(const ConversationId &) override {}
-    void publishDraft(const DraftPreview &) override {}
-    void withdrawDraft(const ConversationId &, const BlockId &) override {}
+    void publishDraft(const DraftPreview &draft) override { publishedDrafts.append(draft); }
+    void withdrawDraft(const ConversationId &conversation, const BlockId &block) override
+    {
+        withdrawnDrafts.append(qMakePair(conversation, block));
+    }
+    void deliverDraft(const Actor &author, const DraftPreview &draft)
+    {
+        Q_EMIT draftPreviewed(author, draft);
+    }
+    void withdrawRemote(const Actor &author, const ConversationId &conversation, const BlockId &block)
+    {
+        Q_EMIT draftWithdrawn(author, conversation, block);
+    }
     ConnectionState connectionState() const override { return ConnectionState::Online; }
     bool isOffline() const override { return false; }
     QString describe() const override { return QStringLiteral("recording test transport"); }
@@ -167,6 +179,8 @@ public:
     QList<OperationOutcome> rejectWith{
         Rejected{Rejected::Reason::StaleRevision, QStringLiteral("test rejection")}};
     QList<OperationBatch> submittedBatches;
+    QList<DraftPreview> publishedDrafts;
+    QList<QPair<ConversationId, BlockId>> withdrawnDrafts;
 };
 
 /// A source the test drives. Not a mock in the loose sense: it is a real
@@ -595,6 +609,8 @@ private Q_SLOTS:
     void oneBlockIsEditedAtATime();
     void closingTheConversationClosesTheEditor();
     void aRejectedEditLeavesThePaneShowingWhatTheHostHolds();
+    void localEditorPublishesAndWithdrawsAProvisionalDraft();
+    void remoteDraftPaintsBesideCommittedTextAndCleansUp();
 
 // --- rendering blocks, T-103 ---
     void rendersEveryBlockInManifestOrder();
@@ -1763,6 +1779,129 @@ void TestShell::clickingABlockOpensAnEditorOnIt()
              "clicking a block did not open an editor; §4.6 has no other way to start an edit");
 }
 
+void TestShell::localEditorPublishesAndWithdrawsAProvisionalDraft()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    const ConversationId wave{id};
+    const BlockId block = ScriptedSource::makeBlock(0, QString()).id;
+    shell.source.setConversations({summary(QStringLiteral("1"), QStringLiteral("Drafts"),
+                                           {QStringLiteral("clinton@waves.local")}, Seq{9}, false)});
+    shell.source.setContent(id, {QStringLiteral("original"), QStringLiteral("other")});
+    window->show();
+    window->openConversationIn(wave);
+    window->conversationPane()->beginEditing(block);
+
+    QVERIFY2(shell.transport.publishedDrafts.size() == 1,
+             "opening the real block editor did not publish its initial provisional state");
+    QCOMPARE(shell.transport.publishedDrafts.last().baseRevision, FirstRevision);
+    QCOMPARE(shell.transport.publishedDrafts.last().text, QStringLiteral("original"));
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "an ephemeral draft entered the durable operation path");
+
+    auto *editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(
+        QStringLiteral("blockEditor"));
+    QVERIFY2(editor != nullptr, "the block editor was not in the visible widget tree");
+    QTest::keyClicks(editor, QStringLiteral("typed"));
+    QVERIFY2(editor->toPlainText() == QStringLiteral("typed"),
+             qPrintable(QStringLiteral("key clicks left editor showing '%1'").arg(editor->toPlainText())));
+    QVERIFY2(shell.transport.publishedDrafts.last().text == QStringLiteral("typed"),
+             qPrintable(QStringLiteral("typing published '%1' instead of the editor text")
+                            .arg(shell.transport.publishedDrafts.last().text)));
+    QCOMPARE(shell.transport.publishedDrafts.last().cursor, 5);
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "typing a preview committed an edit before Enter or pause");
+
+    QTest::keyClick(editor, Qt::Key_Left);
+    const int beforeRefresh = window->conversationPane()->body()->editingCursor();
+    shell.source.mutableView(id).threads[0].blocks[1].body = QStringLiteral("changed elsewhere");
+    shell.source.announceContentChange(id);
+    QVERIFY2(window->conversationPane()->body()->editingCursor() == beforeRefresh,
+             "a source refresh moved the local caret while preserving the text");
+
+    editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
+    QVERIFY2(editor != nullptr, "refresh lost the local editor");
+    QTest::keyClick(editor, Qt::Key_Escape);
+    QVERIFY2(shell.transport.withdrawnDrafts.size() == 1,
+             "Escape did not withdraw the provisional draft");
+    QCOMPARE(shell.transport.withdrawnDrafts.first().first, wave);
+    QCOMPARE(shell.transport.withdrawnDrafts.first().second, block);
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "Escape sent a durable operation for uncommitted text");
+
+    window->conversationPane()->beginEditing(block);
+    editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
+    QVERIFY2(editor != nullptr, "the editor did not reopen for the oversized-draft check");
+    const qsizetype withdrawalsBeforeOversize = shell.transport.withdrawnDrafts.size();
+    editor->selectAll();
+    editor->insertPlainText(QString(DraftPreviewMaxChars + 1, QLatin1Char('x')));
+    QVERIFY2(shell.transport.withdrawnDrafts.size() == withdrawalsBeforeOversize + 1,
+             "an oversized editor state left the previous short preview visible remotely");
+    QVERIFY2(shell.transport.publishedDrafts.last().text.size() <= DraftPreviewMaxChars,
+             "an oversized draft escaped through the neutral writer boundary");
+}
+
+void TestShell::remoteDraftPaintsBesideCommittedTextAndCleansUp()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    const ConversationId wave{id};
+    const BlockId block = ScriptedSource::makeBlock(0, QString()).id;
+    const Actor sam{QStringLiteral("sam@waves.local")};
+    shell.source.setConversations({summary(QStringLiteral("1"), QStringLiteral("Drafts"),
+                                           {QStringLiteral("clinton@waves.local"), sam.address},
+                                           Seq{9}, false)});
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("committed")});
+    window->show();
+    window->openConversationIn(wave);
+
+    shell.transport.deliverDraft(sam, DraftPreview{wave, block, FirstRevision,
+                                                   QStringLiteral("draft"), 2});
+    auto *label = window->conversationPane()->body()->findChild<QLabel *>(QStringLiteral("remoteDraft"));
+    QVERIFY2(label && label->isVisibleTo(window.get()),
+             "the remote preview exists in data but is not visible in the real window");
+    QVERIFY2(label->geometry().isValid() && label->height() > 0,
+             "the visible remote preview has no paintable geometry");
+    QCOMPARE(window->conversationPane()->displayedBody(block), QStringLiteral("committed"));
+    QCOMPARE(window->conversationPane()->body()->renderedDraftsFor(block),
+             QStringLiteral("sam typing: dr│aft"));
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "a received preview wrote a durable operation");
+
+    const Actor alex{QStringLiteral("alex@waves.local")};
+    shell.transport.deliverDraft(alex, DraftPreview{wave, block, FirstRevision,
+                                                    QStringLiteral("second draft"), 6});
+    QVERIFY2(window->conversationPane()->body()->renderedDraftsFor(block)
+                 .contains(QStringLiteral("alex typing: second│ draft")),
+             "a second editor of the same block replaced the first one's preview");
+    shell.transport.withdrawRemote(sam, wave, block);
+    QVERIFY2(window->conversationPane()->body()->renderedDraftsFor(block)
+                 .contains(QStringLiteral("alex typing:")),
+             "withdrawing one author's preview removed the other author's preview");
+    shell.transport.withdrawRemote(alex, wave, block);
+    QVERIFY2(window->conversationPane()->body()->renderedDraftsFor(block).isEmpty(),
+             "the withdrawn preview remained beside the committed paragraph");
+
+    shell.transport.deliverDraft(sam, DraftPreview{wave, block, FirstRevision,
+                                                   QStringLiteral("old draft"), 3});
+    view.threads[0].blocks[0].revision = Revision{2};
+    shell.source.announceContentChange(id);
+    QVERIFY2(window->conversationPane()->body()->renderedDraftsFor(block).isEmpty(),
+             "a draft based on the previous revision survived the committed revision change");
+
+    shell.transport.deliverDraft(sam, DraftPreview{wave, block, Revision{2},
+                                                   QStringLiteral("new draft"), 3});
+    QVERIFY2(!window->conversationPane()->body()->renderedDraftsFor(block).isEmpty(),
+             "the current remote revision did not paint");
+    view.headActivity = Seq{9};
+    view.lastActivity = Seq{8};
+    shell.source.announceContentChange(id);
+    QVERIFY2(window->conversationPane()->body()->renderedDraftsFor(block).isEmpty(),
+             "playback showed an ephemeral draft that has no historical event");
+}
+
 void TestShell::theEditorStartsWithTheBlocksOwnText()
 {
     WritableShell shell;
@@ -1885,6 +2024,8 @@ void TestShell::aStaleRevisionIsReportedAndNothingIsOverwritten()
     QVERIFY2(window->conversationPane()->editingBlock() == block,
              "a stale revision closed the editor and discarded the text");
     QCOMPARE(window->conversationPane()->body()->editingText(), QStringLiteral("my version"));
+    QVERIFY2(shell.transport.publishedDrafts.last().text == QStringLiteral("my version"),
+             "the reopened conflict editor published the committed host text instead of the user's restored words");
 }
 
 void TestShell::aLateStaleRevisionReopensTheEditorAgainstTheReloadedRevision()

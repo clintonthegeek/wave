@@ -6,9 +6,9 @@ lives in [`decisions-archive.md`](decisions-archive.md).
 
 ## Current focus
 
-Stages 0–2 passed; stage 3 is open and **T-303 is next**. T-302 relays ephemeral
-drafts, but the shell does not yet publish or paint them; T-304 adds pause/blur
-commit, then the two-client stage-3 gate runs. The
+Stages 0–2 passed; stage 3 is open and **T-304 is next**. T-303 now publishes
+and paints ephemeral drafts in two real windows; T-304 adds pause/blur commit,
+then the two-client stage-3 gate runs. The
 [stage-3 plan](plans/2026-10-10-stage3-live-typing.md) is the next-task guide.
 
 ## Boundaries that govern the next work

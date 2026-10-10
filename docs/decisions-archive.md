@@ -2480,3 +2480,22 @@ respective implementation queues. A companion stages 5–8 plan states entry
 conditions, build order and real-world gates while leaving undecided payloads
 and interfaces for those contract tasks. This preserves stage sequence and
 gives future agents a place to start without silent architectural decisions.
+
+## 2026-10-10 — T-303: draft transport reaches the document surface
+
+The T-302 transport relayed previews but neither the editor nor the renderer
+used it. `ConversationWriter` now forwards the transport-neutral draft methods
+and signals, so the shell still links neither wire nor Store. A received draft
+is held only in the active pane's presentation map and painted as a sibling
+label beside the committed block. It is never folded into `ConversationView`,
+unread, playback or the log. The cursor uses Qt UTF-16 code units for display
+and never becomes an ADR 0009 position.
+
+The first end-to-end test exposed a missing editor-signal connection; the
+first screenshot exposed a preview with insufficient contrast. Both were
+corrected before accepting the task. Focused tests cover withdrawal,
+multi-editor isolation, oversized draft cleanup, revision change, playback,
+caret restoration and the stale-conflict editor's restored text. A real host
+and two GUI clients showed previews in both directions while the canonical
+event count stayed fixed, and 13/13 ctest targets passed. T-304 still owns
+pause/blur durability and the stage-3 gate.

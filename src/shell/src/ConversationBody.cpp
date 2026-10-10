@@ -18,6 +18,7 @@
 #include <QTextCursor>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -86,6 +87,7 @@ void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
     m_insertEditor = nullptr;
     m_insertingBelow.reset();
     m_rows.clear();
+    m_draftLabels.clear();
     m_replyButtons.clear();
     m_insertButtons.clear();
     m_deleteButtons.clear();
@@ -238,8 +240,11 @@ void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
     // to the bottom of the viewport and the document would end in a docked box again.
 
     for (int i = 0; i < m_layout->count(); ++i) {
-        if (QWidget *w = m_layout->itemAt(i)->widget())
+        if (QWidget *w = m_layout->itemAt(i)->widget()) {
+            if (w->property("draftPreview").toBool())
+                continue;
             w->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        }
     }
     relayoutRows();
 }
@@ -567,6 +572,63 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     m_rows.insert(block.id.value, row);
     m_rendered.append(
         RenderedBlock{block.id, participantLocalPart(block.author.address), block.body, block.deleted, depth});
+    updateDraftLabel(block.id.value);
+}
+
+void ConversationBody::setRemoteDrafts(const QHash<QString, QList<RemoteDraftDisplay>> &drafts)
+{
+    m_remoteDrafts = drafts;
+    for (auto it = m_draftLabels.begin(); it != m_draftLabels.end();) {
+        if (m_remoteDrafts.value(it.key()).isEmpty()) {
+            delete it.value();
+            it = m_draftLabels.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = m_remoteDrafts.cbegin(); it != m_remoteDrafts.cend(); ++it)
+        updateDraftLabel(it.key());
+}
+
+void ConversationBody::updateDraftLabel(const QString &block)
+{
+    const QList<RemoteDraftDisplay> previews = m_remoteDrafts.value(block);
+    QWidget *row = m_rows.value(block, nullptr);
+    if (!row || previews.isEmpty())
+        return;
+
+    QLabel *label = m_draftLabels.value(block, nullptr);
+    if (!label) {
+        label = new QLabel(this);
+        label->setObjectName(QStringLiteral("remoteDraft"));
+        label->setProperty("draftPreview", true);
+        label->setTextFormat(Qt::PlainText);
+        label->setWordWrap(true);
+        label->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        label->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+        label->setContentsMargins(IndentPerLevel * row->property("rowDepth").toInt() + 98, 0, 0, 4);
+        label->setStyleSheet(QStringLiteral("color: palette(text); background: palette(alternate-base); "
+                                            "border-left: 2px solid palette(highlight); padding: 5px;"));
+        label->setAccessibleName(i18n("Remote draft"));
+        m_layout->insertWidget(m_layout->indexOf(row) + 1, label);
+        m_draftLabels.insert(block, label);
+        label->show();
+    }
+
+    QStringList lines;
+    for (const RemoteDraftDisplay &preview : previews) {
+        QString withCaret = preview.text;
+        withCaret.insert(qBound(0, preview.cursor, withCaret.size()), QStringLiteral("│"));
+        lines.append(i18n("%1 typing: %2", participantLocalPart(preview.author), withCaret));
+    }
+    label->setText(lines.join(QLatin1Char('\n')));
+    label->updateGeometry();
+}
+
+QString ConversationBody::renderedDraftsFor(const BlockId &block) const
+{
+    const QLabel *label = m_draftLabels.value(block.value, nullptr);
+    return label ? label->text() : QString();
 }
 
 QPushButton *ConversationBody::deleteButtonFor(const BlockId &block) const
@@ -617,8 +679,24 @@ void ConversationBody::setEditingText(const QString &text)
 {
     if (!m_editor)
         return;
+    const QSignalBlocker blocker(m_editor);
     m_editor->setPlainText(text);
     m_editor->moveCursor(QTextCursor::End);
+}
+
+int ConversationBody::editingCursor() const
+{
+    return m_editor ? m_editor->textCursor().position() : 0;
+}
+
+void ConversationBody::setEditingCursor(int position)
+{
+    if (!m_editor)
+        return;
+    const QSignalBlocker blocker(m_editor);
+    QTextCursor cursor = m_editor->textCursor();
+    cursor.setPosition(qBound(0, position, m_editor->toPlainText().size()));
+    m_editor->setTextCursor(cursor);
 }
 
 void ConversationBody::setReplyText(const QString &text)
@@ -747,6 +825,14 @@ bool ConversationBody::startEditing(const BlockId &block)
     m_editorReplaced = label;
     m_editorRow = row;
     m_editing = block;
+    connect(m_editor, &QPlainTextEdit::textChanged, this, [this, block] {
+        if (m_editor && m_editing == block)
+            Q_EMIT editingChanged(block, m_editor->toPlainText(), m_editor->textCursor().position());
+    });
+    connect(m_editor, &QPlainTextEdit::cursorPositionChanged, this, [this, block] {
+        if (m_editor && m_editing == block)
+            Q_EMIT editingChanged(block, m_editor->toPlainText(), m_editor->textCursor().position());
+    });
     return true;
 }
 

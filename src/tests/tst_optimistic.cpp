@@ -49,6 +49,8 @@
 
 #include <QElapsedTimer>
 #include <QFile>
+#include <QLabel>
+#include <QPlainTextEdit>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -163,6 +165,7 @@ private Q_SLOTS:
     void aParagraphIsOnScreenBeforeTheServerHasHeardOfIt();
     void theHostsEventReplacesTheOptimisticCopyAndTheCacheHoldsExactlyWhatTheHostCommitted();
     void theSecondWindowSeesItThroughItsOwnCache();
+    void aRemoteDraftIsVisibleInTwoRealWindowsWithoutAnEvent();
     void aClientWithNoCacheCatchesUpFromTheHostOnReconnect();
     void aClientWithAnEmptyCacheLearnsTheConversationFromTheHost();
     void anOfflineClientWithdrawsRatherThanLeavingAParagraphOnScreen();
@@ -472,6 +475,76 @@ void tst_optimistic::theSecondWindowSeesItThroughItsOwnCache()
     const QList<Event> host = m_hostStore->eventsAfter(wave, Seq{0});
     QCOMPARE(clinton.store.eventsAfter(wave, Seq{0}).size(), host.size());
     QCOMPARE(sam.store.eventsAfter(wave, Seq{0}).size(), host.size());
+}
+
+void tst_optimistic::aRemoteDraftIsVisibleInTwoRealWindowsWithoutAnEvent()
+{
+    const std::optional<ConversationId> made = makeWave(QStringLiteral("Live draft"));
+    QVERIFY2(made.has_value(), "the host could not create the live-draft conversation");
+    const ConversationId wave = *made;
+    admitSam(wave);
+    QVERIFY2(hostWriter()->appendToRoot(wave, QStringLiteral("Committed paragraph")).has_value(),
+             "the host could not seed the block both clients will edit");
+
+    Client clinton(QDir(m_dir.path()).filePath(QStringLiteral("draft-client-c")), kClinton,
+                   kClintonPassword, m_port);
+    Client sam(QDir(m_dir.path()).filePath(QStringLiteral("draft-client-s")), kSam,
+               kSamPassword, m_port);
+    QVERIFY2(clinton.openedCleanly(), qPrintable(clinton.openProblem));
+    QVERIFY2(sam.openedCleanly(), qPrintable(sam.openProblem));
+    QVERIFY2(clinton.comeOnline(), "clinton's draft window never came online");
+    QVERIFY2(sam.comeOnline(), "sam's draft window never came online");
+    clinton.cache.watch(wave);
+    sam.cache.watch(wave);
+    QVERIFY2(waitFor([&] { return clinton.store.committedSeq(wave).value >= 3
+                                  && sam.store.committedSeq(wave).value >= 3; }),
+             "one of the draft clients did not catch up to the seeded block");
+    clinton.window.openConversationIn(wave);
+    sam.window.openConversationIn(wave);
+    QVERIFY2(waitFor([&] { return clinton.window.conversationPane()->body()->blockCount() == 1
+                                  && sam.window.conversationPane()->body()->blockCount() == 1; }),
+             "one of the real windows did not paint the committed paragraph");
+
+    const BlockId block = sam.window.conversationPane()->body()->rendered().first().id;
+    const qsizetype eventsBefore = m_hostStore->eventsAfter(wave, NoSeq).size();
+    clinton.window.conversationPane()->beginEditing(block);
+    auto *clintonEditor = clinton.window.conversationPane()->body()->findChild<QPlainTextEdit *>(
+        QStringLiteral("blockEditor"));
+    QVERIFY2(clintonEditor != nullptr, "clinton's real window did not open a block editor");
+    clintonEditor->selectAll();
+    QTest::keyClicks(clintonEditor, QStringLiteral("Draft from Clinton"));
+    QVERIFY2(waitFor([&] {
+                 return sam.window.conversationPane()->body()->renderedDraftsFor(block)
+                     == QStringLiteral("clinton typing: Draft from Clinton│");
+             }),
+             "sam did not see clinton's provisional text and caret over the real socket");
+    auto *samPreview = sam.window.conversationPane()->body()->findChild<QLabel *>(
+        QStringLiteral("remoteDraft"));
+    QVERIFY2(samPreview && samPreview->isVisibleTo(&sam.window) && samPreview->height() > 0,
+             "sam's remote draft had text but no visible paintable widget");
+    QCOMPARE(sam.window.conversationPane()->displayedBody(block), QStringLiteral("Committed paragraph"));
+    QCOMPARE(m_hostStore->eventsAfter(wave, NoSeq).size(), eventsBefore);
+    QVERIFY2(sam.window.grab().save(QDir::temp().filePath(QStringLiteral("wave-t303-sam.png"))),
+             "could not capture sam's real-window remote-draft screenshot");
+
+    QTest::keyClick(clintonEditor, Qt::Key_Escape);
+    QVERIFY2(waitFor([&] { return sam.window.conversationPane()->body()->renderedDraftsFor(block).isEmpty(); }),
+             "sam's window kept clinton's draft after Escape withdrew it");
+
+    sam.window.conversationPane()->beginEditing(block);
+    auto *samEditor = sam.window.conversationPane()->body()->findChild<QPlainTextEdit *>(
+        QStringLiteral("blockEditor"));
+    QVERIFY2(samEditor != nullptr, "sam's real window did not open a block editor");
+    samEditor->selectAll();
+    QTest::keyClicks(samEditor, QStringLiteral("Draft from Sam"));
+    QVERIFY2(waitFor([&] {
+                 return clinton.window.conversationPane()->body()->renderedDraftsFor(block)
+                     == QStringLiteral("sam typing: Draft from Sam│");
+             }),
+             "clinton did not see sam's provisional text and caret over the real socket");
+    QVERIFY2(clinton.window.grab().save(QDir::temp().filePath(QStringLiteral("wave-t303-clinton.png"))),
+             "could not capture clinton's real-window remote-draft screenshot");
+    QCOMPARE(m_hostStore->eventsAfter(wave, NoSeq).size(), eventsBefore);
 }
 
 void tst_optimistic::aClientWithNoCacheCatchesUpFromTheHostOnReconnect()

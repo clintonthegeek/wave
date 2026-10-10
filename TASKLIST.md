@@ -448,7 +448,7 @@ never passed it and is gone.
 **Stage 2 gate: PASSED 2026-10-06.** Two windows, one shared conversation, edits both ways,
 against a real `wave.db`, driven twice and diffed. The transcript is in the archive. T-205,
 the gate's crude conflict, is done. T-206 and T-207 are done. Stage 2's queue is
-empty. Next is stage 3. T-301 and T-302 are done. Next open task is T-303.
+empty. Next is stage 3. T-301–T-303 are done. Next open task is T-304.
 
 ## Stage 3 — Live typing illusion
 
@@ -470,7 +470,7 @@ empty. Next is stage 3. T-301 and T-302 are done. Next open task is T-303.
   session ending withdraws what was shown. A non-member is refused. The
   publisher is not echoed. `LocalTransport` has nobody else to tell, and it
   does not write.
-- [ ] **T-303 — Remote draft rendering.**
+- [x] **T-303 — Remote draft rendering.**
   Connect the local block editor to `WaveTransport` draft publication through
   the Core boundary; paint received text, caret and authenticated editor name
   beside the committed block. Keep received state ephemeral and clear it on
@@ -478,6 +478,12 @@ empty. Next is stage 3. T-301 and T-302 are done. Next open task is T-303.
   [stage-3 plan](docs/plans/2026-10-10-stage3-live-typing.md).
   *Done when:* a two-window run visibly shows the provisional edit before an
   event exists, and focused GUI/socket tests cover display and cleanup.
+  *Done 2026-10-10:* the editor publishes through `ConversationWriter`; remote
+  previews render beside committed blocks with name and UTF-16 caret. Withdraw,
+  revision change, navigation, playback, disconnect, concurrent editors and
+  oversized text are handled. `tst_shell` and a real two-client
+  `tst_optimistic` path passed; 13/13 ctest targets passed, and both window
+  captures were inspected. The host log did not advance while typing.
 - [ ] **T-304 — Commit on pause.**
   Pause or blur submits one ordinary `ReplaceBody` event for a typing burst;
   preserve text and caret while the host replies, serialize in-flight edits,

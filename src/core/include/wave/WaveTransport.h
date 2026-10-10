@@ -51,7 +51,7 @@ inline constexpr int DraftPreviewMaxChars = 64 * 1024;
 
 /// One person's uncommitted text in one block (§9.4).
 ///
-/// `cursor` is where to draw the caret. It is a display offset, not a
+/// `cursor` is a Qt QString UTF-16 code-unit offset where to draw the caret. It is a display offset, not a
 /// `Position`, and it must not be stored as an anchor (ADR 0009).
 /// `baseRevision` is the block revision the text was typed against, so a
 /// reader can drop a preview once that revision is no longer current. Neither

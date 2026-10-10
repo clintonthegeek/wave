@@ -37,8 +37,8 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-Stages 0–2 passed their gates. Stage 3 is open at **T-303**, wiring the existing
-ephemeral draft transport to the editor and renderer; T-304 adds commit on pause.
+Stages 0–2 passed their gates. Stage 3 is open at **T-304**: T-303 now paints
+ephemeral drafts in two real windows, and T-304 adds commit on pause.
 Use the short [current state](PROJECT-STATE.md), the [task queue](../TASKLIST.md)
 and the [stage-3 plan](plans/2026-10-10-stage3-live-typing.md) for today's work.
 The paragraphs and dated reports elsewhere describe past milestones, not new

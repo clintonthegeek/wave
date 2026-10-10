@@ -151,6 +151,12 @@ public:
                      Revision expectedRevision,
                      const QString &body);
 
+    /// Ephemeral editor presentation, forwarded through the neutral transport.
+    /// The caret is a QString/Qt UTF-16 code-unit offset for drawing only; it is
+    /// never an ADR 0009 position. Offline previews are dropped by transport.
+    void publishDraft(const DraftPreview &draft);
+    void withdrawDraft(const ConversationId &conversation, const BlockId &block);
+
     /// §4.6's conflict is `Rejected(StaleRevision)`. The pane turns that into the
     /// conflict the user resolves; this flag is how it tells a stale revision from
     /// every other rejection. The reason code is read here because it is the writer's.
@@ -252,6 +258,11 @@ Q_SIGNALS:
     /// A caller that already withdrew on an immediate `Refused` will not see this for
     /// that submission, because the immediate path reports through `submission()`.
     void submissionFailed(const Wave::ConversationId &conversation, const QString &reason);
+
+    void draftPreviewed(const Wave::Actor &author, const Wave::DraftPreview &draft);
+    void draftWithdrawn(const Wave::Actor &author, const Wave::ConversationId &conversation,
+                        const Wave::BlockId &block);
+    void draftConnectionLost();
 
 private:
     /// Submits one operation and reports what the host said, or that it has not said.

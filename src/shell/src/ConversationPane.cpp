@@ -221,6 +221,8 @@ void ConversationPane::buildUi()
     connect(m_body, &ConversationBody::blockActivated, this, &ConversationPane::beginEditing);
     connect(m_body, &ConversationBody::editCommitted, this, &ConversationPane::commitEdit);
     connect(m_body, &ConversationBody::editCancelled, this, &ConversationPane::cancelEdit);
+    connect(m_body, &ConversationBody::editingChanged, this,
+            &ConversationPane::publishLocalDraft);
     connect(m_body, &ConversationBody::replyRequested, this, &ConversationPane::beginReply);
     connect(m_body, &ConversationBody::replyCommitted, this, &ConversationPane::commitReply);
     connect(m_body, &ConversationBody::replyCancelled, this, &ConversationPane::cancelReply);
@@ -253,6 +255,13 @@ void ConversationPane::buildUi()
 
 void ConversationPane::setConversation(std::optional<ConversationView> view)
 {
+    const bool changed = m_view.has_value() != view.has_value()
+                         || (m_view && view && m_view->id != view->id);
+    const bool newAtHead = !view || view->headActivity.value <= view->lastActivity.value;
+    if (changed || !newAtHead) {
+        withdrawLocalDraft();
+        m_remoteDrafts.clear();
+    }
     m_view = std::move(view);
 
     if (!m_view) {
@@ -293,6 +302,7 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
     // the value rather than a flag the pane has to keep true.
     m_atHead = !m_view.has_value()
                || m_view->headActivity.value <= m_view->lastActivity.value;
+    refreshRemoteDrafts();
 
     const QStringList participants = m_view->participants;
 
@@ -340,6 +350,7 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
         if (now.has_value() && (!m_editingRevision.has_value() || *now != *m_editingRevision)) {
             m_editingRevision = now;
             m_adoptEditingRevision = false;
+            publishLocalDraft(*m_editing, m_body->editingText(), m_body->editingCursor());
         }
     }
 
@@ -373,6 +384,9 @@ void ConversationPane::setWriter(ConversationWriter *writer)
     if (m_writer == writer)
         return;
 
+    withdrawLocalDraft();
+    m_remoteDrafts.clear();
+    m_body->setRemoteDrafts({});
     if (m_writer)
         m_writer->disconnect(this);
 
@@ -396,7 +410,114 @@ void ConversationPane::setWriter(ConversationWriter *writer)
                 [this](const ConversationId &conversation, const QString &reason) {
                     onSubmissionResolved(conversation, reason);
                 });
+        connect(m_writer, &ConversationWriter::draftPreviewed, this,
+                &ConversationPane::onRemoteDraft);
+        connect(m_writer, &ConversationWriter::draftWithdrawn, this,
+                &ConversationPane::onRemoteWithdraw);
+        connect(m_writer, &ConversationWriter::draftConnectionLost, this, [this] {
+            m_remoteDrafts.clear();
+            m_body->setRemoteDrafts({});
+            m_publishedDraft.reset();
+        });
     }
+}
+
+void ConversationPane::publishLocalDraft(const BlockId &block, const QString &body, int cursor)
+{
+    if (!m_writer || !m_view || !m_atHead || m_editing != block || !m_editingRevision)
+        return;
+    if (body.size() > DraftPreviewMaxChars) {
+        // The transport cannot carry this state. Remove the last short preview
+        // now, or other readers would keep seeing text the editor has replaced.
+        withdrawLocalDraft();
+        return;
+    }
+    DraftPreview draft{m_view->id, block, *m_editingRevision, body,
+                       qBound(0, cursor, static_cast<int>(body.size()))};
+    if (m_publishedDraft && m_publishedDraft->conversation == draft.conversation
+        && m_publishedDraft->block == draft.block && m_publishedDraft->baseRevision == draft.baseRevision
+        && m_publishedDraft->text == draft.text && m_publishedDraft->cursor == draft.cursor)
+        return;
+    if (m_publishedDraft && (m_publishedDraft->conversation != draft.conversation
+                             || m_publishedDraft->block != draft.block))
+        withdrawLocalDraft();
+    m_writer->publishDraft(draft);
+    m_publishedDraft = std::move(draft);
+}
+
+void ConversationPane::withdrawLocalDraft()
+{
+    if (!m_publishedDraft)
+        return;
+    if (m_writer)
+        m_writer->withdrawDraft(m_publishedDraft->conversation, m_publishedDraft->block);
+    m_publishedDraft.reset();
+}
+
+void ConversationPane::onRemoteDraft(const Actor &author, const DraftPreview &draft)
+{
+    if (!m_view || !m_atHead || draft.conversation != m_view->id)
+        return;
+    auto &entries = m_remoteDrafts[draft.block.value];
+    const auto found = std::find_if(entries.begin(), entries.end(),
+                                    [&author](const RemoteDraft &entry) { return entry.author == author; });
+    if (found == entries.end())
+        entries.append(RemoteDraft{author, draft});
+    else
+        found->preview = draft;
+    refreshRemoteDrafts();
+}
+
+void ConversationPane::onRemoteWithdraw(const Actor &author, const ConversationId &conversation,
+                                         const BlockId &block)
+{
+    if (!m_view || conversation != m_view->id)
+        return;
+    auto it = m_remoteDrafts.find(block.value);
+    if (it == m_remoteDrafts.end())
+        return;
+    it->removeIf([&author](const RemoteDraft &entry) { return entry.author == author; });
+    if (it->isEmpty())
+        m_remoteDrafts.erase(it);
+    refreshRemoteDrafts();
+}
+
+void ConversationPane::refreshRemoteDrafts()
+{
+    QHash<QString, QList<RemoteDraftDisplay>> display;
+    if (m_view && m_atHead) {
+        for (auto it = m_remoteDrafts.begin(); it != m_remoteDrafts.end();) {
+            const BlockSummary *block = nullptr;
+            for (const ThreadSummary &thread : m_view->threads) {
+                for (const BlockSummary &candidate : thread.blocks) {
+                    if (candidate.id.value == it.key()) {
+                        block = &candidate;
+                        break;
+                    }
+                }
+                if (block)
+                    break;
+            }
+            if (!block || block->deleted) {
+                it = m_remoteDrafts.erase(it);
+                continue;
+            }
+            it->removeIf([block](const RemoteDraft &entry) {
+                return entry.preview.baseRevision != block->revision;
+            });
+            if (it->isEmpty()) {
+                it = m_remoteDrafts.erase(it);
+                continue;
+            }
+            QList<RemoteDraftDisplay> previews;
+            for (const RemoteDraft &entry : std::as_const(*it))
+                previews.append(RemoteDraftDisplay{entry.author.address, entry.preview.text,
+                                                   entry.preview.cursor});
+            display.insert(it.key(), previews);
+            ++it;
+        }
+    }
+    m_body->setRemoteDrafts(display);
 }
 
 void ConversationPane::onSubmissionResolved(const ConversationId &conversation, const QString &reason)
@@ -480,8 +601,10 @@ void ConversationPane::presentStaleEdit(const BlockId &block, Revision expected,
     // the next re-read — once, and only for this editor.
     beginEditing(block);
     const bool opened = m_editing.has_value() && *m_editing == block;
-    if (opened)
+    if (opened) {
         m_body->setEditingText(body);
+        publishLocalDraft(block, body, m_body->editingCursor());
+    }
     m_adoptEditingRevision = opened && m_editingRevision.has_value() && *m_editingRevision == expected;
 
     // The block underneath is still the host's text. Saying the user's words are
@@ -542,6 +665,9 @@ void ConversationPane::beginEditing(const BlockId &block)
         return;
     }
 
+    withdrawLocalDraft();
+    m_editing.reset();
+    m_editingRevision.reset();
     if (!m_body->startEditing(block)) {
         m_composer->reportError(i18n("A deleted block cannot be edited (§4.8), though its replies still resolve."));
         return;
@@ -549,11 +675,13 @@ void ConversationPane::beginEditing(const BlockId &block)
 
     m_editing = block;
     m_editingRevision = revision;
+    publishLocalDraft(block, m_body->editingText(), m_body->editingCursor());
     m_composer->reportError(QString());
 }
 
 void ConversationPane::cancelEdit(const BlockId &)
 {
+    withdrawLocalDraft();
     m_editing.reset();
     m_editingRevision.reset();
     m_adoptEditingRevision = false;
@@ -563,6 +691,8 @@ void ConversationPane::commitEdit(const BlockId &block, const QString &body)
 {
     if (!m_atHead)
         return;
+
+    withdrawLocalDraft();
 
     const std::optional<Revision> revision = m_editingRevision;
     const std::optional<ConversationId> conversation = m_view.has_value()
@@ -627,6 +757,7 @@ void ConversationPane::beginReply(const BlockId &block)
     // `startReplying` drops the other editors before it knows whether this block is
     // still on screen. The pane ids have to drop with them, or a re-render restores
     // an edit the body has already closed.
+    withdrawLocalDraft();
     m_editing.reset();
     m_editingRevision.reset();
     m_insertingBelow.reset();
@@ -700,6 +831,7 @@ void ConversationPane::beginInsertBelow(const BlockId &block)
         return;
     }
 
+    withdrawLocalDraft();
     m_editing.reset();
     m_editingRevision.reset();
     m_replyingTo.reset();
@@ -1069,12 +1201,14 @@ void ConversationPane::renderBody()
         Kind kind = Kind::None;
         BlockId id;
         QString text;
+        int cursor = 0;
     } draft;
 
     if (m_editing && m_body->editingBlock() == m_editing) {
         draft.kind = OpenDraft::Kind::Edit;
         draft.id = *m_editing;
         draft.text = m_body->editingText();
+        draft.cursor = m_body->editingCursor();
     } else if (m_replyingTo && m_body->replyingTo() == m_replyingTo) {
         draft.kind = OpenDraft::Kind::Reply;
         draft.id = *m_replyingTo;
@@ -1086,6 +1220,7 @@ void ConversationPane::renderBody()
     }
 
     if (!m_view.has_value()) {
+        withdrawLocalDraft();
         m_body->renderThreads({});
         m_editing.reset();
         m_editingRevision.reset();
@@ -1147,6 +1282,7 @@ void ConversationPane::renderBody()
         threads.append(thread);
     }
 
+    refreshRemoteDrafts();
     m_body->renderThreads(threads);
 
     // One editor. `startEditing` closes the others, so restoring more than one
@@ -1154,8 +1290,10 @@ void ConversationPane::renderBody()
     if (draft.kind == OpenDraft::Kind::Edit) {
         if (m_body->startEditing(draft.id)) {
             m_body->setEditingText(draft.text);
+            m_body->setEditingCursor(draft.cursor);
             m_editing = draft.id;
         } else {
+            withdrawLocalDraft();
             m_editing.reset();
             m_editingRevision.reset();
             m_adoptEditingRevision = false;
@@ -1257,6 +1395,7 @@ void ConversationPane::showNothing()
     // An open editor goes with the page. Its text belongs to a view that is closing, and
     // left open it would reappear attached to whatever block took that row — the same
     // class of bug as a pending block belonging to a conversation that has gone.
+    withdrawLocalDraft();
     m_body->cancelEditing();
     m_body->cancelReplying();
     m_body->cancelInserting();
