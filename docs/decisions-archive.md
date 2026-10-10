@@ -2405,3 +2405,47 @@ foundation 32. Release was not rebuilt.
 
 What this does not do: T-303, painting the preview. T-304, committing it on
 pause. The stage-3 gate is still open.
+
+## 2026-10-10 — T-406 planning: collabtext caught up; Wave's own seams must catch up too
+
+The clean collabtext `feat/fuguemax-placement` revision `f266e7f` is not the
+engine appraised on October 4. A fresh installed Core consumer gate passed its
+strict Wave-shaped and independent Markdown probes (16/16 and 4/4), and five
+focused Debug test targets passed. Scoped position tokens, typed text apply
+outcomes, an external pin registry, repaired insertion order and durability
+tests are present. The first consumer-gate attempt failed only because ccache
+tried to write in the read-only collabtext worktree; moving its cache under
+`/tmp` let the same gate pass. The dated appraisal records the exact evidence
+and limits. No Wave source or collabtext source was changed by the evaluation.
+
+The old stage-4 queue hid two Wave-side facts. First, `Document` is a test-only
+interface today: the production `ConversationProjection` folds `QString` bodies
+directly. A collabtext-backed implementation could compile and still affect no
+real conversation. Second, a first reply's within-block position has no field
+in `InsertBlock` or `ThreadProjection`, and its void marker cannot be created
+atomically with the thread under the current payload. Neither gap is an engine
+bug. They are missing application contracts and must be repaired before a
+durable delta or precise reply is accepted.
+
+`CTPT/1` has a supported persistence reader; `CTBO/0002` remains alpha
+interchange. Wrapping a delta in Wave's own version byte does not make the
+underlying decoder available for future replay. The roadmap now places an
+archival reader proof before first delta admission and a delta-aware fallback
+reader before deployment. Old accepted event bytes stay untouched. `ReplaceBody`
+remains host-revision-checked, and the host must generate one accepted engine
+transition rather than letting replicas independently convert a string.
+
+ADR 0009 is retained. collabtext's strict attachment identifies a text item;
+Wave's reply position identifies a void node. The new task tests the difference
+instead of treating a passing attachment test as a marker implementation. A
+first-reply event must carry both marker creation and thread placement, and the
+pin projection must be derived from accepted Wave history. The current model
+has no thread deletion, so a live reply's pin is not released on block deletion
+or author departure. Physical GC stays disabled while the candidate's G06/G08
+work remains open.
+
+This is a plan, not T-305 acceptance. Stage 3 remains open at T-303. T-305
+still needs its pinned Wave-specific marker, legacy-history, replacement and
+reader probes and a dated ADR 0005 verdict. The new T-407 through T-410 tasks
+make the stage-4 sequence reviewable without changing stage order or choosing a
+library before its integration contract is proved.

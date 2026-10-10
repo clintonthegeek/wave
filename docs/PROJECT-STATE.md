@@ -5,9 +5,11 @@ has never been that — see § Trim at the bottom, which is the one thing here I
 
 ## Current focus
 
-**Stage 3 is open. T-302 is done:** a draft preview is relayed to other readers
-and never written. Next is T-303, painting that preview. 13/13 ctest. Counts
-are a snapshot, not a claim.
+**Stage 3 is open; T-303 remains next.** T-302 relays an unwritten draft preview,
+but remote painting and pause-commit are still outstanding. A 2026-10-10
+collabtext appraisal and T-406 integration plan now spell out the stage-4 gates;
+they do not select an engine or skip the stage-3 gate. 13/13 ctest is the last
+recorded Wave snapshot, not a new test run.
 
 ## Decisions in force
 

@@ -130,13 +130,37 @@ anchors gain an identity inside the block under ADR 0009.
 
 **Gate:** two people edit the same paragraph simultaneously and both edits survive.
 
-**Integration gate:** T-406 specifies versioned deltas, neutral APIs, old-log
-replay, replacement semantics, persistent positions/formatting and fallback.
-ADR 0005's reports cover historical revisions; collabtext reliability-v2 is
-actively delivering the asks. T-305 evaluates a pinned delivered revision.
-Whole-block replacement remains the pre-delta fallback; after delta deployment,
-fallback needs a tested compatibility reader/export path. No engine is chosen
-until that evidence exists, and no engine types escape into the conversation model.
+**Order of work:** pass stage 3 first. T-305 evaluates a clean pinned engine
+revision against Wave's own contract; a passing library suite is useful but
+does not choose the engine. T-406 then amends the protocol and records the
+compatibility decision **before** a ninth operation or delta reader is coded.
+T-407 puts the existing `Document` seam into the production append, ingest,
+rebuild and playback paths; it is currently exercised only by tests. T-408
+proves the installed Core dependency, persistent operation reader, old-log
+conversion and device identity. T-401/T-403 add CRDT text behind the neutral
+seam and through the existing host log and transport. T-404 adds ADR 0009's
+within-block void marker, position projection and pin lifecycle. T-409 owns
+typed formatting. T-410 provides the post-delta fallback reader; T-405 runs
+the real-client convergence and compatibility gate. The dependencies and
+objective checks are in `TASKLIST.md`; the detailed route is
+[`docs/plans/2026-10-10-t406-collabtext-integration.md`](docs/plans/2026-10-10-t406-collabtext-integration.md).
+
+**Cutover rule:** start accepting durable deltas only after the reader and
+fallback path are tested against old logs and new events. `CTPT/1` has a
+persistent-reader commitment; collabtext's current `CTBO/0002` is alpha
+interchange, so a Wave version prefix alone does not make it archival. The
+first reply at a within-block point must atomically create its marker and its
+thread placement in one accepted event. The server still owns authorization,
+sequence assignment and the canonical log. Engine types stay out of the
+conversation model; block order stays out of `IdList`.
+
+**Gate evidence:** two real online clients edit one block simultaneously in
+both delivery orders; both edits survive restart and playback. Old Wave 0.1
+logs replay unchanged, previous clients get a defined `ReplaceBody` outcome,
+reply anchors resolve or detach according to ADR 0009, a rejected delta leaves
+no committed projection, and an older fallback reader still displays accepted
+history. Stage 4 does not claim an offline outgoing queue or physical CRDT
+reclamation.
 
 ## Stage 5 — Local-first and offline
 
@@ -148,6 +172,14 @@ operations upload.
 The server stays responsible for membership and authorisation even though the
 CRDT resolves document concurrency — those are different problems and the CRDT
 does not touch the second one.
+
+Stage 4 already reserves durable producer identities and renders accepted edits
+optimistically. Stage 5 persists the general outgoing queue and makes offline
+editing, restart and reconnect safe across process death. collabtext's
+one-stream `DocumentSession` is reference evidence, not a replacement for the
+server-owned Wave log or the multi-block queue. Physical reclamation remains a
+separate later decision after anchor pins, history, undo and device epochs can
+be certified together.
 
 **Gate:** kill the network, keep editing, reconnect, watch it merge.
 

@@ -476,34 +476,98 @@ empty. Next is stage 3. T-301 and T-302 are done. Next open task is T-303.
   Pause or blur produces one ordinary durable edit event.
 - [ ] **T-305 — Re-evaluate the engine against the collabtext reply.**
   ADR 0005 records the historical evaluation: *no engine chosen*. collabtext's
-  reliability-v2 branch is actively delivering all asks (user update 2026-10-04).
-  Re-run the consumer integration probes against a pinned delivered revision;
-  the branch's existence is not acceptance evidence and old defects are not a
-  verdict on its completed work.
-  *Done when:* ADR 0005 has a dated verdict with evidence.
+  later clean `feat/fuguemax-placement` revision was appraised on 2026-10-10:
+  installed positions and focused engine tests pass, while Wave's void marker,
+  old-log replay, replacement and archival-operation-reader probes remain.
+  Re-run those Wave-specific probes against a pinned delivered revision. Old
+  defects are not a verdict on completed work, and a library test suite is not
+  an acceptance test for Wave's canonical log.
+  *Done when:* ADR 0005 has a dated engine verdict with the pinned SHA and
+  Wave-specific evidence. Do not skip the T-303/T-304 stage-3 gate.
 
 **Stage 3 gate:** you can watch someone type in someone else's document.
 
 ## Stage 4 — CRDT
 
 - [ ] **T-406 — Specify and prove stage-4 compatibility before integration.**
-  Protocol amendment for versioned deltas, neutral Document capabilities,
-  old-log replay, replace-body semantics, positions/formatting and fallback reader.
-  Follow `docs/specs/0003-wave-0.1-evolution-path.md` §2.
-  *Blocks:* T-401, T-403, T-404, T-405.
+  Amend the protocol for `block.apply_delta` with preconditions, host admission,
+  effect, explicit invertibility verdict, canonical bytes and replay. Settle
+  neutral `Document` edit/session APIs, legacy-event conversion, host-only
+  `ReplaceBody` conversion, producer/device identity, the first reply's atomic
+  marker plus thread position, pin projection, formatting semantics, version
+  negotiation and the delta-aware fallback. Add an ADR for the new model choices.
+  Follow `docs/specs/0003-wave-0.1-evolution-path.md` §2 and the
+  [integration plan](docs/plans/2026-10-10-t406-collabtext-integration.md).
+  *Done when:* two independent implementations could validate and replay the
+  amended event, including old logs, without engine types in the protocol; the
+  reader/marker choices have executable fixtures. *Blocks:* all stage-4 code.
+- [ ] **T-407 — Put `Document` on the real projection path.**
+  `WholeDocumentDocument` currently appears only in tests. Make the server,
+  client cache, rebuild and historical cut apply bodies through the neutral
+  `Document` path while retaining the pure structural fold and disposable read
+  projection. Do this before introducing collabtext.
+  *Done when:* the existing stage-2 two-client gate, old-log replay and two
+  playback cuts behave identically, and a test fails if the production path
+  bypasses `Document`. *Blocks:* T-401.
+- [ ] **T-408 — Pin the engine package and archival reader.**
+  Use installed `CollabText::Core` behind an adapter target, with no private
+  headers. Prove a retained reader or supported translation for every operation
+  encoding Wave will write; a `wpos1:` or delta wrapper alone is insufficient.
+  Test deterministic conversion of representative old logs on two fresh
+  replicas, durable producer counters and explicit stream/epoch scope.
+  *Done when:* independent consumer compilation, golden bytes, replay after
+  restart and an upgrade-reader test pass. *Blocks:* durable delta admission.
 - [ ] **T-401 — `Document` backed by `collabtext`.**
-  `Blip.body` becomes a shared document. `ReplaceBody` becomes a compatibility
-  operation applied through the CRDT.
+  One public text-engine facade per block, inside a Wave-owned adapter. Keep
+  block order and threading in the manifest. The adapter materializes bodies
+  for `ConversationSource`, runs in a disposable playback projection, maps
+  typed apply outcomes, and performs the T-406 host-defined conversion of
+  accepted `ReplaceBody` events.
+  *Done when:* old logs and mixed old/new event prefixes give identical visible
+  bodies on server, client cache and playback, with unchanged old event hashes.
 - [-] **T-402 — Block order as `IdList`.** Cancelled by ADR 0006: the manifest
   owns order; concurrent body editing does not require a structural CRDT.
-- [ ] **T-403 — Block text as `Buffer`.**
-- [ ] **T-404 — Anchors upgrade to relative positions.**
-  Block-id anchors resolve locally. No server round-trip, unlike Wave's
-  offset-plus-version anchoring.
-- [ ] **T-405 — Concurrent-edit tests.**
-  Two clients, same block, simultaneous edits — both survive, in both orders.
+- [ ] **T-403 — Admit and render block text deltas.**
+  Implement the neutral local edit path, optimistic overlay, host ACL and trial
+  apply, canonical append, wire relay, cache fold and typed failure handling.
+  Use collabtext's public `CrdtEngine`, not private `Buffer` headers. A deferred
+  or rejected engine operation is never acknowledged as an accepted Wave event.
+  *Done when:* two online clients edit one block through the real window, each
+  sees their own edit immediately, and the host and both caches converge.
+- [ ] **T-404 — Put reply marker identities inside blocks.**
+  The first reply event atomically creates ADR 0009's void marker and the thread
+  position. Persist the position in the derived thread projection; register its
+  durable pin from the accepted Wave event. Do not use an ordinary character as
+  the marker or release its pin when the block is tombstoned.
+  *Done when:* adjacent backspace/delete preserves the marker; a range deletion
+  of the marker yields `Detached`, an insertion before it remains resolved,
+  restart/undo/playback preserve the original token, and a wrong block is stale
+  or gone rather than a fabricated offset.
+- [ ] **T-409 — Implement typed formatting over shared text.**
+  Implement the T-406-specified operation and relative span endpoints,
+  overlap/insertion/deletion rules, serialization and replay behind `Document`;
+  do not treat the unwritten `block_span` table as formatting support.
+  *Done when:* simultaneous text/format edits, undo and historical playback
+  agree on typed nodes across two clients. If the protocol decision defers
+  formatting, record that explicit change to the stage-4 deliverable and gate.
+- [ ] **T-410 — Read post-delta history during fallback.**
+  Supply a delta-aware compatibility reader or a specified export path without
+  rewriting canonical rows. Exercise old client `ReplaceBody` conflicts and
+  operation-version negotiation before enabling delta writes by default.
+  *Done when:* a fallback build displays a conversation containing accepted
+  deltas and a new build replays the same event IDs and history hashes.
+- [ ] **T-405 — Stage-4 concurrent-edit and migration gate.**
+  Two real clients, same block, simultaneous edits in both arrival orders;
+  both survive restart and playback. Include old logs, mixed operations,
+  rejected/deferred batches, ACLs, reply markers, Unicode offsets, historical
+  cuts, crash prefixes and the T-410 fallback reader. Run the real window
+  twice, with the same canonical log and diffed outcomes.
+  *Done when:* the stage-4 deliverable and every T-406 compatibility obligation
+  are demonstrated with executable evidence, not library-only tests.
 
-**Stage 4 gate:** simultaneous edits to one paragraph both land.
+**Stage 4 gate:** simultaneous edits to one paragraph both land after restart;
+old history, replies, playback and fallback still work. No physical CRDT
+reclamation or offline outgoing queue is claimed by this gate.
 
 ## Stage 5 — Local-first
 
