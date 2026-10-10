@@ -841,6 +841,10 @@ void ConversationBody::cancelEditing()
     if (!m_editor)
         return;
 
+    // Deleting a focused editor emits FocusOut. It is a programmatic close,
+    // not the user's blur gesture and must not trigger a pause commit.
+    m_editing.reset();
+
     // Put the label back where it was. Deliberately silent: cancelling is not a
     // submission, so nothing was sent and nothing has to be withdrawn.
     if (m_editorRow && m_editorReplaced) {
@@ -1021,6 +1025,10 @@ QString ConversationBody::editingText() const
 
 bool ConversationBody::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_editor && event->type() == QEvent::FocusOut && m_editing) {
+        Q_EMIT editBlurred(*m_editing);
+        return QWidget::eventFilter(watched, event);
+    }
     // Row clicks, via the property set above. Checked before the editor branch because a
     // click inside the editor is a click on the row too, and must not open a second
     // editor.
@@ -1119,7 +1127,6 @@ bool ConversationBody::eventFilter(QObject *watched, QEvent *event)
     if (isReturn && !(key->modifiers() & Qt::ShiftModifier)) {
         const BlockId block = *m_editing;
         const QString body = m_editor->toPlainText();
-        cancelEditing();
         Q_EMIT editCommitted(block, body);
         return true;
     }

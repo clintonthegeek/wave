@@ -4,9 +4,9 @@
 > are an agent, this is what you read. If you change it, change it here.
 >
 > **State of the world:** see [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md).
-> Stages 0, 1 and 2 passed their gates. The server owns the canonical log, and
+> Stages 0–3 passed their gates. The server owns the canonical log, and
 > the open wave is a document (ADR 0008). A within-block anchor is an identity
-> (ADR 0009). **Next task: T-304.** New here: read
+> (ADR 0009). **Next task: T-305.** New here: read
 > [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
 
 ---

@@ -2499,3 +2499,24 @@ caret restoration and the stale-conflict editor's restored text. A real host
 and two GUI clients showed previews in both directions while the canonical
 event count stayed fixed, and 13/13 ctest targets passed. T-304 still owns
 pause/blur durability and the stage-3 gate.
+
+## 2026-10-10 — T-304: pause commit remains an ordinary event
+
+Stage 3 now crosses the deliberate boundary between provisional rendering
+and durable editing. A 750 ms idle timer or editor blur submits one
+`ReplaceBody` against the revision the editor actually saw. The editor and
+caret remain on screen during the answer; text typed while it is in flight
+waits for the accepted revision before a second submission. A body-edit
+specific writer outcome prevents another operation's answer in the same
+conversation from being mistaken for that pause's answer. The host still
+assigns the revision and canonical sequence; the draft channel still writes
+nothing.
+
+The first blur fixture failed because the offscreen editor did not own Qt
+focus after reopening, so `clearFocus()` could not exercise `FocusOut`. A
+synthetic focus event tests the widget handler; the real two-window test
+checks the pause path, convergence, a fresh cache, non-member isolation and
+offline unsaved text. Enter during an outstanding pause waits for the final
+accepted body; Escape cannot undo an accepted autosave. The full 13-target
+ctest suite passed. Stage 3's gate is complete; T-305 is the next task, and
+the stage-4 engine remains gated rather than chosen.

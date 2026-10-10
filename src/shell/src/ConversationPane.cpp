@@ -34,6 +34,9 @@ QString emptyNotice()
 ConversationPane::ConversationPane(QWidget *parent)
     : QWidget(parent)
 {
+    m_pauseTimer.setSingleShot(true);
+    m_pauseTimer.setInterval(750);
+    connect(&m_pauseTimer, &QTimer::timeout, this, &ConversationPane::flushPauseEdit);
     buildUi();
     showNothing();
 }
@@ -222,7 +225,11 @@ void ConversationPane::buildUi()
     connect(m_body, &ConversationBody::editCommitted, this, &ConversationPane::commitEdit);
     connect(m_body, &ConversationBody::editCancelled, this, &ConversationPane::cancelEdit);
     connect(m_body, &ConversationBody::editingChanged, this,
-            &ConversationPane::publishLocalDraft);
+            &ConversationPane::onEditingChanged);
+    connect(m_body, &ConversationBody::editBlurred, this, [this](const BlockId &block) {
+        if (m_editing == block)
+            flushPauseEdit();
+    });
     connect(m_body, &ConversationBody::replyRequested, this, &ConversationPane::beginReply);
     connect(m_body, &ConversationBody::replyCommitted, this, &ConversationPane::commitReply);
     connect(m_body, &ConversationBody::replyCancelled, this, &ConversationPane::cancelReply);
@@ -261,6 +268,9 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
     if (changed || !newAtHead) {
         withdrawLocalDraft();
         m_remoteDrafts.clear();
+        m_pauseTimer.stop();
+        m_waitingForAcceptedRevision.reset();
+        m_finishOnAccepted = false;
     }
     m_view = std::move(view);
 
@@ -353,6 +363,7 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
             publishLocalDraft(*m_editing, m_body->editingText(), m_body->editingCursor());
         }
     }
+    resumeAfterAcceptedRevision();
 
     // Off the head the document is read-only, before the composer is offered: a
     // `ConversationComposer` with a conversation id is an invitation to append, and an append
@@ -385,6 +396,9 @@ void ConversationPane::setWriter(ConversationWriter *writer)
         return;
 
     withdrawLocalDraft();
+    m_pauseTimer.stop();
+    m_autoSave.reset();
+    m_waitingForAcceptedRevision.reset();
     m_remoteDrafts.clear();
     m_body->setRemoteDrafts({});
     if (m_writer)
@@ -419,7 +433,99 @@ void ConversationPane::setWriter(ConversationWriter *writer)
             m_body->setRemoteDrafts({});
             m_publishedDraft.reset();
         });
+        connect(m_writer, &ConversationWriter::bodyEditResolved, this,
+                &ConversationPane::onAutoEditResolved);
     }
+}
+
+void ConversationPane::onEditingChanged(const BlockId &block, const QString &body, int cursor)
+{
+    publishLocalDraft(block, body, cursor);
+    if (m_editing != block || body == m_lastObservedEditorText)
+        return;
+    m_lastObservedEditorText = body;
+    m_pauseTimer.start(750);
+}
+
+void ConversationPane::flushPauseEdit()
+{
+    if (!m_editing || !m_view || !m_atHead || !m_writer || !m_editingRevision
+        || m_autoSave || m_waitingForAcceptedRevision || m_adoptEditingRevision)
+        return;
+    const QString body = m_body->editingText();
+    if (body == m_lastAcceptedEditorText) {
+        if (m_finishOnAccepted)
+            closeEditAfterSave();
+        return;
+    }
+    if (m_writer->isBusy()) {
+        m_pauseTimer.start(200);
+        return;
+    }
+
+    m_autoSave = AutoSave{m_view->id, *m_editing, *m_editingRevision, body};
+    withdrawLocalDraft();
+    m_writer->replaceBody(m_view->id, *m_editing, *m_editingRevision, body);
+    // A missing transport or actor can reject before it emits an outcome.
+    if (m_autoSave && m_writer->submission() != ConversationWriter::Submission::InFlight)
+        onAutoEditResolved(m_autoSave->conversation, m_autoSave->block,
+                           m_writer->submission(), m_writer->lastWasAStaleRevision());
+}
+
+void ConversationPane::onAutoEditResolved(const ConversationId &conversation, const BlockId &block,
+                                          ConversationWriter::Submission verdict, bool staleRevision)
+{
+    if (!m_autoSave || m_autoSave->conversation != conversation || m_autoSave->block != block)
+        return;
+    const AutoSave sent = *m_autoSave;
+    m_autoSave.reset();
+    if (!m_view || m_view->id != conversation || m_editing != block)
+        return;
+
+    if (verdict == ConversationWriter::Submission::Applied) {
+        m_lastAcceptedEditorText = sent.body;
+        m_waitingForAcceptedRevision = sent.expected;
+        m_composer->reportError(QString());
+        resumeAfterAcceptedRevision();
+        return;
+    }
+
+    m_pauseTimer.stop();
+    m_finishOnAccepted = false;
+    if (staleRevision) {
+        const QString latest = m_body->editingText();
+        presentStaleEdit(block, sent.expected, latest);
+        m_lastObservedEditorText = latest;
+        return;
+    }
+    m_composer->reportError(i18n("This edit has not been saved. Your text remains in the editor."));
+}
+
+void ConversationPane::resumeAfterAcceptedRevision()
+{
+    if (!m_waitingForAcceptedRevision || !m_editing)
+        return;
+    const auto current = revisionFor(*m_editing);
+    if (!current || current->value <= m_waitingForAcceptedRevision->value)
+        return;
+    m_editingRevision = current;
+    m_waitingForAcceptedRevision.reset();
+    if (m_body->editingText() != m_lastAcceptedEditorText)
+        QMetaObject::invokeMethod(this, [this] { flushPauseEdit(); }, Qt::QueuedConnection);
+    else if (m_finishOnAccepted)
+        closeEditAfterSave();
+}
+
+void ConversationPane::closeEditAfterSave()
+{
+    withdrawLocalDraft();
+    m_pauseTimer.stop();
+    m_body->cancelEditing();
+    m_editing.reset();
+    m_editingRevision.reset();
+    m_finishOnAccepted = false;
+    m_lastAcceptedEditorText.clear();
+    m_lastObservedEditorText.clear();
 }
 
 void ConversationPane::publishLocalDraft(const BlockId &block, const QString &body, int cursor)
@@ -675,6 +781,11 @@ void ConversationPane::beginEditing(const BlockId &block)
 
     m_editing = block;
     m_editingRevision = revision;
+    m_pauseTimer.stop();
+    m_waitingForAcceptedRevision.reset();
+    m_finishOnAccepted = false;
+    m_lastAcceptedEditorText = m_body->editingText();
+    m_lastObservedEditorText = m_lastAcceptedEditorText;
     publishLocalDraft(block, m_body->editingText(), m_body->editingCursor());
     m_composer->reportError(QString());
 }
@@ -682,6 +793,13 @@ void ConversationPane::beginEditing(const BlockId &block)
 void ConversationPane::cancelEdit(const BlockId &)
 {
     withdrawLocalDraft();
+    m_pauseTimer.stop();
+    if (m_autoSave)
+        m_composer->reportError(i18n("An edit already sent to the host may still be saved."));
+    m_waitingForAcceptedRevision.reset();
+    m_finishOnAccepted = false;
+    m_lastAcceptedEditorText.clear();
+    m_lastObservedEditorText.clear();
     m_editing.reset();
     m_editingRevision.reset();
     m_adoptEditingRevision = false;
@@ -692,7 +810,25 @@ void ConversationPane::commitEdit(const BlockId &block, const QString &body)
     if (!m_atHead)
         return;
 
+    if (m_editing == block && (m_autoSave || m_waitingForAcceptedRevision)) {
+        // Enter while a pause edit is in flight asks to finish after that
+        // answer. Keep the editor and its text until the host's revision is
+        // known; sending now would submit against the old revision.
+        m_finishOnAccepted = true;
+        m_pauseTimer.stop();
+        resumeAfterAcceptedRevision();
+        return;
+    }
+    if (m_editing == block && body == m_lastAcceptedEditorText) {
+        closeEditAfterSave();
+        return;
+    }
+
     withdrawLocalDraft();
+    m_pauseTimer.stop();
+    m_body->cancelEditing();
+    m_lastAcceptedEditorText.clear();
+    m_lastObservedEditorText.clear();
 
     const std::optional<Revision> revision = m_editingRevision;
     const std::optional<ConversationId> conversation = m_view.has_value()
@@ -1221,6 +1357,7 @@ void ConversationPane::renderBody()
 
     if (!m_view.has_value()) {
         withdrawLocalDraft();
+        m_pauseTimer.stop();
         m_body->renderThreads({});
         m_editing.reset();
         m_editingRevision.reset();
@@ -1294,6 +1431,7 @@ void ConversationPane::renderBody()
             m_editing = draft.id;
         } else {
             withdrawLocalDraft();
+            m_pauseTimer.stop();
             m_editing.reset();
             m_editingRevision.reset();
             m_adoptEditingRevision = false;
@@ -1396,6 +1534,7 @@ void ConversationPane::showNothing()
     // left open it would reappear attached to whatever block took that row — the same
     // class of bug as a pending block belonging to a conversation that has gone.
     withdrawLocalDraft();
+    m_pauseTimer.stop();
     m_body->cancelEditing();
     m_body->cancelReplying();
     m_body->cancelInserting();

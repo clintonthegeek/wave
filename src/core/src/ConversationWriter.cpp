@@ -180,7 +180,10 @@ ConversationWriter::Submission ConversationWriter::submitOne(const ConversationI
     // Recorded *before* submitting, because the answer may arrive during `submit` and
     // the dispatcher matches on this entry. Recording after would lose the immediate
     // answer.
-    m_pending.insert(batch.batchId, Awaiting{conversation, batch.batchId});
+    const auto *edit = std::get_if<ReplaceBody>(&operation);
+    m_pending.insert(batch.batchId,
+                     Awaiting{conversation, batch.batchId,
+                              edit ? std::optional<BlockId>(edit->block) : std::nullopt});
 
     ++m_inFlight;
     m_transport->submit(batch);
@@ -209,9 +212,12 @@ void ConversationWriter::onBatchResolved(const ConversationId &conversation,
     if (it == m_pending.end())
         return; // Not ours. A different writer, or a retry we already answered.
 
+    const std::optional<BlockId> editBlock = it->bodyEditBlock;
     const ConversationWriter::Submission verdict = judge(outcomes, m_error, m_lastWasStaleRevision);
     m_pending.erase(it);
     m_lastAnswer = verdict;
+    if (editBlock)
+        Q_EMIT bodyEditResolved(conversation, *editBlock, verdict, m_lastWasStaleRevision);
 
     if (verdict == Submission::Applied) {
         m_error.clear();

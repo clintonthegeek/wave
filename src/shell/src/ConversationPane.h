@@ -2,6 +2,7 @@
 #pragma once
 
 #include "wave/ConversationSource.h"
+#include "wave/ConversationWriter.h"
 #include "wave/WaveTransport.h"
 
 #include "ConversationBody.h"
@@ -10,6 +11,7 @@
 
 #include <QWidget>
 #include <QHash>
+#include <QTimer>
 
 class QLabel;
 class QLineEdit;
@@ -321,6 +323,26 @@ private:
     void onRemoteWithdraw(const Actor &author, const ConversationId &conversation,
                           const BlockId &block);
     void refreshRemoteDrafts();
+
+    struct AutoSave
+    {
+        ConversationId conversation;
+        BlockId block;
+        Revision expected;
+        QString body;
+    };
+    QTimer m_pauseTimer;
+    std::optional<AutoSave> m_autoSave;
+    std::optional<Revision> m_waitingForAcceptedRevision;
+    QString m_lastAcceptedEditorText;
+    QString m_lastObservedEditorText;
+    bool m_finishOnAccepted = false;
+    void onEditingChanged(const BlockId &block, const QString &body, int cursor);
+    void flushPauseEdit();
+    void onAutoEditResolved(const ConversationId &conversation, const BlockId &block,
+                            ConversationWriter::Submission verdict, bool staleRevision);
+    void resumeAfterAcceptedRevision();
+    void closeEditAfterSave();
 
     /// The revision of the block being edited, as last read.
     ///

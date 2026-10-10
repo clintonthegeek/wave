@@ -37,10 +37,13 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-Stages 0–2 passed their gates. Stage 3 is open at **T-304**: T-303 now paints
-ephemeral drafts in two real windows, and T-304 adds commit on pause.
+Stages 0–3 passed their gates. **T-305 is next:** re-evaluate a pinned
+collabtext revision against Wave's own stage-4 contracts. T-303 paints drafts
+in two real windows and T-304 commits on pause or blur.
 Use the short [current state](PROJECT-STATE.md), the [task queue](../TASKLIST.md)
-and the [stage-3 plan](plans/2026-10-10-stage3-live-typing.md) for today's work.
+and the [stage-4 plan](plans/2026-10-10-t406-collabtext-integration.md) for
+the next phase. The [stage-3 plan](plans/2026-10-10-stage3-live-typing.md)
+records the completed gate.
 The paragraphs and dated reports elsewhere describe past milestones, not new
 instructions.
 

@@ -38,6 +38,8 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QEventLoop>
+#include <QFocusEvent>
 #include <QIcon>
 #include <QImage>
 #include <QItemSelectionModel>
@@ -53,6 +55,7 @@
 #include <QPixmap>
 #include <QStyleOptionViewItem>
 #include <QToolButton>
+#include <QTimer>
 
 #include <type_traits>
 #include <QVBoxLayout>
@@ -162,6 +165,11 @@ public:
     void withdrawRemote(const Actor &author, const ConversationId &conversation, const BlockId &block)
     {
         Q_EMIT draftWithdrawn(author, conversation, block);
+    }
+    void resolveLast(const QList<OperationOutcome> &outcomes)
+    {
+        const OperationBatch &batch = submittedBatches.last();
+        Q_EMIT batchResolved(batch.conversation, batch.batchId, outcomes);
     }
     ConnectionState connectionState() const override { return ConnectionState::Online; }
     bool isOffline() const override { return false; }
@@ -611,6 +619,11 @@ private Q_SLOTS:
     void aRejectedEditLeavesThePaneShowingWhatTheHostHolds();
     void localEditorPublishesAndWithdrawsAProvisionalDraft();
     void remoteDraftPaintsBesideCommittedTextAndCleansUp();
+    void aPauseCommitsOnceAndEnterDoesNotDuplicateIt();
+    void typingDuringAnInFlightPauseUsesTheAcknowledgedRevision();
+    void blurFlushesAndEscapeCannotUndoAnAcceptedPause();
+    void aStalePauseKeepsLaterKeystrokesWithoutRetrying();
+    void enterDuringAnInFlightPauseFinishesAfterTheSecondAnswer();
 
 // --- rendering blocks, T-103 ---
     void rendersEveryBlockInManifestOrder();
@@ -1900,6 +1913,194 @@ void TestShell::remoteDraftPaintsBesideCommittedTextAndCleansUp()
     shell.source.announceContentChange(id);
     QVERIFY2(window->conversationPane()->body()->renderedDraftsFor(block).isEmpty(),
              "playback showed an ephemeral draft that has no historical event");
+}
+
+void TestShell::aPauseCommitsOnceAndEnterDoesNotDuplicateIt()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    const BlockId block = ScriptedSource::makeBlock(0, QString()).id;
+    shell.source.setConversations({summary(QStringLiteral("1"), QStringLiteral("Pause"),
+                                           {QStringLiteral("clinton@waves.local")}, Seq{9}, false)});
+    shell.source.setContent(id, {QStringLiteral("before")});
+    window->show();
+    window->openConversationIn(ConversationId{id});
+    window->conversationPane()->beginEditing(block);
+    auto *editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(
+        QStringLiteral("blockEditor"));
+    QVERIFY2(editor != nullptr, "the pause test did not open a real block editor");
+    QTest::keyClicks(editor, QStringLiteral("after"));
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "the pause editor committed before its idle interval elapsed");
+    QTRY_VERIFY_WITH_TIMEOUT(shell.transport.submittedBatches.size() == 1, 2500);
+    const auto *edit = std::get_if<ReplaceBody>(&shell.transport.submittedBatches.first().operations.first());
+    QVERIFY2(edit != nullptr && edit->body == QStringLiteral("after"),
+             "the pause did not submit one ordinary ReplaceBody with the latest text");
+    QCOMPARE(edit->expectedRevision, FirstRevision);
+    QVERIFY2(window->conversationPane()->editingBlock() == block,
+             "an accepted pause closed the editor while the user was still typing");
+
+    shell.source.advanceRevision(id, block, Revision{2});
+    shell.source.mutableView(id).threads[0].blocks[0].body = QStringLiteral("after");
+    shell.source.announceContentChange(id);
+    editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
+    QVERIFY2(editor != nullptr, "the accepted revision refresh lost the open editor");
+    QTest::keyClick(editor, Qt::Key_Return);
+    QVERIFY2(!window->conversationPane()->editingBlock().has_value(),
+             "Enter after autosave did not close the editor");
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+}
+
+void TestShell::typingDuringAnInFlightPauseUsesTheAcknowledgedRevision()
+{
+    WritableShell shell;
+    shell.transport.answerAtAll = false;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    const BlockId block = ScriptedSource::makeBlock(0, QString()).id;
+    shell.source.setConversations({summary(QStringLiteral("1"), QStringLiteral("Pending pause"),
+                                           {QStringLiteral("clinton@waves.local")}, Seq{9}, false)});
+    shell.source.setContent(id, {QStringLiteral("before")});
+    window->show();
+    window->openConversationIn(ConversationId{id});
+    window->conversationPane()->beginEditing(block);
+    auto *editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(
+        QStringLiteral("blockEditor"));
+    QVERIFY2(editor != nullptr, "the in-flight pause test did not open an editor");
+    QTest::keyClicks(editor, QStringLiteral("first"));
+    QTRY_VERIFY_WITH_TIMEOUT(shell.transport.submittedBatches.size() == 1, 2500);
+    QTest::keyClicks(editor, QStringLiteral(" plus"));
+    QCOMPARE(editor->toPlainText(), QStringLiteral("first plus"));
+
+    QEventLoop interval;
+    QTimer::singleShot(850, &interval, &QEventLoop::quit);
+    interval.exec();
+    QVERIFY2(shell.transport.submittedBatches.size() == 1,
+             "typing during an in-flight pause submitted a second edit against the stale revision");
+    shell.transport.resolveLast({Applied{Seq{10}}});
+    shell.source.advanceRevision(id, block, Revision{2});
+    shell.source.mutableView(id).threads[0].blocks[0].body = QStringLiteral("first");
+    shell.source.announceContentChange(id);
+    QTRY_VERIFY_WITH_TIMEOUT(shell.transport.submittedBatches.size() == 2, 2500);
+    const auto *second = std::get_if<ReplaceBody>(&shell.transport.submittedBatches.last().operations.first());
+    QVERIFY2(second != nullptr && second->body == QStringLiteral("first plus"),
+             "keystrokes made during the first flight were lost or sent as the wrong body");
+    QCOMPARE(second->expectedRevision, Revision{2});
+    QVERIFY2(window->conversationPane()->body()->editingText() == QStringLiteral("first plus"),
+             "the pending edit refresh discarded the still-open user's text");
+}
+
+void TestShell::blurFlushesAndEscapeCannotUndoAnAcceptedPause()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    const BlockId block = ScriptedSource::makeBlock(0, QString()).id;
+    shell.source.setConversations({summary(QStringLiteral("1"), QStringLiteral("Blur"),
+                                           {QStringLiteral("clinton@waves.local")}, Seq{9}, false)});
+    shell.source.setContent(id, {QStringLiteral("before")});
+    window->show();
+    window->openConversationIn(ConversationId{id});
+    window->conversationPane()->beginEditing(block);
+    auto *editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(
+        QStringLiteral("blockEditor"));
+    QVERIFY2(editor != nullptr, "the blur test did not open an editor");
+    QTest::keyClicks(editor, QStringLiteral("discard"));
+    QTest::keyClick(editor, Qt::Key_Escape);
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "Escape before pause saved text the user discarded");
+
+    window->conversationPane()->beginEditing(block);
+    editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
+    QVERIFY2(editor != nullptr, "the editor did not reopen after Escape");
+    QTest::keyClicks(editor, QStringLiteral("saved"));
+    QFocusEvent blur(QEvent::FocusOut, Qt::OtherFocusReason);
+    QCoreApplication::sendEvent(editor, &blur);
+    QTRY_VERIFY_WITH_TIMEOUT(shell.transport.submittedBatches.size() == 1, 500);
+    shell.source.advanceRevision(id, block, Revision{2});
+    shell.source.mutableView(id).threads[0].blocks[0].body = QStringLiteral("saved");
+    shell.source.announceContentChange(id);
+    editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
+    QVERIFY2(editor != nullptr, "the accepted blur edit closed the editor before Escape");
+    QTest::keyClick(editor, Qt::Key_Escape);
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+    QCOMPARE(window->conversationPane()->displayedBody(block), QStringLiteral("saved"));
+}
+
+void TestShell::aStalePauseKeepsLaterKeystrokesWithoutRetrying()
+{
+    WritableShell shell;
+    shell.transport.answerAtAll = false;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    const BlockId block = ScriptedSource::makeBlock(0, QString()).id;
+    shell.source.setConversations({summary(QStringLiteral("1"), QStringLiteral("Conflict pause"),
+                                           {QStringLiteral("clinton@waves.local")}, Seq{9}, false)});
+    shell.source.setContent(id, {QStringLiteral("before")});
+    window->show();
+    window->openConversationIn(ConversationId{id});
+    window->conversationPane()->beginEditing(block);
+    auto *editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(
+        QStringLiteral("blockEditor"));
+    QVERIFY2(editor != nullptr, "the stale pause test did not open an editor");
+    QTest::keyClicks(editor, QStringLiteral("first"));
+    QTRY_VERIFY_WITH_TIMEOUT(shell.transport.submittedBatches.size() == 1, 2500);
+    QTest::keyClicks(editor, QStringLiteral(" plus"));
+    shell.transport.resolveLast({Rejected{Rejected::Reason::StaleRevision, QStringLiteral("stale")}});
+    QVERIFY2(window->conversationPane()->editingBlock() == block,
+             "a stale pause closed the editor carrying later keystrokes");
+    QCOMPARE(window->conversationPane()->body()->editingText(), QStringLiteral("first plus"));
+    QVERIFY2(window->conversationPane()->composer()->errorText().contains(QStringLiteral("Someone else")),
+             "a stale pause did not use the existing conflict explanation");
+    QEventLoop interval;
+    QTimer::singleShot(850, &interval, &QEventLoop::quit);
+    interval.exec();
+    QVERIFY2(shell.transport.submittedBatches.size() == 1,
+             "a stale pause retried automatically against the revision the host rejected");
+}
+
+void TestShell::enterDuringAnInFlightPauseFinishesAfterTheSecondAnswer()
+{
+    WritableShell shell;
+    shell.transport.answerAtAll = false;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    const BlockId block = ScriptedSource::makeBlock(0, QString()).id;
+    shell.source.setConversations({summary(QStringLiteral("1"), QStringLiteral("Enter pending"),
+                                           {QStringLiteral("clinton@waves.local")}, Seq{9}, false)});
+    shell.source.setContent(id, {QStringLiteral("before")});
+    window->show();
+    window->openConversationIn(ConversationId{id});
+    window->conversationPane()->beginEditing(block);
+    auto *editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(
+        QStringLiteral("blockEditor"));
+    QVERIFY2(editor != nullptr, "the Enter-during-flight test did not open an editor");
+    QTest::keyClicks(editor, QStringLiteral("first"));
+    QTRY_VERIFY_WITH_TIMEOUT(shell.transport.submittedBatches.size() == 1, 2500);
+    QTest::keyClicks(editor, QStringLiteral(" plus"));
+    QTest::keyClick(editor, Qt::Key_Return);
+    QVERIFY2(window->conversationPane()->editingBlock() == block,
+             "Enter discarded later keystrokes before the first pause was answered");
+    QCOMPARE(shell.transport.submittedBatches.size(), 1);
+
+    shell.transport.resolveLast({Applied{Seq{10}}});
+    shell.source.advanceRevision(id, block, Revision{2});
+    shell.source.mutableView(id).threads[0].blocks[0].body = QStringLiteral("first");
+    shell.source.announceContentChange(id);
+    QTRY_VERIFY_WITH_TIMEOUT(shell.transport.submittedBatches.size() == 2, 2500);
+    const auto *second = std::get_if<ReplaceBody>(&shell.transport.submittedBatches.last().operations.first());
+    QVERIFY2(second != nullptr && second->body == QStringLiteral("first plus"),
+             "Enter did not queue the latest body after the first accepted pause");
+    QCOMPARE(second->expectedRevision, Revision{2});
+
+    shell.transport.resolveLast({Applied{Seq{11}}});
+    shell.source.advanceRevision(id, block, Revision{3});
+    shell.source.mutableView(id).threads[0].blocks[0].body = QStringLiteral("first plus");
+    shell.source.announceContentChange(id);
+    QVERIFY2(!window->conversationPane()->editingBlock().has_value(),
+             "the editor remained open after Enter's final queued body was accepted");
+    QCOMPARE(shell.transport.submittedBatches.size(), 2);
 }
 
 void TestShell::theEditorStartsWithTheBlocksOwnText()

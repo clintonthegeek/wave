@@ -1,6 +1,6 @@
 # Stage 3: live typing through the existing seams
 
-**Status:** T-303 complete; T-304 next. **Gate:** two real clients can watch
+**Status:** stage-3 gate passed 2026-10-10. **Gate:** two real clients can watch
 one another edit a shared paragraph, and a pause or blur leaves one durable edit.
 This plan implements [ROADMAP stage 3](../../ROADMAP.md#stage-3--the-illusion-of-live-typing)
 under [protocol §9.4](../specs/0001-wave-0.1-protocol.md#94-draft-preview),
@@ -8,14 +8,14 @@ under [protocol §9.4](../specs/0001-wave-0.1-protocol.md#94-draft-preview),
 [ADR 0009](../adr/0009-anchor-identity-detaches-onto-the-block.md).
 `TASKLIST.md` owns status. No CRDT or new operation belongs in this stage.
 
-## Starting facts and entry points
+## Starting facts before T-303 (historical)
 
 - T-302 already added `WaveTransport::publishDraft` / `withdrawDraft` and the
   `draftPreviewed` / `draftWithdrawn` signals. The host authenticates the author,
   enforces read ACLs, throttles within 100 ms and withdraws on session exit.
   Read `src/core/include/wave/WaveTransport.h`, the wire implementation and
   `src/tests/tst_socket.cpp` before changing the transport.
-- The shell currently calls none of those methods or signals. Its existing
+- At plan creation, the shell called none of those methods or signals. Its
   `QPlainTextEdit` is made in `ConversationBody::startEditing`; `ConversationPane`
   knows the conversation, base revision, writer and head/playback state.
   `ConversationPane::commitEdit` is the current Enter path.
@@ -23,9 +23,9 @@ under [protocol §9.4](../specs/0001-wave-0.1-protocol.md#94-draft-preview),
   links Core and Widgets, never Store or wire. Add a small transport-neutral
   draft interface at this boundary if needed. Do not inject a WebSocket class
   into a widget or make `ConversationSource` mutable.
-- `ConversationPane::renderBody` rebuilds rows and restores an open editor's
-  text, but currently loses its caret. Account for this before live preview or
-  pause commits trigger more refreshes.
+- `ConversationPane::renderBody` rebuilt rows and restored an open editor's
+  text, but lost its caret then. T-303 added caret restoration before live
+  preview and pause commits increased refreshes.
 
 ## T-303: publish and paint provisional edits
 
@@ -120,4 +120,28 @@ Clinton's provisional text and caret in Sam's window, then Sam's in Clinton's;
 the host event count stayed fixed until a durable edit. The captures at
 `/tmp/wave-t303-sam.png` and `/tmp/wave-t303-clinton.png` were inspected. The
 first paint was too faint; palette text and an accent border corrected it.
-Pause/blur commit and the full stage-3 gate remain T-304.
+At that handoff, pause/blur commit and the full stage-3 gate remained T-304.
+
+## T-304 and stage-3 gate completion, 2026-10-10
+
+The block editor now submits an ordinary `ReplaceBody` after 750 ms of idle
+typing or on blur. A dedicated body-edit answer at `ConversationWriter` keeps
+an autosave from consuming an unrelated operation's result. The editor remains
+open while one edit is in flight; further text waits for the host's revision
+before the next submission. Enter finishes after any outstanding edit, Escape
+discards only unaccepted text, and a stale or offline result retains the text
+with an explicit explanation. The preview is withdrawn when a durable edit is
+submitted.
+
+Focused shell tests covered pause, blur, Enter before and after autosave,
+Escape before and after, later typing during a flight, stale rejection and
+caret preservation. The real-host `tst_optimistic` path used two independent
+GUI clients and caches. Each client showed the other's named preview before
+the host log advanced; each pause added exactly one event, both clients
+converged, and a fresh cache replayed only the final committed paragraph.
+A third authenticated non-member received no preview and no history. A
+disconnected editor retained its unsaved words and reported their state.
+`/tmp/wave-t304-fresh.png` was captured and inspected beside the two earlier
+preview captures. The full offscreen suite passed 13/13 targets after the
+final change. `cmake --preset release` configured and
+`CCACHE_DIR=/tmp/wave-ccache cmake --build --preset release -j 10` passed.

@@ -259,6 +259,13 @@ Q_SIGNALS:
     /// that submission, because the immediate path reports through `submission()`.
     void submissionFailed(const Wave::ConversationId &conversation, const QString &reason);
 
+    /// A ReplaceBody answer, including synchronous LocalTransport answers.
+    /// Separate from the generic signal so an editor keeping text open during
+    /// autosave can match its own block instead of consuming another operation's
+    /// answer in the same conversation.
+    void bodyEditResolved(const Wave::ConversationId &conversation, const Wave::BlockId &block,
+                          Submission verdict, bool staleRevision);
+
     void draftPreviewed(const Wave::Actor &author, const Wave::DraftPreview &draft);
     void draftWithdrawn(const Wave::Actor &author, const Wave::ConversationId &conversation,
                         const Wave::BlockId &block);
@@ -280,14 +287,15 @@ private:
 
     /// One submission whose answer has not arrived.
     ///
-    /// Only the identity is kept. The operation itself is deliberately *not*: the
-    /// caller holds its optimistic copy, and a second copy here would be a second
-    /// account of what was submitted — the confusion T-104's tests had to be careful
-    /// about, in the one place it is cheapest to avoid.
+    /// Only submission identity and an optional edited block id are kept. The
+    /// operation body is deliberately *not*: the caller holds its optimistic
+    /// copy. The block id routes a pause answer to the editor that owns it;
+    /// storing a second body here would create competing accounts of the edit.
     struct Awaiting
     {
         ConversationId conversation;
         QString batchId;
+        std::optional<BlockId> bodyEditBlock;
     };
 
     /// Dispatches `batchResolved` for a submission this writer made.

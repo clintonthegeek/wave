@@ -448,7 +448,8 @@ never passed it and is gone.
 **Stage 2 gate: PASSED 2026-10-06.** Two windows, one shared conversation, edits both ways,
 against a real `wave.db`, driven twice and diffed. The transcript is in the archive. T-205,
 the gate's crude conflict, is done. T-206 and T-207 are done. Stage 2's queue is
-empty. Next is stage 3. T-301–T-303 are done. Next open task is T-304.
+empty. Stage 3 passed its gate on 2026-10-10; T-301–T-304 are done. Next open
+task is T-305, the pinned Wave-specific collabtext re-evaluation.
 
 ## Stage 3 — Live typing illusion
 
@@ -484,7 +485,7 @@ empty. Next is stage 3. T-301–T-303 are done. Next open task is T-304.
   oversized text are handled. `tst_shell` and a real two-client
   `tst_optimistic` path passed; 13/13 ctest targets passed, and both window
   captures were inspected. The host log did not advance while typing.
-- [ ] **T-304 — Commit on pause.**
+- [x] **T-304 — Commit on pause.**
   Pause or blur submits one ordinary `ReplaceBody` event for a typing burst;
   preserve text and caret while the host replies, serialize in-flight edits,
   and keep the T-205 conflict path. Follow the
@@ -492,6 +493,12 @@ empty. Next is stage 3. T-301–T-303 are done. Next open task is T-304.
   *Done when:* pause, blur, Enter, Escape, continued typing, stale revision and
   disconnect pass focused tests, and the two-client stage-3 gate shows one
   durable event per pause burst.
+  *Done 2026-10-10:* a 750 ms idle interval and blur submit `ReplaceBody`;
+  the editor keeps text and caret while awaiting the host. A second burst
+  waits for the accepted revision; stale/offline answers retain text and report
+  the problem. Enter during a flight finishes after the final answer; Escape
+  cannot reverse an accepted event. Focused tests and the real two-client gate
+  passed, including a fresh client and a non-member. 13/13 ctest targets pass.
 - [ ] **T-305 — Re-evaluate the engine against the collabtext reply.**
   ADR 0005 records the historical evaluation: *no engine chosen*. collabtext's
   later clean `feat/fuguemax-placement` revision was appraised on 2026-10-10:
@@ -503,10 +510,11 @@ empty. Next is stage 3. T-301–T-303 are done. Next open task is T-304.
   *Done when:* ADR 0005 has a dated engine verdict with the pinned SHA and
   Wave-specific evidence. Do not skip the T-303/T-304 stage-3 gate.
 
-**Stage 3 gate:** two real clients can watch each other type in the shared
-document before commit; a pause/blur converges to one durable edit, and a new
-client sees only the committed body. Capture the visible result and inspect
-the host log as in the stage-3 plan.
+**Stage 3 gate: PASSED 2026-10-10.** Two real clients watched each other type
+before commit; each pause appended one ordinary durable edit, both caches
+converged, and a fresh client showed only the committed body. A third,
+non-member client received no preview or history. Window captures and host
+event counts were inspected; see the stage-3 plan's completion footer.
 
 ## Stage 4 — CRDT
 

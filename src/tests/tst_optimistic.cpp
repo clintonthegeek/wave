@@ -486,16 +486,30 @@ void tst_optimistic::aRemoteDraftIsVisibleInTwoRealWindowsWithoutAnEvent()
     QVERIFY2(hostWriter()->appendToRoot(wave, QStringLiteral("Committed paragraph")).has_value(),
              "the host could not seed the block both clients will edit");
 
+    const Actor carol{QStringLiteral("carol@waves.local")};
+    const QString carolPassword = QStringLiteral("carol-password");
+    QVERIFY2(m_users->createUser(carol, QStringLiteral("Carol"), carolPassword).has_value(),
+             "the non-member account could not be provisioned for the ACL gate");
+
     Client clinton(QDir(m_dir.path()).filePath(QStringLiteral("draft-client-c")), kClinton,
                    kClintonPassword, m_port);
     Client sam(QDir(m_dir.path()).filePath(QStringLiteral("draft-client-s")), kSam,
                kSamPassword, m_port);
+    Client outsider(QDir(m_dir.path()).filePath(QStringLiteral("draft-client-outsider")), carol,
+                    carolPassword, m_port);
+    QObject outsiderGuard;
+    int outsiderPreviews = 0;
+    connect(&outsider.transport, &WaveTransport::draftPreviewed, &outsiderGuard,
+            [&](const Actor &, const DraftPreview &) { ++outsiderPreviews; });
     QVERIFY2(clinton.openedCleanly(), qPrintable(clinton.openProblem));
     QVERIFY2(sam.openedCleanly(), qPrintable(sam.openProblem));
+    QVERIFY2(outsider.openedCleanly(), qPrintable(outsider.openProblem));
     QVERIFY2(clinton.comeOnline(), "clinton's draft window never came online");
     QVERIFY2(sam.comeOnline(), "sam's draft window never came online");
+    QVERIFY2(outsider.comeOnline(), "the non-member test window never came online");
     clinton.cache.watch(wave);
     sam.cache.watch(wave);
+    outsider.cache.watch(wave);
     QVERIFY2(waitFor([&] { return clinton.store.committedSeq(wave).value >= 3
                                   && sam.store.committedSeq(wave).value >= 3; }),
              "one of the draft clients did not catch up to the seeded block");
@@ -545,6 +559,83 @@ void tst_optimistic::aRemoteDraftIsVisibleInTwoRealWindowsWithoutAnEvent()
     QVERIFY2(clinton.window.grab().save(QDir::temp().filePath(QStringLiteral("wave-t303-clinton.png"))),
              "could not capture clinton's real-window remote-draft screenshot");
     QCOMPARE(m_hostStore->eventsAfter(wave, NoSeq).size(), eventsBefore);
+
+    QVERIFY2(waitFor([&] { return m_hostStore->eventsAfter(wave, NoSeq).size() == eventsBefore + 1; }),
+             "sam's pause did not append exactly one ordinary durable edit");
+    QVERIFY2(waitFor([&] {
+                 return clinton.window.conversationPane()->displayedBody(block)
+                            == QStringLiteral("Draft from Sam")
+                        && sam.window.conversationPane()->displayedBody(block)
+                               == QStringLiteral("Draft from Sam")
+                        && clinton.window.conversationPane()->body()->renderedDraftsFor(block).isEmpty();
+             }),
+             "sam's pause did not converge both windows or withdraw the provisional copy");
+
+    clinton.window.conversationPane()->beginEditing(block);
+    clintonEditor = clinton.window.conversationPane()->body()->findChild<QPlainTextEdit *>(
+        QStringLiteral("blockEditor"));
+    QVERIFY2(clintonEditor != nullptr, "clinton could not reopen the committed paragraph");
+    clintonEditor->selectAll();
+    QTest::keyClicks(clintonEditor, QStringLiteral("Final from Clinton"));
+    QVERIFY2(waitFor([&] {
+                 return sam.window.conversationPane()->body()->renderedDraftsFor(block)
+                     == QStringLiteral("clinton typing: Final from Clinton│");
+             }),
+             "sam did not see clinton's second provisional edit before its pause");
+    QCOMPARE(m_hostStore->eventsAfter(wave, NoSeq).size(), eventsBefore + 1);
+    QVERIFY2(waitFor([&] { return m_hostStore->eventsAfter(wave, NoSeq).size() == eventsBefore + 2; }),
+             "clinton's pause did not append exactly one ordinary durable edit");
+    QVERIFY2(waitFor([&] {
+                 return clinton.window.conversationPane()->displayedBody(block)
+                            == QStringLiteral("Final from Clinton")
+                        && sam.window.conversationPane()->displayedBody(block)
+                               == QStringLiteral("Final from Clinton")
+                        && sam.window.conversationPane()->body()->renderedDraftsFor(block).isEmpty();
+             }),
+             "clinton's accepted pause failed to converge the two real windows");
+
+    Client fresh(QDir(m_dir.path()).filePath(QStringLiteral("draft-client-fresh")), kSam,
+                 kSamPassword, m_port);
+    QVERIFY2(fresh.openedCleanly(), qPrintable(fresh.openProblem));
+    QVERIFY2(fresh.comeOnline(), "a fresh client could not connect after the pause commits");
+    fresh.cache.watch(wave);
+    QVERIFY2(waitFor([&] { return fresh.store.committedSeq(wave).value >= eventsBefore + 2; }),
+             "the fresh client did not replay the accepted edits");
+    fresh.window.openConversationIn(wave);
+    QVERIFY2(waitFor([&] {
+                 return fresh.window.conversationPane()->displayedBody(block)
+                     == QStringLiteral("Final from Clinton");
+             }),
+             "the fresh client did not show the durable final body");
+    QVERIFY2(fresh.window.conversationPane()->body()->renderedDraftsFor(block).isEmpty(),
+             "the fresh client received an old ephemeral preview as backlog");
+    QCOMPARE(m_hostStore->eventsAfter(wave, NoSeq).size(), eventsBefore + 2);
+    QCOMPARE(outsiderPreviews, 0);
+    QVERIFY2(!outsider.source.conversation(wave).has_value()
+                 && outsider.store.eventsAfter(wave, NoSeq).isEmpty(),
+             "a non-member cache received content from the private conversation");
+    QVERIFY2(fresh.window.grab().save(QDir::temp().filePath(QStringLiteral("wave-t304-fresh.png"))),
+             "could not capture the fresh client's committed-only window");
+
+    // A lost link cannot turn a pause into a silently accepted edit. Keep the
+    // person's text in the editor and leave the canonical host log untouched.
+    clinton.window.conversationPane()->beginEditing(block);
+    clintonEditor = clinton.window.conversationPane()->body()->findChild<QPlainTextEdit *>(
+        QStringLiteral("blockEditor"));
+    QVERIFY2(clintonEditor != nullptr, "the offline edit could not open its editor");
+    clintonEditor->selectAll();
+    QTest::keyClicks(clintonEditor, QStringLiteral("unsaved offline words"));
+    clinton.transport.disconnectFromHost();
+    QVERIFY2(waitFor([&] { return clinton.transport.isOffline(); }),
+             "the transport did not report the deliberately disconnected link");
+    QVERIFY2(waitFor([&] {
+                 return clinton.window.conversationPane()->composer()->errorText()
+                     .contains(QStringLiteral("not been saved"));
+             }),
+             "an offline pause failed without telling the editor that it was unsaved");
+    QCOMPARE(clinton.window.conversationPane()->body()->editingText(),
+             QStringLiteral("unsaved offline words"));
+    QCOMPARE(m_hostStore->eventsAfter(wave, NoSeq).size(), eventsBefore + 2);
 }
 
 void tst_optimistic::aClientWithNoCacheCatchesUpFromTheHostOnReconnect()

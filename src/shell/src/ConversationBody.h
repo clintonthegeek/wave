@@ -221,9 +221,10 @@ Q_SIGNALS:
 
     /// The user's current block text/caret, not a durable edit.
     void editingChanged(const Wave::BlockId &block, const QString &body, int cursor);
+    void editBlurred(const Wave::BlockId &block);
 
-    /// The user abandoned an edit with Escape. Not an error and not a submission: the
-    /// body was never sent, so nothing is withdrawn.
+    /// The user abandoned text still in the editor with Escape. A previously
+    /// accepted pause edit remains in the log, and an in-flight one may land.
     void editCancelled(const Wave::BlockId &block);
 
     /// The user asked to reply to `block`. The *pane* opens the editor rather than this
