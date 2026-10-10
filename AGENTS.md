@@ -32,38 +32,57 @@ The load-bearing ideas, in order of importance:
 
 ## Read before you work
 
-In this order. Do not skip to the code.
+In this order. Do not skip to the code. Historical handoffs and old appraisal
+reports are evidence of what was true at their date; they do not override the
+current queue, accepted ADRs or binding specs.
 
 | | |
 |---|---|
-| 1 | [`wave-impetus.md`](wave-impetus.md) — the strategy. 486 lines, worth it |
-| 2 | [`ROADMAP.md`](ROADMAP.md) — eight stages and their gates |
-| 3 | [`TASKLIST.md`](TASKLIST.md) — your queue |
-| 4 | [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md) — where we actually are |
-| 5 | The ADR for the area you are touching, in [`docs/adr/`](docs/adr/) |
-| 6 | [`docs/reference-notes/wave-model.md`](docs/reference-notes/wave-model.md) — the distilled model |
+| 1 | [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md) — current stage and next action |
+| 2 | [`TASKLIST.md`](TASKLIST.md) — status and objective completion checks |
+| 3 | [`ROADMAP.md`](ROADMAP.md) — stage order and gates; it wins if the queue disagrees |
+| 4 | [`wave-impetus.md`](wave-impetus.md) — the strategy. Read it once in full |
+| 5 | [`docs/ONBOARDING.md`](docs/ONBOARDING.md) — seams and earned traps |
+| 6 | The accepted ADR, binding spec, and current plan for the task; see [`docs/adr/`](docs/adr/), [`docs/specs/`](docs/specs/), [`docs/plans/`](docs/plans/) |
+| 7 | [`docs/reference-notes/wave-model.md`](docs/reference-notes/wave-model.md) — the distilled source model, when the task concerns conversation structure |
+
+**Source of truth:** `TASKLIST.md` says what is done; `ROADMAP.md` fixes stage
+order; accepted ADRs decide the model; specs define exact behavior; plans name
+the implementation path and tests. If two disagree, do not quietly pick one.
+Locate the later decision, correct the stale document, and record the reason.
+Do not treat a historical report, task evidence paragraph or handoff note as a
+new instruction to repeat finished work.
 
 ## Session ritual
 
 **Starting:**
 
-1. Read `docs/PROJECT-STATE.md` in full. It is under 30 lines on purpose.
+1. Read `docs/PROJECT-STATE.md` in full. Its short current entry is the index,
+   not the archive of lessons.
 2. Read `TASKLIST.md` and find the first `[ ]` task you can do.
 3. Read the ROADMAP section for that task's stage.
-4. Read the ADR that governs it. **ADRs are not advisory.**
+4. Read the governing ADR, spec and current plan. **ADRs are not advisory.**
 5. `git log --oneline -10` and `git status`.
-6. State the situation back and confirm before writing code: "Per PROJECT-STATE we
-   are at stage N; the next open task is T-X; here is what I plan to do. Confirm
-   or redirect?"
+6. State the stage, task, intended change and gate in a brief progress update,
+   then proceed with already authorized work. Ask only when an unresolved model
+   decision or a genuinely irreversible action needs the user's choice. A task
+   line marked `[ ]` is not permission to skip its prerequisites or stage gate.
 
 **Finishing:**
 
-1. Update `TASKLIST.md`: `[ ]` → `[~]` → `[x]`. Never delete a task.
+1. Mark the task `[~]` while implementing it and `[x]` only after its *Done
+   when* evidence passes. Never delete a task. A documentation review does not
+   complete the product task it discusses.
 2. Update `docs/PROJECT-STATE.md` — at most 3 sentences, replacing the previous
    top entry. **Do not regrow this file.**
 3. Append the reasoning to `docs/decisions-archive.md` under a new dated heading.
 4. Commit with a message that names the task ID, e.g. `T-006: fix the inversion arithmetic`.
 5. Push. Every session ends with a push.
+
+**When a gate cannot pass:** keep the task open, record the exact failing
+command or missing decision in the task/plan, and do useful independent work.
+Do not report a library-only test as a Wave user-flow gate, or a green ctest
+run as proof of a window nobody drove.
 
 ## Rules that are not negotiable
 
@@ -119,8 +138,9 @@ under concurrency; do not re-litigate it.
   re-fetchable with `./scripts/fetch-reference.sh`. Only `reference/README.md` is
   tracked.
 - **Do not invent new operations** without a spec entry in
-  `docs/specs/0001-wave-0.1-protocol.md`. The operation set is 6–8 and closed;
-  that is what makes it implementable twice.
+  `docs/specs/0001-wave-0.1-protocol.md`. Wave 0.1 has exactly eight; stage 4
+  proposes a ninth only through T-406's amendment. A closed, specified set is
+  what makes it implementable twice.
 - **Do not skip a stage gate** because the next one looks more interesting. The
   ordering is the argument.
 - **Do not introduce a wave-level grouping object.** One conversation, one

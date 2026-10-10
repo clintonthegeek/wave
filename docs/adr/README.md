@@ -11,7 +11,6 @@ advice.** If your change contradicts one, stop and follow the
 | [0003](0003-crdt-not-ot.md) | CRDT at stage 4, not operational transformation | **superseded by 0004** |
 | [0004](0004-crdt-engine-gated-not-chosen.md) | CRDT engine is gated, not chosen; collabtext pending named fixes | **superseded by 0005** |
 | [0005](0005-crdt-alternatives-rejected.md) | CRDT alternatives rejected; the gate itself needs revisiting | accepted |
-
 | [0006](0006-foundation-contracts.md) | Foundation contracts before stage 1 | accepted |
 | [0007](0007-gui-reads-through-a-conversation-source.md) | The GUI reads through `ConversationSource`, not storage | accepted |
 | [0008](0008-the-open-wave-is-a-document.md) | The open wave is a document | accepted |
@@ -25,7 +24,7 @@ Number is sequential and **never reused**. Filename is
 Superseding does not edit the old record. The old one gains a line at the top:
 
 ```
-**Status:** superseded by [ADR 0007](0007-something-else.md) · **Date:** 2026-10-04
+**Status:** superseded by [ADR 0004](0004-crdt-engine-gated-not-chosen.md) · **Date:** 2026-10-04
 ```
 
 Superseded records stay readable. Knowing what we chose *against*, and why, is

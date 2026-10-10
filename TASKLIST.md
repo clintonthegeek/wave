@@ -471,9 +471,21 @@ empty. Next is stage 3. T-301 and T-302 are done. Next open task is T-303.
   publisher is not echoed. `LocalTransport` has nobody else to tell, and it
   does not write.
 - [ ] **T-303 — Remote draft rendering.**
-  Provisional text and cursor painted with the editor's name beside it.
+  Connect the local block editor to `WaveTransport` draft publication through
+  the Core boundary; paint received text, caret and authenticated editor name
+  beside the committed block. Keep received state ephemeral and clear it on
+  withdraw, revision change, navigation and disconnect. Follow the
+  [stage-3 plan](docs/plans/2026-10-10-stage3-live-typing.md).
+  *Done when:* a two-window run visibly shows the provisional edit before an
+  event exists, and focused GUI/socket tests cover display and cleanup.
 - [ ] **T-304 — Commit on pause.**
-  Pause or blur produces one ordinary durable edit event.
+  Pause or blur submits one ordinary `ReplaceBody` event for a typing burst;
+  preserve text and caret while the host replies, serialize in-flight edits,
+  and keep the T-205 conflict path. Follow the
+  [stage-3 plan](docs/plans/2026-10-10-stage3-live-typing.md).
+  *Done when:* pause, blur, Enter, Escape, continued typing, stale revision and
+  disconnect pass focused tests, and the two-client stage-3 gate shows one
+  durable event per pause burst.
 - [ ] **T-305 — Re-evaluate the engine against the collabtext reply.**
   ADR 0005 records the historical evaluation: *no engine chosen*. collabtext's
   later clean `feat/fuguemax-placement` revision was appraised on 2026-10-10:
@@ -485,7 +497,10 @@ empty. Next is stage 3. T-301 and T-302 are done. Next open task is T-303.
   *Done when:* ADR 0005 has a dated engine verdict with the pinned SHA and
   Wave-specific evidence. Do not skip the T-303/T-304 stage-3 gate.
 
-**Stage 3 gate:** you can watch someone type in someone else's document.
+**Stage 3 gate:** two real clients can watch each other type in the shared
+document before commit; a pause/blur converges to one durable edit, and a new
+client sees only the committed body. Capture the visible result and inspect
+the host log as in the stage-3 plan.
 
 ## Stage 4 — CRDT
 
@@ -571,53 +586,105 @@ reclamation or offline outgoing queue is claimed by this gate.
 
 ## Stage 5 — Local-first
 
+- [ ] **T-500 — Specify offline queue and snapshot recovery.**
+  Before implementation, decide durable producer identity/counters, queue
+  acknowledgements, host rejection, ACL changes, snapshot frontier and crash
+  recovery under the [stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md).
+  *Done when:* binding specs/ADR and executable failure fixtures cover each
+  decision; T-501–T-505 can be implemented without inventing new semantics.
 - [ ] **T-501 — Snapshot cache.**
   Complete conversation snapshots locally. A cache over replay, never a source of
-  truth.
+  truth. *Done when:* a cold offline client opens the last verified frontier,
+  and a corrupt/stale snapshot rebuilds from accepted events.
 - [ ] **T-502 — Outgoing operation queue.**
+  *Done when:* pending edits and reserved counters survive process death; a
+  duplicate send or ack cannot create a second accepted event.
 - [ ] **T-503 — Reconnect and merge.**
+  *Done when:* catch-up precedes upload where required by T-500, and two
+  independently edited clients converge after an outage and restart.
 - [ ] **T-504 — Offline read.**
-  Opening a conversation never touches the network.
+  Opening a conversation never touches the network. *Done when:* the real
+  window opens cached content with the network unavailable and labels pending
+  changes honestly.
 - [ ] **T-505 — Interruption tests.**
-  Kill the network mid-edit, reconnect, assert no lost writes.
+  Kill the network mid-edit, reconnect, assert no lost writes. *Done when:*
+  before/after fsync, between send/ack, rejection and revoked membership cases
+  pass against a real host and two clients.
 
 ## Stage 6 — Sub-conversations
 
+- [ ] **T-600 — Specify private-object lifecycle and visibility.**
+  Settle creation, parent anchor, deletion, invitations, listing, local cache,
+  read/relay ACL and invertibility per the
+  [stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md).
+  *Done when:* an ADR/spec and wire-level fixtures make T-601–T-603 bounded.
 - [ ] **T-601 — `SubConversation` as its own ACL-protected object.**
   Not a hidden block. Anchored into the parent, own participant set, own event log.
   The server must never transmit content to a non-participant.
   *Done when:* a test asserts a non-participant's wire traffic contains no bytes
   of the sub-conversation — not that the client merely failed to render it.
 - [ ] **T-602 — Anchor rendering in the parent.**
+  *Done when:* an authorized parent reader can follow the anchor and an
+  unauthorized reader cannot infer hidden child content or identity.
 - [ ] **T-603 — Participant-set divergence.**
   Parent and sub-conversation participants differ legitimately.
+  *Done when:* Alice/Bob's private reply is absent from Carol's rendered view
+  and actual wire traffic across reconnect and playback.
 
 ## Stage 7 — Federation
 
+- [ ] **T-700 — Specify home authority and provider catch-up.**
+  Settle identity, trust, invitation, invalidation, history frontiers, gaps,
+  idempotency and private-object isolation per the
+  [stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md).
+  *Done when:* binding spec/ADR and two-provider fixtures define T-701–T-706.
 - [ ] **T-701 — `uuid@host` conversation ids.**
+  *Done when:* old local IDs migrate or resolve under an explicit compatibility
+  rule and no provider can impersonate another home's conversation.
 - [ ] **T-702 — Home provider authority.**
-  Authoritative for membership and durable history.
+  Authoritative for membership and durable history. *Done when:* remote submits
+  receive only home-accepted event bytes and sequence numbers.
 - [ ] **T-703 — XMPP identity, discovery, presence, invitations.**
+  *Done when:* one provider can discover another and invite its user with
+  authenticated identities, including refusal and revocation paths.
 - [ ] **T-704 — Invalidation notices.**
   A message carrying only conversation id and version. The receiver then asks for
   events after the version it holds. **No persistence or concurrency protocol is
   squeezed into XMPP stanzas.**
 - [ ] **T-705 — `XmppTransport`.**
   Third implementation of T-003. If it needs conversation-model changes, the
-  boundary is wrong.
+  boundary is wrong. *Done when:* the neutral transport tests pass for the
+  provider route and no substrate type reaches the conversation model.
 - [ ] **T-706 — Cross-provider replication.**
+  *Done when:* two independently run providers converge after concurrent edits,
+  restart and a link outage; a third unauthorized provider gets no history.
 - [ ] **T-707 — Revisit Matrix.**
   Only if project philosophy shifts toward shortest-path-to-federated-deployment.
   Requires a new ADR superseding 0002. Do not do this casually.
 
 ## Stage 8 — The extravagant things
 
+- [ ] **T-800 — Specify selected typed extensions and their gates.**
+  Choose the order and define payload, ACL, replay, inversion and compatibility
+  for each selected feature under the
+  [stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md).
+  *Done when:* each selected T-801–T-805 has a binding spec and runnable gate.
 - [ ] **T-801 — Attachments as typed document nodes.**
+  *Done when:* an authorized attachment survives replay and restart, and an
+  unauthorized reader receives no content or blob reference.
 - [ ] **T-802 — Search over reconstructed state and event history.**
+  *Done when:* rebuilt index results agree with accepted history and respect
+  the same visibility boundary as conversation reads.
 - [ ] **T-803 — Robots as authorised participants.**
+  *Done when:* a robot's accepted events are attributed and authorized by the
+  host under explicit credentials and scopes.
 - [ ] **T-804 — Gadgets as typed embedded documents.**
+  *Done when:* typed state replays and renders across two clients without a
+  canonical HTML blob or cross-client script authority.
 - [ ] **T-805 — Semantic playback.**
   "Next edit", "next contribution", "next participant change".
+  *Done when:* each control lands on the next authorized matching event and
+  the historical document matches ordinary playback at that sequence.
 
 ---
 
@@ -628,5 +695,11 @@ reclamation or offline outgoing queue is claimed by this gate.
   copied to `~/Sync/`. Private repo `github.com/clintonthegeek/wave`, SSH remote.
 - [ ] **T-902 — First dogfood session.**
   Run the stage-1 prototype, use it for real work, write up what was wrong.
-- [ ] **T-903 — Keep `docs/PROJECT-STATE.md` under ~30 lines.**
-  When it regrows, the discipline has slipped.
+- [x] **T-903 — Keep `docs/PROJECT-STATE.md` under ~30 lines.**
+  Done 2026-10-10: short current index; durable traps live in `ONBOARDING.md`,
+  decisions in the archive and detailed routes in plans. Keep it short on each
+  handoff instead of appending a session history.
+- [x] **T-904 — Make the next-stage documentation executable for a fresh agent.**
+  Done 2026-10-10: one authority/reading order, a concrete T-303/T-304 plan,
+  explicit acceptance checks and a current-state index. Historical handoffs
+  and reports are labeled as dated evidence.

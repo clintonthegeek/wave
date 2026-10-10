@@ -13,3 +13,10 @@ belongs here.
 
 A plan that has been executed gets a completion footer: what actually happened,
 and anything discovered that contradicted the plan. Plans are not deleted.
+
+For a task that another agent may pick up cold, name the present implementation,
+the exact code entry points, the governing ADR/spec, the ordered changes, the
+edge cases, and the checks that show the user-visible gate passed. Distinguish
+existing behavior from proposed behavior, and record the command or artifact
+that proved completion. Keep task status in `TASKLIST.md` and the current
+handoff in `PROJECT-STATE.md`; a plan is neither of those.

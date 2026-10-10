@@ -23,9 +23,11 @@ in the code.** The `batch_id` definition, `expected_revision` on an inverse, and
 the cycle-refused-vs-rejected disagreement were all faithfully implemented and all
 wrong. See `docs/decisions-archive.md` 2026-10-04.
 
-These documents are binding, but they were written before anything ran. **When
-code and spec disagree, assume the spec is the bug until proven otherwise**, and
-fix it here rather than working around it. Every correction carries its reasoning
+These documents are binding, but they were written before anything ran. When
+code and spec disagree, investigate with a reproducer and the governing ADR;
+neither side wins merely by existing. If the spec is wrong, record the reason
+and amend it **before** changing code to the corrected behavior. Do not hide a
+conflict behind a local workaround. Every correction carries its reasoning
 inline, so the next reader can see why the sentence changed.
 
 `0002`'s DDL was extracted and executed against a real SQLite rather than read,

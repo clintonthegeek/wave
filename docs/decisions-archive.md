@@ -2449,3 +2449,34 @@ still needs its pinned Wave-specific marker, legacy-history, replacement and
 reader probes and a dated ADR 0005 verdict. The new T-407 through T-410 tasks
 make the stage-4 sequence reviewable without changing stage order or choosing a
 library before its integration contract is proved.
+
+## 2026-10-10 — T-903/T-904: make the current handoff and next task executable
+
+The docs were rich in rationale but gave an unattended agent conflicting
+navigation. `AGENTS.md` and `ONBOARDING.md` had different reading orders;
+`PROJECT-STATE.md` had grown into a second archive; onboarding still opened
+with an obsolete stage-2 status and treated the settled ADR 0009 relocation
+choice as pending. `TASKLIST.md` named T-303 and T-304 without telling an agent
+how to bridge the already-working draft transport to the shell or what would
+prove the visible stage-3 gate. These are workflow defects even when the code
+and accepted decisions are sound.
+
+The short state page now points to one queue and a stage-3 plan. Onboarding
+holds the durable implementation traps and identifies historical handoffs as
+dated evidence. The plan names current code entry points, the transport-neutral
+boundary, draft presentation lifecycle, pause commit edge cases and a real
+two-client acceptance run. T-303 and T-304 remain open: prose and a link do not
+show a user typing in another client's window. T-903 is complete because the
+state page is short again; T-904 is complete because the next agent has a
+bounded, testable route. The plan is guidance under ROADMAP, ADRs and specs,
+and its implementation choices may be refined without an ADR so long as those
+contracts and the stage gate hold.
+
+The audit also found stages 5–8 named mostly by short deliverables. That is
+enough for product direction but not for an agent to invent offline
+acknowledgement semantics, private-object visibility or provider authority.
+T-500, T-600, T-700 and T-800 now require binding contracts before their
+respective implementation queues. A companion stages 5–8 plan states entry
+conditions, build order and real-world gates while leaving undecided payloads
+and interfaces for those contract tasks. This preserves stage sequence and
+gives future agents a place to start without silent architectural decisions.

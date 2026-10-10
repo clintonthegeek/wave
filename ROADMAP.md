@@ -183,6 +183,9 @@ be certified together.
 
 **Gate:** kill the network, keep editing, reconnect, watch it merge.
 
+The queue/snapshot contract and interruption proof are ordered in the
+[stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md#stage-5-local-first-after-an-online-crdt-gate).
+
 At this point the application is considerably nicer than original Wave for
 intermittent connectivity.
 
@@ -198,6 +201,9 @@ The object boundary enforces it; a client-side flag cannot.
 
 **Gate:** Alice invites Bob privately inside a conversation. Carol, also a
 participant, cannot see that it exists — and the server never sent it to her.
+
+The parent/object boundary and wire-level privacy checks are in the
+[stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md#stage-6-private-sub-conversations-as-separate-objects).
 
 ## Stage 7 — Federation
 
@@ -215,6 +221,9 @@ service for events past the version it holds. See `docs/adr/0002-federation-subs
 **Gate:** two independently-run providers, one user on each, one shared
 conversation.
 
+The authority and catch-up contract precedes implementation; see the
+[stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md#stage-7-provider-federation-around-one-home-authority).
+
 ## Stage 8 — The extravagant things
 
 Deliverable, in rough value order:
@@ -227,6 +236,9 @@ Deliverable, in rough value order:
   change" — instead of merely incrementing an event sequence number.
 
 **Gate:** the demo that makes someone say "oh, *that's* what Wave was."
+
+Each extension gets its own typed contract and gate in the
+[stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md#stage-8-typed-extensions-one-at-a-time).
 
 ---
 

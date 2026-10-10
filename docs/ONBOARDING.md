@@ -3,8 +3,9 @@
 You are new to `wave`. This is the shortest path to being useful. It assumes an
 hour, most of it reading.
 
-If you only do one thing: read `wave-impetus.md` (486 lines) and
-[`../ROADMAP.md`](../ROADMAP.md). Everything else is in service of those two.
+Start with [`PROJECT-STATE.md`](PROJECT-STATE.md), then follow
+[`AGENTS.md`](../AGENTS.md)'s reading order. This page explains the architecture
+and the traps; it is not a second task queue.
 
 ---
 
@@ -36,26 +37,12 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-**Stage 0 complete, stage 1 gated, stage 2 started.** The open wave is a document
-(ADR 0008): paragraphs, hover chrome, insert-below, replies that collapse, a quiet line at the
-end of the thread, a participant header that is a face strip, and a wave list that is a
-digest of the newest change each actor may see; Inbox is Done and opening writes nothing.
-Playback is a `ConversationSource` read cut at a sequence, and everything writable is closed
-when the scrubber is off the head. The stage-1 gate passed 2026-10-05 — all seven steps in `ROADMAP.md`,
-one window, offline, against a real `wave.db`, clean under ASan. **Stage 2's first three tasks
-are done:** `waveserver` owns the canonical log and holds users, Argon2id hashes and sessions in
-`server.db`; `wavewire` holds the frame codec and the `WaveTransport` implementation,
-`Server::SocketServer` is the other end of the same sixteen frames, and revisions are assigned by
-the host with no field in which a client could choose one. **T-204 is done.** The client's read
-model is a `LogCache`, `main.cpp` takes `--server`, and `wave-server listen` is the other end.
-The stage-2 gate passed on 2026-10-06: two windows, one shared conversation, edits both ways,
-against a real `wave.db`, driven twice and diffed, clean under ASan. **T-205 is done:** a stale
-revision tells the user and puts their text back in the editor against the reloaded revision.
-**T-206 is done:** a non-member's read is the same refusal as a conversation the server does
-not hold, and that check runs before any history hash is returned. **T-207 is done:** the
-host tells a session which conversations it may read, and subscribe quotes the history
-hash before sending a backlog. **T-301 is done** (ADR 0009). **T-302 is done:**
-a draft preview is relayed and never written. **Next: T-303**, painting it.
+Stages 0–2 passed their gates. Stage 3 is open at **T-303**, wiring the existing
+ephemeral draft transport to the editor and renderer; T-304 adds commit on pause.
+Use the short [current state](PROJECT-STATE.md), the [task queue](../TASKLIST.md)
+and the [stage-3 plan](plans/2026-10-10-stage3-live-typing.md) for today's work.
+The paragraphs and dated reports elsewhere describe past milestones, not new
+instructions.
 
 ```bash
 cmake --preset dev
@@ -63,25 +50,13 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-13/13 targets pass; optimistic 10 + socket 23 + wire 50 + server 18 + event-log 54 + shell 176 +
-store-source 61 + foundation 32 + seams 13 + mainwindow 6 QtTest results, none skipped.
-Dev and release both build. **These counts are a snapshot, not a claim to believe** — a
-previous version of this line listed `event-log` twice, with two different numbers, because
-an edit appended a new list without removing the old one. `ctest` is the authority.
+The last recorded run passed 13/13 ctest targets. That is historical evidence;
+run the suite for the task at hand and inspect the actual GUI for UI work.
 
 ## Reading order
 
-Read in this order. Do not skip to the code — the ordering *is* the argument.
-
-| # | Document | What you get |
-|---|---|---|
-| 1 | [`wave-impetus.md`](../wave-impetus.md) | The strategy. Why Wave and why this order |
-| 2 | [`../ROADMAP.md`](../ROADMAP.md) | Eight stages and their gates |
-| 3 | [`../AGENTS.md`](../AGENTS.md) | The contract: rules, session ritual, conventions |
-| 4 | [`PROJECT-STATE.md`](PROJECT-STATE.md) | Where we actually are, and the known risks |
-| 5 | [`../TASKLIST.md`](../TASKLIST.md) | The queue. Find the first `[ ]` you can do |
-| 6 | The ADR for your area, in [`adr/`](adr/) | Decisions that bind you |
-| 7 | [`reference-notes/wave-model.md`](reference-notes/wave-model.md) | The distilled Wave model, and what we keep |
+Follow the single order in [`AGENTS.md`](../AGENTS.md#read-before-you-work).
+Return here when you need the seam map or a known failure mode.
 
 ### The specifications, once you are writing code
 
@@ -111,9 +86,8 @@ Read in this order. Do not skip to the code — the ordering *is* the argument.
 the stage-4 engine. They are correspondence, not work items — the decision lives in
 ADR 0005. The relocation choice that task created is ADR 0009.
 
-The newest session handoff is
-[`2026-10-05-t114-face-strip.md`](handoff/2026-10-05-t114-face-strip.md): where stage 1
-stands, and what T-114's mutation pass and two-run diff actually found.
+Handoffs are dated observations. Their “next task” lines expire when
+[`TASKLIST.md`](../TASKLIST.md) advances.
 
 ### Reference material
 
@@ -162,9 +136,11 @@ does **not** link `Wave::Store`. `main.cpp` is the only place that opens a datab
 so construction policy stays out of the widget layer and a pane that needed storage
 would not compile — a better diagnostic than a review catching it.
 
-Running it needs an identity: `WAVE_ACTOR=me@example.net ./wave`. Stage 1 has no
-accounts, and read state is keyed by actor, so the program exits with a printed reason
-rather than inventing one. T-201 brings accounts and removes the variable.
+Running a local development client still needs an identity:
+`WAVE_ACTOR=me@example.net ./wave`. For a remote server, pass `--server` (or
+`WAVE_SERVER`) and configure `WAVE_PASSWORD`; `src/app/main.cpp` is the current
+authority for startup arguments. Do not infer that a configured local actor is
+a server-authenticated account.
 
 Read `src/tests/tst_shell.cpp` and then `src/tests/tst_store_source.cpp`. They are
 where T-101 and T-102's real behaviour is, and their comments explain the defects the
@@ -302,28 +278,45 @@ a plain `-l` order drops `applyConversationFilter` and fails at link time.
     segfaulted in a later test because the spilled `this` sat where an earlier `refusals`
     had been. Connect to a `QObject` guard declared after the locals it captures.
 
-These are also summarised in [`PROJECT-STATE.md`](PROJECT-STATE.md) § Carry forward.
+24. **Delivered events must be contiguous.** `EventStore::ingestDelivered`
+    verifies sequence and history hash; T-206 does not provide a gap-repair
+    protocol. A client that misses history must catch up before applying later
+    events, and a test must distinguish the guard that rejected bad input.
+25. **SQL details are contracts.** `Bind.h::bindText` maps a null `QString` to
+    SQL `NULL`; do not collapse it into an empty string. `CREATE TABLE IF NOT
+    EXISTS` is not a migration. A SQLite `ON CONFLICT ... WHERE` condition
+    controls the entire update, not just one column. Test migration and
+    conflict paths against actual SQLite.
+26. **Visibility precedes unread.** Pass the actor's ACL-limited visible
+    sequence to `LocalStore::isUnreadIn`; do not calculate unread from events
+    the actor was not authorized to see. `cacheAdvanced` is emitted after a
+    successful fold, and `LogCache` seeds watched conversations lazily. Check
+    a restart and a freshly subscribed client, not only a warm cache.
+27. **Keep host and pending-state ownership clear.** The host assigns accepted
+    revisions. On refusal or disconnect, a pending reply or edit is withdrawn
+    from the optimistic view without creating a second canonical registry.
+    The local editor must preserve unsent text and explain its state.
 
 ## The open engine question
 
-Stage 4 needs a CRDT. **No engine is chosen.** Four were evaluated by building and
-running them:
+Stage 4 needs a CRDT. **No engine is chosen.** The earlier four-engine comparison
+is historical; the current collabtext appraisal and Wave-side gate are in the
+[dated report](reference-notes/reports/2026-10-10-collabtext-appraisal.md) and
+[T-406 plan](plans/2026-10-10-t406-collabtext-integration.md).
 
 | Engine | Verdict |
 |---|---|
-| collabtext | **Preferred gated candidate.** reliability-v2 actively delivering all asks; re-test a pinned delivered revision |
+| collabtext | **Preferred gated candidate.** A later pinned revision passed focused consumer and engine probes; Wave-specific gates remain |
 | Automerge | Rejected — no affinity; aborts on a wrong-object resolve |
 | yrs | Rejected — deleted referent relocates silently in 400/400 trials |
 | Loro | Rejected — closest call; `abort()`s, and has no C bindings at all |
 
-Those reports describe the revisions evaluated on 2026-10-04. They are not a
-verdict on reliability-v2 when it completes. Our adapter still needs consumer
-tests for affinity, detachment, persistence, decoding and replay.
-
-ADR 0005 records two acceptable fallbacks and makes choosing one a **stage 3**
-task, so it is not decided under stage-4 pressure. The whole-block `ReplaceBody`
-fallback remains viable before delta deployment; after deployment it needs an
-explicit delta-aware reader/export path (ADR 0006 and evolution §2).
+The 2026-10-04 reports do not decide the current candidate. ADR 0009 already
+settled the anchor relocation policy. T-305 must test a pinned engine revision
+against Wave's void marker, old-log replay, replacement and archival reader
+contracts, then record a dated verdict in ADR 0005. The whole-block
+`ReplaceBody` fallback remains viable before delta deployment; after deployment
+it needs a delta-aware reader/export path (ADR 0006 and evolution §2).
 
 ## Getting oriented in the code
 

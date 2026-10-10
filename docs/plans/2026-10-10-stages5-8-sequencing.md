@@ -1,0 +1,105 @@
+# After shared text: stages 5–8
+
+**Status:** direction and decision gates, not permission to skip stages 3–4.
+The [roadmap](../../ROADMAP.md) fixes the order and user-visible gates;
+[`TASKLIST.md`](../../TASKLIST.md) owns task status. This page keeps later
+work executable without pretending that interfaces, event payloads or security
+contracts have already been decided. Each stage starts with the named contract
+task. A later agent writes the binding ADR/spec and a task plan before coding
+new operations, tables, wire messages or published interfaces.
+
+## Stage 5: local-first after an online CRDT gate
+
+**Entry:** stage 4 passed with stable durable delta bytes, producer identity,
+host admission and a fallback reader. The server log stays canonical. A local
+snapshot is a replay cache, and an outgoing operation is a pending request
+until the home host accepts it; do not present a queued item as an accepted
+Wave event with a fabricated global sequence.
+
+**T-500 contract:** specify a durable queue entry's ID, producer counter,
+causal prerequisites, conversation/block scope, ACL assumption, attempt state
+and acknowledgement mapping. Define exactly when a local edit becomes
+replayable after crash, how a rejected edit is shown, how duplicates and
+out-of-order acknowledgements are reconciled, and what happens if membership
+changes while offline. Decide the snapshot frontier and atomic relationship
+between snapshot, queue and producer counter. State the quota and recovery
+policy for an indefinitely offline device. Extend the binding specs and ADRs
+where the accepted model changes.
+
+**Build order:** T-501 snapshot/replay cut, T-502 durable queue and optimistic
+overlay, T-504 offline open from cache, T-503 reconnect/catch-up/upload/merge,
+then T-505 interruption gate. Test an edit before and after queue fsync, a
+crash between send and ack, duplicate delivery, a server rejection, a missing
+event gap, membership revocation, and two offline devices editing one block.
+Restart each side from disk and compare host log plus both visible documents.
+The gate is a real client continuing to edit with the network down and
+converging after reconnection without losing accepted or pending work.
+
+## Stage 6: private sub-conversations as separate objects
+
+**Entry:** stage 5 can persist and resynchronize independent conversations.
+ADR 0001 already reserves stage 6 for this split. A private reply has its own
+identity, participant set and canonical log; the parent holds an anchor to it,
+not its hidden content.
+
+**T-600 contract:** decide the parent anchor event, creation/invitation
+transaction boundary, lifecycle when parent or anchor is deleted, enforcement
+of the hidden existence indicator, and access checks for listing, history, drafts,
+search, unread, snapshots and reconnect. Specify whether an invited actor may
+see any parent context, and how a revoked actor's existing local cache is
+handled. State invertibility and replay for every new operation before coding.
+
+**Build order:** T-601 object and server ACL, T-602 parent rendering through
+authorized reads, T-603 divergent membership and end-to-end proof. Exercise
+Alice and Bob in a private reply under a parent shared with Carol. Capture
+Carol's actual wire traffic and server responses across subscribe, reconnect,
+playback, search and draft relay. Carol must receive neither content nor a
+private-object identifier. A UI flag or
+encrypted-looking payload that the server sends to Carol fails this gate.
+
+## Stage 7: provider federation around one home authority
+
+**Entry:** local operation replay, ACL and private-object isolation work on
+one host. ADR 0002 fixes XMPP's routing role; the home provider remains the
+single authority for admission, membership, sequence and canonical bytes.
+
+**T-700 contract:** specify global identifiers, provider/user authentication,
+home discovery, signed or authenticated forwarding, invitation and revocation,
+replica catch-up by history hash/frontier, gap repair, duplicate/idempotent
+delivery, clock assumptions, and private sub-conversation visibility. Define
+failure behavior for a disconnected home and for an untrusted provider. XMPP
+messages carry invalidation hints, not a second event log or a MUC transcript.
+
+**Build order:** T-701 IDs, T-702 home authority, T-703 XMPP identity and
+invitations, T-704 invalidation/catch-up, T-705 transport implementation,
+T-706 two-provider replication. T-707 is an ADR reconsideration only if the
+project's stated philosophy changes; it is not on the implementation path.
+Gate with two independently run providers, one user at each, one shared
+conversation, concurrent edits, restart and a link outage. Compare canonical
+event bytes and replayed state; verify a third, unauthorized provider receives
+no private history.
+
+## Stage 8: typed extensions one at a time
+
+**Entry:** federation gate passed. Stage 8 is a feature portfolio, not one
+cross-cutting migration. **T-800** first chooses an order and an acceptance
+demo for each selected feature, with a typed payload, ACL, replay, inversion,
+versioning and fallback story. Keep the existing eight-operation Wave 0.1 set
+closed; each new operation needs a spec amendment before implementation.
+
+- **T-801 attachments:** typed node and authorized blob lifecycle, stable
+  reference from the canonical log, replay and garbage-collection policy.
+- **T-802 search:** index as rebuildable projection, with history and ACL
+  filters tested before results are shown.
+- **T-803 robots:** explicit participant identity, credentials, scopes and
+  authored events under the same host admission as humans.
+- **T-804 gadgets:** typed embedded document state and sandboxed rendering;
+  no HTML blob as canonical state.
+- **T-805 semantic playback:** indexes over accepted event kinds and historical
+  cuts, with the same visibility filter as ordinary playback.
+
+For every feature, test a new reader, an old compatible reader or a documented
+upgrade boundary, a restart/rebuild, a historical cut, and a non-member read.
+The stage-8 gate is a real shared-document demo whose selected extension
+survives those checks. Do not mark the whole portfolio complete because one
+demo works.
