@@ -534,17 +534,22 @@ event counts were inspected; see the stage-3 plan's completion footer.
   *Done when:* two independent implementations could validate and replay the
   amended event, including old logs, without engine types in the protocol; the
   reader/marker choices have executable fixtures. *Blocks:* all stage-4 code.
-  *Current evidence:* T-305's installed probe confirms the marker API gap and
-  candidate-local (not archival) CTBO/0002 decoding. An opt-in Wave-linked
-  fixture now appends legacy events to EventStore, closes/reopens it, verifies
-  IDs and history hashes, and proves independent deterministic translation
-  from actual `Canonical::eventId` values. It still does not exercise the
-  production document projection. A maintainer handoff with
-  concrete acceptance traces is prepared at
-  `docs/handoff/collabtext-integration-feedback.md`; its questions now request
-  explicit support status and separate the stage-4 compensation contract from
-  cross-restart local undo metadata. It remains an internal draft; no message
-  has been sent.
+  *Current evidence:* upstream answered the 0.2.0-alpha.2 handoff in candidate
+  `collabtext-wave-core-2026-10-11`, SHA
+  `ffe9875ee35a525f422eff3c1aaee2841f55d962`, package 0.2.0-alpha.3. The public
+  API now has typed zero-width markers, CTBO/0002 and CTPT/1 readers, CTBO/0003
+  and CTPT/2 marker formats, local-history snapshot/restore, and a versioned
+  `ProjectionAllocator`. Wave's relocated installed consumer probe now checks
+  Unicode marker insertion, CTPT round-trip, whole-body text removal, identity
+  detachment and compensating restoration, plus literal CTBO/0002
+  insertion/compensation bytes and unknown-version refusal. Its EventStore replay
+  probe uses a single stable projection actor and deterministic prefix replay,
+  never event IDs as actors. Both focused probes pass. This does not yet exercise the
+  production `Document` projection, first-reply marker/thread transaction,
+  CTBO/0002 upgrade-reader path across package versions, or the Wave protocol's
+  delta admission/fallback semantics. Those remain T-406/T-407/T-408 gates;
+  the prior maintainer questions are marked answered in
+  `docs/handoff/collabtext-integration-feedback.md`.
 - [ ] **T-407 — Put `Document` on the real projection path.**
   `WholeDocumentDocument` currently appears only in tests. Make the server,
   client cache, rebuild and historical cut apply bodies through the neutral

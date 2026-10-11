@@ -80,9 +80,8 @@ bool expect(bool condition, std::string_view diagnosis)
 
 bool checkDeterministicLegacyEventTranslation()
 {
-    // For this synthetic trace, actor ids 1 and 2 stand in for domain-separated
-    // ids derived from two distinct Wave event ids. Each projector independently
-    // translates the same body event with the same event-derived allocator.
+    // Fixed actors stand in for the versioned per-stream projection identity.
+    // Each translator replays the complete prefix with one allocator from 1.
     auto firstCreateProjector = makeEngine(1);
     auto secondCreateProjector = makeEngine(1);
     if (!expect(firstCreateProjector && secondCreateProjector,
@@ -98,28 +97,21 @@ bool checkDeterministicLegacyEventTranslation()
                 firstInsertBytes.value() == secondInsertBytes.value(),
                 "same event-derived identity and body must yield identical initial operation bytes")) return false;
 
-    // A fresh translator for the replacement event replays the canonical prefix,
-    // then uses that event's distinct deterministic producer identity. This is
-    // the proposed Wave projection method, not a claim that Wave's production
-    // EventStore already invokes it.
-    auto firstReplaceProjector = makeEngine(2);
-    auto secondReplaceProjector = makeEngine(2);
     auto firstConsumer = makeEngine(3);
     auto secondConsumer = makeEngine(4);
-    if (!expect(firstReplaceProjector && secondReplaceProjector && firstConsumer && secondConsumer,
-                "replacement projectors and fresh consumers must be constructible")) return false;
+    if (!expect(firstConsumer && secondConsumer,
+                "fresh consumers must be constructible")) return false;
 
-    for (auto *engine : {firstReplaceProjector.get(), secondReplaceProjector.get(),
-                         firstConsumer.get(), secondConsumer.get()}) {
+    for (auto *engine : {firstConsumer.get(), secondConsumer.get()}) {
         const auto outcome = engine->apply_remote(firstInsert.value());
         if (!expect(outcome.kind() == ApplyOutcomeKind::applied,
                     "each fresh engine must replay the exact create-event operation")) return false;
     }
 
-    auto firstReplacement = firstReplaceProjector->try_replace(
-        0, firstReplaceProjector->length(), "replacement body");
-    auto secondReplacement = secondReplaceProjector->try_replace(
-        0, secondReplaceProjector->length(), "replacement body");
+    auto firstReplacement = firstCreateProjector->try_replace(
+        0, firstCreateProjector->length(), "replacement body");
+    auto secondReplacement = secondCreateProjector->try_replace(
+        0, secondCreateProjector->length(), "replacement body");
     if (!expect(firstReplacement.ok() && secondReplacement.ok(),
                 "both projectors must translate the same whole-body replacement")) return false;
     auto firstReplacementBytes = Crdt::encode_operation(firstReplacement.value());
@@ -137,7 +129,7 @@ bool checkDeterministicLegacyEventTranslation()
     return expect(firstConsumer->text() == "replacement body" &&
                   secondConsumer->text() == "replacement body" &&
                   firstConsumer->text() == secondConsumer->text(),
-                  "independent legacy-event translation must reconstruct identical visible bodies");
+                  "independent full-prefix translation must reconstruct identical visible bodies");
 }
 
 bool checkStrictAttachmentIsNotAVoidMarker()
@@ -155,6 +147,67 @@ bool checkStrictAttachmentIsNotAVoidMarker()
     const auto resolved = engine->resolve(attachment.value());
     return expect(!resolved.ok() && resolved.error().code() == ErrorCode::detached,
                   "deleting the selected character detaches its strict token; it is not an independently surviving void node");
+}
+
+bool checkTypedMarkerSurvivesTextReplacementAndDetachesByIdentity()
+{
+    auto producer = makeEngine(8);
+    auto peer = makeEngine(9);
+    if (!expect(producer && peer, "typed-marker engines must be constructible")) return false;
+
+    constexpr std::string_view body = "a\xF0\x9F\x98\x80" "b"; // a😀b
+    auto seed = producer->try_insert(0, std::string(body));
+    if (!expect(seed.ok(), "Unicode marker fixture text must be inserted")) return false;
+    if (!expect(peer->apply_remote(seed.value()).kind() == ApplyOutcomeKind::applied,
+                "peer must replay the exact Unicode seed operation")) return false;
+
+    // UTF-8 byte offset five is between 😀 and b; edits still use UTF-16 offsets.
+    auto inserted = producer->try_insert_marker(5);
+    if (!expect(inserted.ok(), "typed void marker must insert at a scalar boundary")) return false;
+    auto encodedToken = encode_position(PositionToken{inserted.value().marker});
+    auto markerToken = encodedToken.ok()
+        ? decode_position_as<TextMarker>(encodedToken.value())
+        : Result<TextMarker>(encodedToken.error());
+    if (!expect(markerToken.ok(), "typed marker token must survive its binary codec")) return false;
+    auto markerOperation = Crdt::encode_operation(inserted.value().operation);
+    auto decodedMarkerOperation = markerOperation.ok()
+        ? Crdt::decode_operation(markerOperation.value())
+        : Result<Crdt::Operation>(markerOperation.error());
+    if (!expect(decodedMarkerOperation.ok(), "typed marker operation must round-trip CTBO")) return false;
+    if (!expect(peer->apply_remote(decodedMarkerOperation.value()).kind() == ApplyOutcomeKind::applied,
+                "peer must apply the replayable typed marker operation")) return false;
+
+    // Whole-body text removal must preserve the zero-width identity in both replicas.
+    auto producerText = producer->try_remove(0, producer->length());
+    if (!expect(producerText.ok(), "adjacent text ranges must be removable")) return false;
+    if (!expect(peer->apply_remote(producerText.value()).kind() == ApplyOutcomeKind::applied,
+                "peer must replay the same whole-body text removal")) return false;
+    const auto producerPosition = producer->resolve(markerToken.value());
+    const auto peerPosition = peer->resolve(markerToken.value());
+    if (!expect(producerPosition.ok() && peerPosition.ok() &&
+                producerPosition.value().byte_offset == 0 && peerPosition.value().byte_offset == 0,
+                "whole-body text removal must leave the marker resolved at its zero-width boundary")) return false;
+
+    auto removed = producer->try_remove_marker(inserted.value().marker);
+    if (!expect(removed.ok(), "marker identity must be explicitly removable")) return false;
+    if (!expect(peer->apply_remote(removed.value()).kind() == ApplyOutcomeKind::applied,
+                "peer must replay explicit marker removal")) return false;
+    const auto detachedProducer = producer->resolve(markerToken.value());
+    const auto detachedPeer = peer->resolve(markerToken.value());
+    if (!expect(!detachedProducer.ok() && detachedProducer.error().code() == ErrorCode::detached &&
+                !detachedPeer.ok() && detachedPeer.error().code() == ErrorCode::detached,
+                "removing the marker identity must detach the original token on both replicas")) return false;
+
+    // The candidate contract promises compensation restores the same identity.
+    auto restoration = producer->try_undo();
+    if (!expect(restoration.ok() && restoration.value().has_value(),
+                "undoing marker removal must produce its ordinary compensating operation")) return false;
+    if (!expect(peer->apply_remote(*restoration.value()).kind() == ApplyOutcomeKind::applied,
+                "peer must apply marker-restoration compensation")) return false;
+    const auto restoredProducer = producer->resolve(markerToken.value());
+    const auto restoredPeer = peer->resolve(markerToken.value());
+    return expect(restoredProducer.ok() && restoredPeer.ok(),
+                  "compensating marker removal must restore the original identity on both replicas");
 }
 
 bool checkUnicodeCoordinatesAndOriginalTokenReplay()
@@ -203,14 +256,50 @@ bool checkOperationCodecIsCandidateBoundEvidenceOnly()
                   "candidate codec must round-trip exact bytes; this does not establish a future supported reader");
 }
 
+bool checkRetainedCtbo0002Archive()
+{
+    // Literal archive bytes retained from the upstream consumer contract.
+    constexpr std::string_view inserted =
+        R"archive(CTBO0002:{"t":"e","ts":["00000000000000000000000000000001","0000000000000002"],"v":{},"a":["0000000000000001","0000000000000002"],"did":["00000000000000000000000000000001","0000000000000002"],"r":[["0000000000000000","0000000000000000"]],"nt":["a"],"if":[{"o":["00000000000000000000000000000001","0000000000000001"],"k":{"p":[],"s":"0000000000000001","r":[]},"c":"a","n":"0000000000000001"}],"dr":[]})archive";
+    constexpr std::string_view compensated =
+        R"archive(CTBO0002:{"t":"u","ts":["00000000000000000000000000000001","0000000000000003"],"v":{"00000000000000000000000000000001":"0000000000000002"},"a":["0000000000000003","0000000000000001"],"c":[[["00000000000000000000000000000001","0000000000000001"],"0000000000000001"]]})archive";
+
+    auto engine = makeEngine(10);
+    if (!expect(bool(engine), "archive-reader engine must be constructible")) return false;
+    auto operation = Crdt::decode_operation(inserted);
+    if (!expect(operation.ok(), "literal CTBO/0002 insertion must decode")) return false;
+    auto reencoded = Crdt::encode_operation(operation.value());
+    if (!expect(reencoded.ok() && reencoded.value() == inserted,
+                "retained CTBO/0002 insertion bytes must remain canonical")) return false;
+    if (!expect(engine->apply_remote(operation.value()).kind() == ApplyOutcomeKind::applied &&
+                engine->text() == "a", "literal CTBO/0002 must apply with its original text")) return false;
+    auto attachment = engine->attachment_at(0, Affinity::left, ReferentSide::following);
+    if (!expect(attachment.ok(), "archive reader must retain the inserted character identity")) return false;
+    auto undo = Crdt::decode_operation(compensated);
+    if (!expect(undo.ok(), "literal CTBO/0002 compensation must decode")) return false;
+    if (!expect(engine->apply_remote(undo.value()).kind() == ApplyOutcomeKind::applied &&
+                engine->text().empty(), "literal CTBO/0002 compensation must preserve its meaning")) return false;
+    const auto detached = engine->resolve(attachment.value());
+    if (!expect(!detached.ok() && detached.error().code() == ErrorCode::detached,
+                "archive compensation must retain the original attachment semantics")) return false;
+
+    std::string future(inserted);
+    future.replace(4, 4, "000f");
+    auto unsupported = Crdt::decode_operation(future);
+    return expect(!unsupported.ok() && unsupported.error().code() == ErrorCode::unsupported_version,
+                  "unknown operation version must fail with a typed refusal");
+}
+
 } // namespace
 
 int main()
 {
     if (!checkDeterministicLegacyEventTranslation()) return 1;
     if (!checkStrictAttachmentIsNotAVoidMarker()) return 1;
+    if (!checkTypedMarkerSurvivesTextReplacementAndDetachesByIdentity()) return 1;
     if (!checkUnicodeCoordinatesAndOriginalTokenReplay()) return 1;
     if (!checkOperationCodecIsCandidateBoundEvidenceOnly()) return 1;
+    if (!checkRetainedCtbo0002Archive()) return 1;
     std::cout << "Wave consumer probes passed against the installed collabtext candidate.\n";
     return 0;
 }

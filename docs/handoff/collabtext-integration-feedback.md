@@ -1,5 +1,44 @@
 # Wave integration feedback for collabtext maintainers
 
+> **Answered and superseded for adoption candidate `collabtext-wave-core-2026-10-11`**
+> (SHA `ffe9875ee35a525f422eff3c1aaee2841f55d962`, 0.2.0-alpha.3, manifest
+> v15). The response is in the upstream
+> [`wave-core-response.md`](../../../collabtext/.worktrees/reliability-v2/docs/handoff/wave-core-response.md),
+> with its binding consumer contract in
+> [`wave-core-adoption.md`](../../../collabtext/.worktrees/reliability-v2/docs/specs/wave-core-adoption.md).
+> The questions below are retained as a dated record of the alpha.2 review; do
+> not use their candidate claims or event-per-actor probe as current guidance.
+>
+> Answers: (1) **Supported:** public `TextMarker` insertion/removal/resolution
+> and CTPT/2, with zero visible width, text range deletion preserving markers,
+> and explicit identity removal detaching them. Duplicate insertion does not
+> revive a removed marker; undoing removal restores the identity. (2)
+> **Supported:** CTBO/0002 reader remains, with marker edits in CTBO/0003;
+> CTPT/1 remains and CTPT/2 adds markers. These are format-reader promises,
+> not ABI or cross-version generated-byte guarantees. The reader obligation
+> starts at this adoption cut, not earlier experimental alpha stores. (3)
+> **Supported:** compensation is published once as an ordinary operation;
+> text facade exposes local history snapshot/restore and grouping APIs. Wave
+> owns persisted local metadata and restores it after shared replay with
+> allocation authority that cannot reuse identities. (4) **Supported:** use
+> `ProjectionAllocator::create(scope, "wave/legacy-body", 1)` for a stable,
+> versioned actor per conversation/block stream/epoch/adapter. Replay the full
+> canonical prefix in order with the same edit shape and allocator starting at
+> counter 1; observe incoming identities and check namespace collisions. Event
+> IDs order/identify Wave transitions; they are not projection actors.
+>
+> Wave re-ran its relocated standalone consumer and EventStore probes against
+> this exact tag. Both pass. The standalone trace covers marker codec, replay,
+> zero-width preservation under whole-body text removal, detachment and
+> compensating restoration. The EventStore fixture still does not drive the
+> production document projector. Open Wave work remains: atomically project a
+> first reply's marker and thread position; amend and fixture `block.apply_delta`
+> admission/invertibility/replay; prove the durable CTBO/0002 reader with Wave's
+> retained literal fixture; route production server/cache/rebuild/playback via
+> `Document`; define host `ReplaceBody` conversion/conflicts, negotiation,
+> formatting scope and fallback; and run the real-client stage-4 gate. The
+> response and candidate alone do not authorize durable delta writes.
+
 **Prepared:** 2026-10-11. **Candidate under test:**
 `collabtext-adoption-2026-10-11`,
 `0d21670896d02dda3dc44d18d37f9657935333ed` (`0.2.0-alpha.2`, capability

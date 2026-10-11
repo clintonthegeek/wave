@@ -78,24 +78,40 @@ than silently narrowing the stage-4 gate to make adoption appear complete.
 These are intended choices for the integration record, not claims that the
 implementation already meets them. T-406 settles remaining exact semantics.
 
-## Blockers to resolve through actual consumer probes
+## Remaining blockers after the answered candidate
 
-1. **Void marker:** prove it through public Core APIs or obtain an additive API.
-   Adjacent backspace/delete must preserve it; deleting its identity detaches;
-   undo/reopen must resolve the original token. A caret or strict ordinary
-   character token alone does not establish this.
-2. **Archival operations:** retain a tested candidate-bound reader for every
-   operation format Wave writes, with goldens and upgrade/migration tests.
-   Pinning is sufficient to start isolated adoption; it is not an archival
-   upgrade strategy. Never recreate populated CRDT state from visible strings.
-3. **Legacy replay/replacement:** independent replicas must derive identical
-   identities from old event prefixes without rewriting hashes. Define one
-   host-owned conversion for accepted replacements and its concurrency conflicts.
-4. **Undo:** Core replay alone does not restore text undo cursor/grouping, and
-   Core exposes no public text history snapshot API. Specify Wave-owned undo or
-   request an additive installed API; do not claim persistent undo from session
-   tests. Stage-4 inversion/marker restoration and stage-5 restart semantics
-   need separate explicit evidence.
+The 0.2.0-alpha.3 response resolves the API capability questions below; Wave's
+consumer evidence and protocol work remain its responsibility. See the exact
+candidate, test commands and limits in
+[`../reference-notes/reports/2026-10-11-collabtext-wave-core-response.md`](../reference-notes/reports/2026-10-11-collabtext-wave-core-response.md).
+
+1. **First reply transaction:** public `TextMarker` covers typed identity,
+   invisible width, detachment and compensation. Wave must specify and test one
+   accepted event that atomically creates the marker and its thread position,
+   then derive the durable pin projection from that event. The current probe is
+   an installed Core trace, not production reply-path evidence.
+2. **Archival operations:** the candidate retains CTBO/0002 and adds CTBO/0003;
+   Wave now has a literal CTBO/0002 insert/compensation fixture and typed
+   unknown-version refusal. It still needs CTBO/0003 archive coverage and an
+   upgrade-reader test for every format Wave writes. The library reader
+   obligation starts at this candidate; it does not
+   cover earlier experimental alpha stores or guarantee ABI stability. Never
+   recreate populated CRDT state from visible strings.
+3. **Legacy replay/replacement:** the public `ProjectionAllocator` and its
+   versioned scope/adapter derivation settle projection identity. Wave must
+   version the edit-shape translator, check namespace collisions, keep it
+   disjoint from device writers, and define the host's `ReplaceBody` conversion
+   and concurrent-delta conflict policy. Do not use event IDs as actors.
+4. **Undo:** Core supplies compensation and bounded local history snapshot,
+   restore, grouping and retirement APIs. Wave specifies the shared compensating
+   event, persists local history metadata, restores it after shared replay and
+   proves identity allocation cannot be reused. Stage-4 invertibility and
+   restoration remain distinct from stage-5 crash-safe local recovery.
+5. **Protocol and cutover:** amend `block.apply_delta` validation, authorization,
+   size bounds, causal/apply outcomes, event atomicity, replay and explicit
+   invertibility. Define version negotiation, post-delta fallback and formatting
+   scope or explicitly defer formatting while updating the gate. No durable
+   delta write begins before these and the real-client stage-4 gate pass.
 5. **Admission/recovery:** validate authenticated user, producer, stream and
    epoch before trial apply. Deferred/rejected inputs never become accepted Wave
    events. Cover duplicates, reordered dependencies, resource limits, failed or

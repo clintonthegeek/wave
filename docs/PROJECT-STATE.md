@@ -5,9 +5,9 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–3 passed; T-305 retained collabtext candidate `0d21670896d02dda3dc44d18d37f9657935333ed` after an installed consumer probe.
-**T-406 remains the Stage 4 gate**: settle operation, marker, reader and undo contracts before implementation; see the [probe report](reference-notes/reports/2026-10-11-collabtext-consumer-probe.md), [maintainer handoff](handoff/collabtext-integration-feedback.md), [adoption review](plans/2026-10-11-collabtext-consumer-adoption.md), and the [two-client dogfood report](reference-notes/reports/2026-10-11-dogfood.md).
-T-906 added client conversation creation and T-907 now reports local authority and WebSocket connection state while retaining cache diagnostics; the full 13/13 CTest suite passes.
+Stages 0–3 passed; T-406 is the Stage 4 gate. Upstream answered Wave's adoption questions in candidate `ffe9875ee35a525f422eff3c1aaee2841f55d962`; Wave's installed marker and stable legacy-projection probes pass against it, while protocol, production projection and fallback gates remain open.
+See the [response probe](reference-notes/reports/2026-10-11-collabtext-wave-core-response.md), [answered handoff](handoff/collabtext-integration-feedback.md), [adoption review](plans/2026-10-11-collabtext-consumer-adoption.md), and [two-client dogfood report](reference-notes/reports/2026-10-11-dogfood.md).
+T-906 added client conversation creation and T-907 reports local authority and WebSocket connection state; the last full suite passed 13/13 CTest targets.
 
 ## Boundaries that govern the next work
 

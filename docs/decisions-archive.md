@@ -2662,3 +2662,31 @@ conversation, and a WebSocket client labels its local cache `local event log`,
 which obscures the server's canonical ownership. Added T-906 and T-907 to track
 those follow-ups. The fixture had to seed its conversation through the public
 writer API; this was not counted as GUI creation evidence.
+## 2026-10-11 — T-406: adopt the answered collabtext consumer contract and re-probe
+
+The `collabtext-wave-core-2026-10-11` candidate resolves to
+`ffe9875ee35a525f422eff3c1aaee2841f55d962` (0.2.0-alpha.3, manifest v15).
+Its public contract answers the prior Wave handoff: typed zero-width markers
+with CTBO/0003 and CTPT/2, retained CTBO/0002 and CTPT/1 readers from this
+adoption cut, bounded local history snapshot/restore and compensation, and a
+versioned `ProjectionAllocator` for deterministic disposable replay. Reader
+obligations do not promise ABI stability or generated-byte determinism across
+versions, and do not extend to earlier experimental alpha stores.
+
+Wave re-ran its relocated installed consumer and EventStore probes against the
+candidate. The consumer trace checks Unicode marker insertion, token and
+operation codecs, whole-body text removal preserving the marker, explicit
+detachment, and compensation restoring the same identity on a peer. The
+EventStore fixture confirms IDs and hashes survive reopen and now uses one
+stable `ProjectionAllocator` per full-prefix translator; event IDs are not
+actors. Both focused probes pass. Evidence is in
+`docs/reference-notes/reports/2026-10-11-collabtext-wave-core-response.md`.
+
+This resolves Core capability uncertainty, not Wave's stage-4 model or cutover.
+Production `Document` routing, atomic first-reply marker/thread creation and pin
+projection, literal Wave-owned durable-reader fixtures, protocol-level delta
+admission/invertibility/version negotiation, `ReplaceBody` conflicts,
+formatting scope, fallback, and real-client tests remain open. T-406 stays
+active and no durable delta writes are enabled. The previous event-per-actor
+probe and the old marker/reader gaps are historical evidence superseded by this
+entry and the current consumer plan.

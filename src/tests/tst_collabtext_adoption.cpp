@@ -3,16 +3,13 @@
 #include "wave/Canonical.h"
 #include "wave/EventStore.h"
 
-#include <collabtext/ActorId.h>
 #include <collabtext/CrdtEngine.h>
+#include <collabtext/Projection.h>
 #include <collabtext/Serialization.h>
 
-#include <QByteArray>
 #include <QTest>
 #include <QTemporaryDir>
 
-#include <algorithm>
-#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -22,39 +19,6 @@ namespace {
 using namespace Wave;
 using namespace CollabText;
 
-class ProjectionAllocator final : public Crdt::IdentityAllocator
-{
-public:
-    explicit ProjectionAllocator(ActorId actor)
-        : m_actor(std::move(actor))
-    {
-    }
-
-    Result<std::uint64_t> reserve_run(std::uint64_t count) override
-    {
-        if (count == 0 || count > UINT64_MAX - m_next) {
-            return Error(ErrorCode::counter_exhausted, "projection counter exhausted");
-        }
-        const auto first = m_next;
-        m_next += count;
-        return first;
-    }
-
-    void observe(std::uint64_t counter) override
-    {
-        if (counter >= m_next && counter != UINT64_MAX) {
-            m_next = counter + 1;
-        }
-    }
-
-    std::uint64_t peek() const noexcept override { return m_next; }
-    const ActorId &actor() const noexcept override { return m_actor; }
-
-private:
-    ActorId m_actor;
-    std::uint64_t m_next = 1;
-};
-
 const PositionScope streamScope{
     "00000000000000000000000000000001@example.test",
     "00000000-0000-4000-8000-000000000001",
@@ -62,20 +26,13 @@ const PositionScope streamScope{
     1,
 };
 
-ActorId actorForEvent(const EventId &eventId)
+std::unique_ptr<CrdtEngine> makeProjectionEngine()
 {
-    const QByteArray bytes = QByteArray::fromHex(eventId.value.toLatin1());
-    std::array<std::uint8_t, ActorId::kBytes> actorBytes{};
-    std::transform(bytes.cbegin(), bytes.cend(), actorBytes.begin(), [](char value) {
-        return static_cast<std::uint8_t>(static_cast<unsigned char>(value));
-    });
-    return ActorId::from_bytes(actorBytes);
-}
-
-std::unique_ptr<CrdtEngine> makeEngine(const ActorId &actor)
-{
-    auto allocator = std::make_shared<ProjectionAllocator>(actor);
-    auto result = CrdtEngine::create(allocator, streamScope);
+    auto allocator = CollabText::ProjectionAllocator::create(streamScope, "wave/legacy-body", 1);
+    if (!allocator.ok()) {
+        return {};
+    }
+    auto result = CrdtEngine::create(allocator.value(), streamScope);
     if (!result.ok()) {
         return {};
     }
@@ -137,7 +94,7 @@ class CollabTextAdoptionTest final : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
-    void canonicalEventIdsDriveDeterministicLegacyProjection()
+    void stableProjectionAllocatorReplaysLegacyEventPrefix()
     {
         QTemporaryDir directory;
         QVERIFY2(directory.isValid(), "temporary event-log directory must be available");
@@ -177,16 +134,11 @@ private Q_SLOTS:
 
         QVERIFY2(!createId.isNull(), "canonical block.insert event ID must be available");
         QVERIFY2(!replaceId.isNull(), "canonical block.replace_body event ID must be available");
-        QVERIFY2(createId != replaceId, "different canonical events must derive distinct fixture actors");
+        QVERIFY2(createId != replaceId, "distinct canonical transitions must retain distinct event identities");
 
-        const ActorId createActor = actorForEvent(createId);
-        const ActorId replaceActor = actorForEvent(replaceId);
-        QVERIFY2(createActor.valid(), "block.insert event ID must derive a valid projection actor");
-        QVERIFY2(replaceActor.valid(), "block.replace_body event ID must derive a valid projection actor");
-
-        auto createA = makeEngine(createActor);
-        auto createB = makeEngine(createActor);
-        QVERIFY2(createA && createB, "both independent create-event projectors must initialize");
+        auto createA = makeProjectionEngine();
+        auto createB = makeProjectionEngine();
+        QVERIFY2(createA && createB, "both independent versioned projection allocators must initialize");
 
         const auto insertA = createA->try_insert(0, "legacy body");
         const auto insertB = createB->try_insert(0, "legacy body");
@@ -197,16 +149,8 @@ private Q_SLOTS:
         QCOMPARE(insertBytesA.value(), insertBytesB.value());
         QCOMPARE(Canonical::eventId(create), createId);
 
-        auto replaceA = makeEngine(replaceActor);
-        auto replaceB = makeEngine(replaceActor);
-        QVERIFY2(replaceA && replaceB, "both independent replacement projectors must initialize");
-        for (auto *engine : {replaceA.get(), replaceB.get()}) {
-            const auto applied = engine->apply_remote(insertA.value());
-            QCOMPARE(applied.kind(), ApplyOutcomeKind::applied);
-        }
-
-        const auto bodyA = replaceA->try_replace(0, replaceA->length(), "replacement body");
-        const auto bodyB = replaceB->try_replace(0, replaceB->length(), "replacement body");
+        const auto bodyA = createA->try_replace(0, createA->length(), "replacement body");
+        const auto bodyB = createB->try_replace(0, createB->length(), "replacement body");
         QVERIFY2(bodyA.ok() && bodyB.ok(), "both projectors must translate the legacy replacement body");
         const auto replaceBytesA = Crdt::encode_operation(bodyA.value());
         const auto replaceBytesB = Crdt::encode_operation(bodyB.value());
@@ -214,8 +158,8 @@ private Q_SLOTS:
         QCOMPARE(replaceBytesA.value(), replaceBytesB.value());
         QCOMPARE(Canonical::eventId(replace), replaceId);
 
-        auto readerA = makeEngine(actorForEvent(EventId{QString(32, QLatin1Char('a'))}));
-        auto readerB = makeEngine(actorForEvent(EventId{QString(32, QLatin1Char('b'))}));
+        auto readerA = makeProjectionEngine();
+        auto readerB = makeProjectionEngine();
         QVERIFY2(readerA && readerB, "fresh replay engines must initialize");
         for (auto *engine : {readerA.get(), readerB.get()}) {
             QCOMPARE(engine->apply_remote(insertA.value()).kind(), ApplyOutcomeKind::applied);
