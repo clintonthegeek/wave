@@ -2620,6 +2620,21 @@ creates one through the GUI, verifies its canonical event actor, then admits a
 second client and confirms catch-up. The focused test and full 13/13 CTest suite
 pass. This closes T-906 while leaving T-406 as the Stage 4 gate and T-907 next.
 
+## 2026-10-11 — T-907: distinguish authority from the local cache
+
+The shell's status now gets a typed authority location from the application
+composition root and observes connection changes through `WaveTransport`.
+Local mode reports availability on this device; server mode reports explicit
+WebSocket connecting, connected, disconnected and suspended states. The
+conversation source does not branch on transport, and its diagnostic now names
+the client-side data as a local cache so it cannot be mistaken for the server's
+canonical EventStore.
+
+Shell tests exercise both authority presentations and state transitions. A real
+socket integration case verifies disconnect, reconnecting, reconnected, and a
+fresh client session. All 13 CTest targets pass. T-907 is complete; T-406 still
+blocks Stage 4 implementation.
+
 ## 2026-10-11 — T-902: dogfood the two-client application before the CRDT switch
 
 Used an isolated Wave server and two real GUI clients to collaborate on the

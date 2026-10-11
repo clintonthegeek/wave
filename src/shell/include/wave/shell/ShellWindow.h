@@ -25,6 +25,14 @@ class ConversationListPane;
 class ConversationPane;
 class ConversationWriter;
 class NavigationPane;
+class WaveTransport;
+
+/// Where this client's writes are authoritative. The composition root supplies
+/// this presentation fact; the conversation source and model never inspect it.
+enum class AuthorityLocation {
+    ThisDevice,
+    Server,
+};
 
 /// The stage-1 shell: navigation left, conversation list and inbox in the middle,
 /// the open conversation right.
@@ -73,6 +81,10 @@ public:
     /// A missing host leaves creation unavailable rather than inventing an
     /// authority identity inside the widget layer.
     void setConversationHost(const Host &host);
+
+    /// Shows connection state from the shared transport seam. `location` is
+    /// selected by the composition root and is only used to phrase status.
+    void setAuthorityStatusSource(WaveTransport *transport, AuthorityLocation location);
 
     /// Who this client may offer to remove from a conversation, T-108.
     ///
@@ -123,9 +135,12 @@ private:
     void onConversationActivated(const ConversationId &conversation);
     void onSourceChanged();
     void onCreateConversationRequested();
+    void updateStatus();
 
     ConversationSource *m_source = nullptr;
     ConversationWriter *m_writer = nullptr;
+    WaveTransport *m_statusTransport = nullptr;
+    AuthorityLocation m_authorityLocation = AuthorityLocation::ThisDevice;
     Host m_conversationHost;
     std::optional<ConversationId> m_pendingCreatedConversation;
     QString m_pendingCreatedTitle;

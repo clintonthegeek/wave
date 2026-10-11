@@ -8,6 +8,7 @@
 #include "NavigationPane.h"
 
 #include "wave/ConversationWriter.h"
+#include "wave/WaveTransport.h"
 
 #include <KLocalizedString>
 
@@ -65,6 +66,19 @@ void MainWindow::setConversationHost(const Host &host)
 {
     m_conversationHost = host;
     m_list->setCanCreateConversation(m_writer && !m_conversationHost.isNull());
+}
+
+void MainWindow::setAuthorityStatusSource(WaveTransport *transport, AuthorityLocation location)
+{
+    if (m_statusTransport)
+        disconnect(m_statusTransport, nullptr, this, nullptr);
+    m_statusTransport = transport;
+    m_authorityLocation = location;
+    if (m_statusTransport) {
+        connect(m_statusTransport, &WaveTransport::connectionStateChanged, this,
+                [this](ConnectionState) { updateStatus(); });
+    }
+    updateStatus();
 }
 
 void MainWindow::setRemovableParticipants(const QStringList &addresses)
@@ -321,13 +335,38 @@ void MainWindow::onSourceChanged()
         m_conversation->setConversation(m_source ? m_source->conversation(*m_open)
                                                  : std::nullopt);
 
-    // The status bar states what is behind the window rather than implying a
-    // connection that does not exist. `describe()` is a diagnostic string: it is
-    // printed here and nowhere branched on, which is what WaveTransport.h requires
-    // of a `describe()`.
-    statusBar()->showMessage(
-        m_source ? i18n("%1 wave(s) — %2", m_list->visibleCount(), m_source->describe())
-                 : i18n("%1 wave(s) — no source", m_list->visibleCount()));
+    updateStatus();
+}
+
+void MainWindow::updateStatus()
+{
+    QString authority;
+    if (!m_statusTransport) {
+        authority = i18n("Connection status unavailable");
+    } else if (m_authorityLocation == AuthorityLocation::ThisDevice) {
+        authority = m_statusTransport->connectionState() == ConnectionState::Online
+            ? i18n("Available on this device")
+            : i18n("Unavailable on this device");
+    } else {
+        switch (m_statusTransport->connectionState()) {
+        case ConnectionState::Offline:
+            authority = i18n("WebSocket: disconnected");
+            break;
+        case ConnectionState::Connecting:
+            authority = i18n("WebSocket: connecting…");
+            break;
+        case ConnectionState::Online:
+            authority = i18n("WebSocket: connected");
+            break;
+        case ConnectionState::Suspended:
+            authority = i18n("WebSocket session suspended");
+            break;
+        }
+    }
+
+    const QString cacheDiagnostic = m_source ? m_source->describe() : i18n("no local cache");
+    statusBar()->showMessage(i18n("%1 wave(s) — %2 — %3", m_list->visibleCount(), authority,
+                                  cacheDiagnostic));
 }
 
 QString MainWindow::statusText() const

@@ -171,9 +171,16 @@ public:
         const OperationBatch &batch = submittedBatches.last();
         Q_EMIT batchResolved(batch.conversation, batch.batchId, outcomes);
     }
-    ConnectionState connectionState() const override { return ConnectionState::Online; }
-    bool isOffline() const override { return false; }
+    ConnectionState connectionState() const override { return m_connectionState; }
+    bool isOffline() const override { return m_connectionState != ConnectionState::Online; }
     QString describe() const override { return QStringLiteral("recording test transport"); }
+    void setConnectionState(ConnectionState state)
+    {
+        if (m_connectionState == state)
+            return;
+        m_connectionState = state;
+        Q_EMIT connectionStateChanged(state);
+    }
 
     /// Whether the next `submit` is accepted. Flipped by tests that need a refusal, and
     /// left on by default so the common case is "it worked".
@@ -189,6 +196,9 @@ public:
     QList<OperationBatch> submittedBatches;
     QList<DraftPreview> publishedDrafts;
     QList<QPair<ConversationId, BlockId>> withdrawnDrafts;
+
+private:
+    ConnectionState m_connectionState = ConnectionState::Online;
 };
 
 /// A source the test drives. Not a mock in the loose sense: it is a real
@@ -472,6 +482,7 @@ private Q_SLOTS:
     void emptySourceShowsNoConversationByDefault();
     void theEmptyStateIsNotAMockConversation();
     void panesSurviveANullSource();
+    void authorityStatusTracksLocalAndServerConnectionStates();
 
     // --- the wiring, through a synthetic source ---
     void conversationsAppearWhenTheSourceChanges();
@@ -821,6 +832,37 @@ void TestShell::panesSurviveANullSource()
     QCOMPARE(window.conversationListPane()->visibleCount(), 0);
     QVERIFY(!window.openConversation().has_value());
     QVERIFY(!window.statusText().isEmpty());
+}
+
+void TestShell::authorityStatusTracksLocalAndServerConnectionStates()
+{
+    ScriptedSource source;
+    RecordingTransport transport;
+
+    MainWindow serverWindow(&source);
+    serverWindow.setAuthorityStatusSource(&transport, AuthorityLocation::Server);
+    QVERIFY2(serverWindow.statusText().contains(QStringLiteral("WebSocket: connected")),
+             qPrintable(serverWindow.statusText()));
+    QVERIFY2(serverWindow.statusText().contains(source.describe()),
+             "the source diagnostic remains visible beside authority status");
+
+    transport.setConnectionState(ConnectionState::Connecting);
+    QVERIFY2(serverWindow.statusText().contains(QStringLiteral("WebSocket: connecting")),
+             qPrintable(serverWindow.statusText()));
+    transport.setConnectionState(ConnectionState::Offline);
+    QVERIFY2(serverWindow.statusText().contains(QStringLiteral("WebSocket: disconnected")),
+             qPrintable(serverWindow.statusText()));
+    transport.setConnectionState(ConnectionState::Online);
+    QVERIFY2(serverWindow.statusText().contains(QStringLiteral("WebSocket: connected")),
+             qPrintable(serverWindow.statusText()));
+
+    MainWindow localWindow(&source);
+    localWindow.setAuthorityStatusSource(&transport, AuthorityLocation::ThisDevice);
+    QVERIFY2(localWindow.statusText().contains(QStringLiteral("Available on this device")),
+             qPrintable(localWindow.statusText()));
+    transport.setConnectionState(ConnectionState::Offline);
+    QVERIFY2(localWindow.statusText().contains(QStringLiteral("Unavailable on this device")),
+             qPrintable(localWindow.statusText()));
 }
 
 // ---------------------------------------------------------------------------

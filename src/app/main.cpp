@@ -239,6 +239,9 @@ int main(int argc, char *argv[])
     writer.setActor(Wave::Actor{actorAddress});
 
     Wave::MainWindow window(&source, &writer);
+    window.setAuthorityStatusSource(transport.get(), host.isEmpty()
+                                        ? Wave::AuthorityLocation::ThisDevice
+                                        : Wave::AuthorityLocation::Server);
     // Only used to label an optimistic block before the host answers. The committed
     // block's author comes from the log.
     window.setLocalActor(Wave::Actor{actorAddress});

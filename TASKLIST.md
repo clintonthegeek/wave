@@ -750,10 +750,13 @@ reclamation or offline outgoing queue is claimed by this gate.
   “New Wave” flow submits through the writer, uses `WAVE_HOST` (development
   default `waves.local`), reports immediate and deferred outcomes, and is covered
   by a two-client socket integration test with an initially empty account.
-- [ ] **T-907 — Clarify local-cache and server status.**
-  The status bar currently calls a WebSocket client's local cache a `local event
-  log`, obscuring the server's canonical ownership. State the transport and
-  connection status accurately while keeping cache diagnostics available.
-  *Done when:* local and WebSocket modes are clearly distinguishable, connect,
-  disconnect and reconnect are represented honestly, and status rendering does
-  not branch the conversation model on transport type.
+- [x] **T-907 — Clarify local-cache and server status.**
+  The status bar called a WebSocket client's local cache a `local event log`,
+  obscuring the server's canonical ownership. State the transport and connection
+  status accurately while keeping cache diagnostics available. *Done when:*
+  local and WebSocket modes are clearly distinguishable, connect, disconnect
+  and reconnect are represented honestly, and status rendering does not branch
+  the conversation model on transport type. Done 2026-10-11: status uses the
+  shared transport state signal, labels local authority versus WebSocket state,
+  and identifies the source's data as a local cache; real-client reconnect and
+  shell transition tests pass.

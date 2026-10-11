@@ -925,9 +925,10 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
 
 QString StoreConversationSource::describe() const
 {
-    // A diagnostic string, printed and never branched on.
-    return m_cache ? QStringLiteral("local event log (%1)").arg(m_store.path())
-                   : QStringLiteral("local event log, no projections (%1)").arg(m_store.path());
+    // This is always a client-side cache diagnostic. The server's EventStore
+    // remains canonical in network mode.
+    return m_cache ? QStringLiteral("local cache (%1)").arg(m_store.path())
+                   : QStringLiteral("local cache without projections (%1)").arg(m_store.path());
 }
 
 std::optional<Seq> StoreConversationSource::visibleSeqFor(const ConversationId &conversation) const

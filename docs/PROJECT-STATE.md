@@ -6,8 +6,8 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 ## Current focus
 
 Stages 0–3 passed; T-305 retained collabtext candidate `0d21670896d02dda3dc44d18d37f9657935333ed` after an installed consumer probe.
-**T-406 remains the Stage 4 gate**: settle operation, marker, reader and undo contracts before implementation; see the [probe report](reference-notes/reports/2026-10-11-collabtext-consumer-probe.md), [maintainer handoff](handoff/collabtext-integration-feedback.md), and [adoption review](plans/2026-10-11-collabtext-consumer-adoption.md).
-T-906 added client conversation creation and passed 13/13 CTest targets; **T-907** is next to clarify local-cache versus server status. The two-client latency and UX findings are in the [dogfood report](reference-notes/reports/2026-10-11-dogfood.md).
+**T-406 remains the Stage 4 gate**: settle operation, marker, reader and undo contracts before implementation; see the [probe report](reference-notes/reports/2026-10-11-collabtext-consumer-probe.md), [maintainer handoff](handoff/collabtext-integration-feedback.md), [adoption review](plans/2026-10-11-collabtext-consumer-adoption.md), and the [two-client dogfood report](reference-notes/reports/2026-10-11-dogfood.md).
+T-906 added client conversation creation and T-907 now reports local authority and WebSocket connection state while retaining cache diagnostics; the full 13/13 CTest suite passes.
 
 ## Boundaries that govern the next work
 

@@ -115,6 +115,7 @@ struct Client
         source.setActor(actor);
         window.setLocalActor(actor);
         window.setConversationHost(Host{QStringLiteral("waves.local")});
+        window.setAuthorityStatusSource(&transport, AuthorityLocation::Server);
     }
 
     /// Connects and shows. Returns false when the client never reached `Online`, which every test
@@ -662,9 +663,24 @@ void tst_optimistic::aClientWithNoCacheCatchesUpFromTheHostOnReconnect()
         Client client(directory, kClinton, kClintonPassword, m_port);
         QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
         QVERIFY(client.comeOnline());
+        QVERIFY2(client.window.statusText().contains(QStringLiteral("WebSocket: connected")),
+                 qPrintable(client.window.statusText()));
         client.cache.watch(wave);
         QVERIFY2(waitFor([&] { return client.store.committedSeq(wave).value >= 3; }),
                  "the first run never caught up to the conversation the host already held");
+        client.transport.disconnectFromHost();
+        QVERIFY(waitFor([&] { return client.transport.isOffline(); }));
+        QVERIFY2(waitFor([&] {
+                     return client.window.statusText().contains(QStringLiteral("WebSocket: disconnected"));
+                 }),
+                 qPrintable(client.window.statusText()));
+        client.transport.connectToHost();
+        QVERIFY2(client.window.statusText().contains(QStringLiteral("WebSocket: connecting")),
+                 qPrintable(client.window.statusText()));
+        QVERIFY2(waitFor([&] { return !client.transport.isOffline(); }),
+                 "the same WebSocket client did not reconnect");
+        QVERIFY2(client.window.statusText().contains(QStringLiteral("WebSocket: connected")),
+                 qPrintable(client.window.statusText()));
         client.transport.disconnectFromHost();
         QVERIFY(waitFor([&] { return client.transport.isOffline(); }));
     }
@@ -682,6 +698,8 @@ void tst_optimistic::aClientWithNoCacheCatchesUpFromTheHostOnReconnect()
     QVERIFY2(client.comeOnline(),
              "the restarted client never came online, so a disconnect sweep could not have been "
              "tested at all");
+    QVERIFY2(client.window.statusText().contains(QStringLiteral("WebSocket: connected")),
+             qPrintable(client.window.statusText()));
 
     QVERIFY2(waitFor([&] { return client.cache.watched().contains(wave); }),
              "the host never told this client which conversation it is in, so a restart has "
