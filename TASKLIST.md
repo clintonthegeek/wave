@@ -741,12 +741,15 @@ reclamation or offline outgoing queue is claimed by this gate.
   [adoption review](docs/plans/2026-10-11-collabtext-consumer-adoption.md).
   Documentation review only: T-305 and every stage-4 product gate remain open.
 
-- [ ] **T-906 — Create a conversation from the client.**
+- [x] **T-906 — Create a conversation from the client.**
   Give a fresh user a visible way to create a named conversation through
   `ConversationWriter`; keep the host authoritative and support local and
   WebSocket modes. *Done when:* a user can create a conversation from an empty
   client, see it in that client's list, and a second authorized client receives
-  it through membership/catch-up without fixture seeding.
+  it through membership/catch-up without fixture seeding. Done 2026-10-11: the
+  “New Wave” flow submits through the writer, uses `WAVE_HOST` (development
+  default `waves.local`), reports immediate and deferred outcomes, and is covered
+  by a two-client socket integration test with an initially empty account.
 - [ ] **T-907 — Clarify local-cache and server status.**
   The status bar currently calls a WebSocket client's local cache a `local event
   log`, obscuring the server's canonical ownership. State the transport and

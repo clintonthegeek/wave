@@ -2606,6 +2606,20 @@ still needs collision/domain rules and a cross-version stability contract; the
 candidate still lacks the typed void marker and a durable CTBO reader promise.
 T-406 remains active and no delta event is authorized by this experiment.
 
+## 2026-10-11 — T-906: create conversations from an empty client
+
+Added a “New Wave” action to the conversation list. It asks for a title and
+submits `CreateConversation` through the existing `ConversationWriter`; the
+server remains authoritative, and deferred submissions update the status bar
+when accepted or refused. The conversation authority host is supplied at
+startup through `WAVE_HOST`, defaulting to `waves.local` for development and
+documented separately from the WebSocket endpoint.
+
+The two-client socket test provisions a fresh account with no conversations,
+creates one through the GUI, verifies its canonical event actor, then admits a
+second client and confirms catch-up. The focused test and full 13/13 CTest suite
+pass. This closes T-906 while leaving T-406 as the Stage 4 gate and T-907 next.
+
 ## 2026-10-11 — T-902: dogfood the two-client application before the CRDT switch
 
 Used an isolated Wave server and two real GUI clients to collaborate on the

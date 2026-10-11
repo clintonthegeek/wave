@@ -6,8 +6,10 @@
 #include <KLocalizedString>
 
 #include <QLabel>
+#include <QHBoxLayout>
 #include <QListView>
 #include <QItemSelectionModel>
+#include <QPushButton>
 #include <QVBoxLayout>
 
 namespace Wave
@@ -51,12 +53,25 @@ void ConversationListPane::buildUi()
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
 
+    auto *headingRow = new QHBoxLayout;
+    headingRow->setContentsMargins(0, 0, 0, 0);
+    headingRow->setSpacing(4);
+
     m_heading = new QLabel(this);
     m_heading->setObjectName(QStringLiteral("conversationListHeading"));
     m_heading->setContentsMargins(8, 8, 8, 4);
     QFont headingFont = m_heading->font();
     headingFont.setBold(true);
     m_heading->setFont(headingFont);
+
+    m_createConversation = new QPushButton(i18n("New Wave"), this);
+    m_createConversation->setObjectName(QStringLiteral("createConversationButton"));
+    m_createConversation->setToolTip(i18n("Create a conversation"));
+    m_createConversation->setEnabled(false);
+    connect(m_createConversation, &QPushButton::clicked,
+            this, &ConversationListPane::createConversationRequested);
+    headingRow->addWidget(m_heading, 1);
+    headingRow->addWidget(m_createConversation);
 
     m_view = new QListView(this);
     m_view->setObjectName(QStringLiteral("conversationListView"));
@@ -91,7 +106,7 @@ void ConversationListPane::buildUi()
     m_view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_view->setSpacing(0);
 
-    layout->addWidget(m_heading);
+    layout->addLayout(headingRow);
     layout->addWidget(m_view, 1);
 
     setFilterInternal(m_model->filter());
@@ -202,6 +217,11 @@ void ConversationListPane::buildUi()
 
                 Q_EMIT conversationActivated(ConversationId{});
             });
+}
+
+void ConversationListPane::setCanCreateConversation(bool canCreate)
+{
+    m_createConversation->setEnabled(canCreate);
 }
 
 bool ConversationListPane::stillExists(const ConversationId &conversation) const

@@ -6,8 +6,8 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 ## Current focus
 
 Stages 0–3 passed; T-305 retained collabtext candidate `0d21670896d02dda3dc44d18d37f9657935333ed` after an installed consumer probe.
-**T-406 is in progress**: settle operation, marker, reader and undo contracts before stage-4 code; the [probe report](reference-notes/reports/2026-10-11-collabtext-consumer-probe.md), [maintainer handoff](handoff/collabtext-integration-feedback.md), and EventStore fixture record the remaining gates and deterministic legacy translation.
-T-902's two-client dogfood measured pause-edit latency and found missing conversation creation and unclear cache status; see the [dogfood report](reference-notes/reports/2026-10-11-dogfood.md).
+**T-406 remains the Stage 4 gate**: settle operation, marker, reader and undo contracts before implementation; see the [probe report](reference-notes/reports/2026-10-11-collabtext-consumer-probe.md), [maintainer handoff](handoff/collabtext-integration-feedback.md), and [adoption review](plans/2026-10-11-collabtext-consumer-adoption.md).
+T-906 added client conversation creation and passed 13/13 CTest targets; **T-907** is next to clarify local-cache versus server status. The two-client latency and UX findings are in the [dogfood report](reference-notes/reports/2026-10-11-dogfood.md).
 
 ## Boundaries that govern the next work
 

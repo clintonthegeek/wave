@@ -242,6 +242,8 @@ int main(int argc, char *argv[])
     // Only used to label an optimistic block before the host answers. The committed
     // block's author comes from the log.
     window.setLocalActor(Wave::Actor{actorAddress});
+    const QString authorityHost = qEnvironmentVariable("WAVE_HOST", QStringLiteral("waves.local"));
+    window.setConversationHost(Wave::Host{authorityHost});
     window.show();
 
     if (!host.isEmpty()) {

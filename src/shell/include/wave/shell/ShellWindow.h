@@ -69,6 +69,11 @@ public:
     /// gets its real author, because that comes from the log.
     void setLocalActor(const Actor &actor);
 
+    /// The authority domain used when the user creates a conversation.
+    /// A missing host leaves creation unavailable rather than inventing an
+    /// authority identity inside the widget layer.
+    void setConversationHost(const Host &host);
+
     /// Who this client may offer to remove from a conversation, T-108.
     ///
     /// A capability, not an authorisation decision — see `ConversationPane::setRemovableParticipants`.
@@ -117,9 +122,13 @@ private:
 
     void onConversationActivated(const ConversationId &conversation);
     void onSourceChanged();
+    void onCreateConversationRequested();
 
     ConversationSource *m_source = nullptr;
     ConversationWriter *m_writer = nullptr;
+    Host m_conversationHost;
+    std::optional<ConversationId> m_pendingCreatedConversation;
+    QString m_pendingCreatedTitle;
     QSplitter *m_splitter = nullptr;
     NavigationPane *m_navigation = nullptr;
     ConversationListPane *m_list = nullptr;

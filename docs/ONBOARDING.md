@@ -148,6 +148,11 @@ Running a local development client still needs an identity:
 authority for startup arguments. Do not infer that a configured local actor is
 a server-authenticated account.
 
+`WAVE_HOST` names the authority domain embedded in newly created conversation
+IDs. It defaults to `waves.local` for development and should be set to the
+server's stable public domain when creating conversations on a hosted server;
+it is separate from the WebSocket endpoint, which may be a proxy or localhost.
+
 Read `src/tests/tst_shell.cpp` and then `src/tests/tst_store_source.cpp`. They are
 where T-101 and T-102's real behaviour is, and their comments explain the defects the
 tests found rather than just the passing state.

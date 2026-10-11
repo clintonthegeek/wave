@@ -10,6 +10,7 @@
 
 class QLabel;
 class QListView;
+class QPushButton;
 
 namespace Wave
 {
@@ -94,6 +95,8 @@ public:
     /// the widget-tree-by-string approach `ONBOARDING.md` § Traps warns about. Read-only use —
     /// a test that selected or scrolled from here would be testing Qt.
     QListView *listView() const { return m_view; }
+    QPushButton *createConversationButton() const { return m_createConversation; }
+    void setCanCreateConversation(bool canCreate);
 
     /// Whether the view believes every row is the same height.
     ///
@@ -113,6 +116,10 @@ Q_SIGNALS:
     /// so a programmatic restore is distinguishable from a user action.
     void currentConversationChanged(const std::optional<Wave::ConversationId> &conversation);
 
+    /// The user requested a new conversation. The window handles the write
+    /// because it owns the `ConversationWriter` capability.
+    void createConversationRequested();
+
 private:
     void buildUi();
 
@@ -130,6 +137,7 @@ private:
     void setFilterInternal(ConversationFilter filter);
 
     QLabel *m_heading = nullptr;
+    QPushButton *m_createConversation = nullptr;
     QListView *m_view = nullptr;
     /// The delegate that paints each row. Held so the pane can answer "what does this row show"
     /// by asking the thing that draws it.

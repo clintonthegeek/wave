@@ -13,6 +13,8 @@
 
 #include <QSplitter>
 #include <QStatusBar>
+#include <QInputDialog>
+#include <QLineEdit>
 
 namespace Wave
 {
@@ -57,6 +59,12 @@ MainWindow::~MainWindow() = default;
 void MainWindow::setLocalActor(const Actor &actor)
 {
     m_conversation->setLocalActor(actor);
+}
+
+void MainWindow::setConversationHost(const Host &host)
+{
+    m_conversationHost = host;
+    m_list->setCanCreateConversation(m_writer && !m_conversationHost.isNull());
 }
 
 void MainWindow::setRemovableParticipants(const QStringList &addresses)
@@ -117,6 +125,26 @@ void MainWindow::buildUi()
 
     connect(m_list, &ConversationListPane::conversationActivated,
             this, &MainWindow::onConversationActivated);
+    connect(m_list, &ConversationListPane::createConversationRequested,
+            this, &MainWindow::onCreateConversationRequested);
+    if (m_writer) {
+        connect(m_writer, &ConversationWriter::submitted, this,
+                [this](const ConversationId &conversation) {
+                    if (m_pendingCreatedConversation != conversation)
+                        return;
+                    statusBar()->showMessage(i18n("Created \"%1\".", m_pendingCreatedTitle), 5000);
+                    m_pendingCreatedConversation.reset();
+                    m_pendingCreatedTitle.clear();
+                });
+        connect(m_writer, &ConversationWriter::submissionFailed, this,
+                [this](const ConversationId &conversation, const QString &reason) {
+                    if (m_pendingCreatedConversation != conversation)
+                        return;
+                    statusBar()->showMessage(i18n("Could not create the Wave: %1", reason), 8000);
+                    m_pendingCreatedConversation.reset();
+                    m_pendingCreatedTitle.clear();
+                });
+    }
 
     // An empty id means the open conversation left the list, or was closed
     // programmatically. The right pane hears about both: a stale right pane beside
@@ -140,6 +168,38 @@ void MainWindow::buildUi()
 
     m_list->setSource(m_source);
     onSourceChanged();
+}
+
+void MainWindow::onCreateConversationRequested()
+{
+    if (!m_writer || m_conversationHost.isNull())
+        return;
+
+    bool accepted = false;
+    const QString title = QInputDialog::getText(this,
+                                                i18n("Create a Wave"),
+                                                i18n("Conversation title:"),
+                                                QLineEdit::Normal,
+                                                QString(),
+                                                &accepted);
+    if (!accepted)
+        return;
+
+    const std::optional<ConversationId> conversation =
+        m_writer->createConversation(m_conversationHost, title);
+    if (!conversation) {
+        statusBar()->showMessage(i18n("Could not create the Wave: %1", m_writer->lastError()));
+        return;
+    }
+    if (m_writer->submission() == ConversationWriter::Submission::InFlight) {
+        m_pendingCreatedConversation = *conversation;
+        m_pendingCreatedTitle = title;
+        statusBar()->showMessage(i18n("Creating the Wave…"));
+    } else if (m_writer->submission() == ConversationWriter::Submission::Applied) {
+        statusBar()->showMessage(i18n("Created \"%1\".", title), 5000);
+    } else if (m_writer->submission() == ConversationWriter::Submission::Failed
+             || m_writer->submission() == ConversationWriter::Submission::Refused)
+        statusBar()->showMessage(i18n("Could not create the Wave: %1", m_writer->lastError()));
 }
 
 void MainWindow::onPlaybackPositionRequested(const Seq &seq)

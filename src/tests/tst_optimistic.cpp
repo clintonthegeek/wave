@@ -45,19 +45,24 @@
 // claim here is about what was *rendered*, which is a thing the widget can answer for itself.
 #include "ConversationBody.h"
 #include "ConversationComposer.h"
+#include "ConversationListPane.h"
 #include "ConversationPane.h"
 
 #include <QElapsedTimer>
 #include <QFile>
+#include <QInputDialog>
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 #include <QUrl>
 
+#include <algorithm>
 #include <optional>
 
 using namespace Wave;
@@ -109,6 +114,7 @@ struct Client
         writer.setActor(actor);
         source.setActor(actor);
         window.setLocalActor(actor);
+        window.setConversationHost(Host{QStringLiteral("waves.local")});
     }
 
     /// Connects and shows. Returns false when the client never reached `Online`, which every test
@@ -168,6 +174,7 @@ private Q_SLOTS:
     void aRemoteDraftIsVisibleInTwoRealWindowsWithoutAnEvent();
     void aClientWithNoCacheCatchesUpFromTheHostOnReconnect();
     void aClientWithAnEmptyCacheLearnsTheConversationFromTheHost();
+    void aFreshClientCanCreateAConversationAndAdmitASecondClient();
     void anOfflineClientWithdrawsRatherThanLeavingAParagraphOnScreen();
     void aStaleCacheIsRefusedRatherThanPatchedOver();
     void aTamperedEventIsRefusedAndTheCacheKeepsWhatItHad();
@@ -718,6 +725,76 @@ void tst_optimistic::aClientWithAnEmptyCacheLearnsTheConversationFromTheHost()
     QVERIFY(waitFor([&] { return client.window.conversationPane()->body()->blockCount() == 1; }));
     QCOMPARE(client.shownBodies(),
              QStringList{QStringLiteral("Written before this client existed.")});
+}
+
+void tst_optimistic::aFreshClientCanCreateAConversationAndAdmitASecondClient()
+{
+    const Actor firstTimeActor{QStringLiteral("firsttime@waves.local")};
+    const QString firstTimePassword = QStringLiteral("empty-client-password");
+    QVERIFY2(m_users->createUser(firstTimeActor, QStringLiteral("First time"), firstTimePassword).has_value(),
+             qPrintable(QStringLiteral("could not provision the empty-client account: %1").arg(m_users->lastError())));
+    Client alice(QDir(m_dir.path()).filePath(QStringLiteral("client-create-alice")),
+                 firstTimeActor, firstTimePassword, m_port);
+    Client sam(QDir(m_dir.path()).filePath(QStringLiteral("client-create-sam")),
+               kSam, kSamPassword, m_port);
+    QVERIFY2(alice.openedCleanly(), qPrintable(alice.openProblem));
+    QVERIFY2(sam.openedCleanly(), qPrintable(sam.openProblem));
+    QVERIFY2(alice.comeOnline(), "the empty owner client never reached the server");
+    QVERIFY2(sam.comeOnline(), "the second empty client never reached the server");
+    QCOMPARE(alice.window.conversationListPane()->visibleCount(), 0);
+    QVERIFY2(alice.window.conversationListPane()->createConversationButton()->isEnabled(),
+             "the configured authority host and writer should enable creation in an empty client");
+
+    QTimer::singleShot(0, [] {
+        for (QWidget *topLevel : QApplication::topLevelWidgets()) {
+            auto *dialog = qobject_cast<QInputDialog *>(topLevel);
+            if (!dialog)
+                continue;
+            dialog->setTextValue(QStringLiteral("Created from the empty client"));
+            dialog->accept();
+            return;
+        }
+    });
+    QTest::mouseClick(alice.window.conversationListPane()->createConversationButton(),
+                      Qt::LeftButton);
+
+    QVERIFY2(waitFor([&] {
+                 const QList<ConversationSummary> conversations = alice.source.conversations();
+                 return std::any_of(conversations.cbegin(), conversations.cend(), [](const auto &item) {
+                     return item.title == QStringLiteral("Created from the empty client");
+                 });
+             }),
+             "the conversation created through the UI never appeared in its owner client");
+
+    const QList<ConversationSummary> ownedConversations = alice.source.conversations();
+    const auto created = std::find_if(ownedConversations.cbegin(), ownedConversations.cend(), [](const auto &item) {
+        return item.title == QStringLiteral("Created from the empty client");
+    });
+    QVERIFY2(created != ownedConversations.cend(), "the created conversation must have a readable summary");
+    const ConversationId conversation = created->id;
+    const QList<Event> createdEvents = m_hostStore->eventsAfter(conversation, NoSeq);
+    QCOMPARE(createdEvents.size(), 1);
+    QCOMPARE(createdEvents.first().type(), OperationType::CreateConversation);
+    QCOMPARE(createdEvents.first().actor, firstTimeActor);
+
+    // Membership is a deliberate second action. The conversation itself was
+    // created by Alice's window, not provisioned through the fixture writer.
+    m_hostTransport->setActor(firstTimeActor);
+    m_writer->setActor(firstTimeActor);
+    QVERIFY2(m_writer->addParticipant(conversation, kSam, Role::Participant),
+             "the owner could not admit the second real client");
+    QVERIFY2(waitFor([&] {
+                 const QList<ConversationSummary> conversations = sam.source.conversations();
+                 return std::any_of(conversations.cbegin(), conversations.cend(), [&conversation](const auto &item) {
+                     return item.id == conversation;
+                 });
+             }),
+             "the newly authorized client did not learn the created conversation through membership");
+    const QList<ConversationSummary> samConversations = sam.source.conversations();
+    const auto visibleToSam = std::find_if(samConversations.cbegin(), samConversations.cend(),
+                                           [&conversation](const auto &item) { return item.id == conversation; });
+    QVERIFY2(visibleToSam != samConversations.cend(), "the authorized second client must receive a summary");
+    QCOMPARE(visibleToSam->title, QStringLiteral("Created from the empty client"));
 }
 
 void tst_optimistic::anOfflineClientWithdrawsRatherThanLeavingAParagraphOnScreen()
