@@ -13,6 +13,7 @@ target_link_libraries(wave_collabtext_adoption_probe PRIVATE Qt6::Core)
 target_compile_definitions(wave_collabtext_adoption_probe PRIVATE
     WAVE_PROTOCOL_V2_EVENT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../protocol-v2-vectors/event-v2.json"
     WAVE_PROTOCOL_V1_HISTORY_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../protocol-v2-vectors/history-v1.json"
+    WAVE_PROTOCOL_V2_REPLY_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../protocol-v2-vectors/reply-create-v2.json"
 )
 
 enable_testing()

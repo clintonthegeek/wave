@@ -2754,5 +2754,23 @@ The installed public consumer now checks literal CTBO/0003 marker-operation
 bytes and a literal CTPT/2 token against the current candidate, then decodes the
 frozen CTBO frame and applies it to a second replica. This complements the
 existing CTBO/0002 archive fixture and makes the exact marker writer output
-reviewable. It is candidate-bound evidence: an older-package/newer-reader test
-is still required before claiming the retained-reader matrix.
+reviewable. It is candidate-bound evidence; each replacement adoption candidate
+must replay these fixtures before the Wave pin moves.
+
+## 2026-10-11 — T-406: validate the atomic first-reply event
+
+Added a literal seq-4 `block.apply_delta` event after a frozen v1 history and a
+regular v2 delta. Its single payload carries a CTBO/0003 marker insertion and
+`reply.action=create` with the corresponding CTPT/2 token and reply block data.
+The Python verifier checks its strict shape, canonical event ID and chained
+history hash. The installed public consumer decodes the operation and token,
+replays the full mixed prefix into two independent scoped engines, and verifies
+the token does not resolve before the event but resolves at byte boundary 17
+after it. This proves the wire event can carry the coupled change; host-side
+admission, thread projection and pin registration remain untested.
+
+The user clarified that there is no userbase or install base to maintain. The
+compatibility contract therefore starts at the pinned adoption candidate, and
+pre-adoption alpha stores/package versions need no migration. Keep literal reader
+fixtures for formats emitted from this cut and rerun them against each candidate
+before moving the pin; remove old-alpha upgrade tests from the Stage-4 gate.

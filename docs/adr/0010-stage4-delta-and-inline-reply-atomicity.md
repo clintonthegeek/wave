@@ -77,7 +77,10 @@ implementing the formatter; this ADR does not pre-judge those semantics.
   event reader handles the entire v2 stream.
 - The exact installed Core pin and generated-byte behavior are not protocol
   guarantees. Wave owns adapter versioning, durable device/system allocators,
-  reader fixtures, and migration tests.
+  and literal reader fixtures. The adoption candidate starts the retained-reader
+  contract; pre-adoption alpha stores and package versions have no migration
+  guarantee. Each later candidate must replay the adopted fixtures before Wave
+  moves its pin.
 
 ## Alternatives rejected
 

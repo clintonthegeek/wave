@@ -546,11 +546,12 @@ event counts were inspected; see the stage-3 plan's completion footer.
   detachment and compensating restoration, plus literal CTBO/0002
   insertion/compensation bytes and unknown-version refusal. Its EventStore replay
   probe uses a single stable projection actor and deterministic prefix replay,
-  never event IDs as actors. Both focused probes pass. This does not yet exercise the
-  production `Document` projection, first-reply marker/thread transaction,
-  CTBO/0002 upgrade-reader path across package versions. Literal CTBO/0003
-  marker-operation and CTPT/2 token goldens now pass in the installed consumer;
-  a cross-version package matrix remains open. ADR 0010 and protocol
+  never event IDs as actors. Both focused probes pass. The user confirmed there
+  is no userbase or install base to preserve; pre-adoption alpha stores/packages
+  are outside the compatibility contract. Literal candidate CTBO/0002,
+  CTBO/0003 and CTPT/2 fixtures now pass, including a mixed-history first-reply
+  event replayed on two consumers. Future candidate releases must rerun these
+  fixtures. Durable host reply projection and pinning remain open. ADR 0010 and protocol
   §§4.9–10.1 now bind delta admission,
   invertibility, revisions, replacement conversion, identity, reply atomicity
   and fallback negotiation. Independent protocol fixtures now include a Python
@@ -562,9 +563,9 @@ event counts were inspected; see the stage-3 plan's completion footer.
   events. The installed public consumer reads a literal `block.apply_delta`
   event, validates its event/history hashes, unwraps the CTBO/0002 update and
   replays it to two fresh scoped replicas; Python independently verifies the same
-  event vector and frozen legacy predecessor. First-reply event projection,
-  producer namespace/counter proof and cross-version marker-reader fixtures
-  remain T-406 work. T-407/T-408 production gates remain open. The prior
+  event vector and frozen legacy predecessor. Host-side atomic reply projection
+  and pin registration plus producer namespace/counter proof remain T-406 work.
+  T-407/T-408 production gates remain open. The prior
   maintainer questions are answered in
   `docs/handoff/collabtext-integration-feedback.md`.
 - [ ] **T-407 — Put `Document` on the real projection path.**
@@ -581,8 +582,10 @@ event counts were inspected; see the stage-3 plan's completion footer.
   encoding Wave will write; a `wpos1:` or delta wrapper alone is insufficient.
   Test deterministic conversion of representative old logs on two fresh
   replicas, durable producer counters and explicit stream/epoch scope.
-  *Done when:* independent consumer compilation, golden bytes, replay after
-  restart and an upgrade-reader test pass. *Blocks:* durable delta admission.
+  *Done when:* independent consumer compilation, golden readers for every
+  adopted writer format, replay after restart, and a rerun of those fixtures
+  against each replacement candidate pass. No migration from pre-adoption alpha
+  stores is required. *Blocks:* durable delta admission.
 - [ ] **T-401 — `Document` backed by `collabtext`.**
   One public text-engine facade per block, inside a Wave-owned adapter. Keep
   block order and threading in the manifest. The adapter materializes bodies

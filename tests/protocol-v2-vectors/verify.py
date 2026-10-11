@@ -40,6 +40,10 @@ def load_v1_history():
     return json.loads((Path(__file__).parent / "history-v1.json").read_text(encoding="utf-8"))
 
 
+def load_reply_create_event():
+    return json.loads((Path(__file__).parent / "reply-create-v2.json").read_text(encoding="utf-8"))
+
+
 class ProtocolVectors(unittest.TestCase):
     def test_legacy_replace_bytes_and_hash_remain_fixed(self):
         old = event("block.replace_body", {
@@ -99,6 +103,42 @@ class ProtocolVectors(unittest.TestCase):
         self.assertEqual(previous, history)
         self.assertEqual(hashlib.sha256(previous + encoded).digest()[:21].hex(),
                          fixture["history_hash"])
+
+        reply = load_reply_create_event()
+        previous = bytes.fromhex(fixture["history_hash"])
+        self.assertEqual(set(reply), {
+            "actor", "conversation_id", "occurred_at", "origin_host", "payload",
+            "recorded_at", "seq", "type", "event_id", "prev_hash", "history_hash",
+        })
+        self.assertEqual(reply["seq"], 4)
+        self.assertEqual(reply["prev_hash"], fixture["history_hash"])
+        self.assertEqual(reply["type"], "block.apply_delta")
+        reply_payload = reply["payload"]
+        self.assertEqual(set(reply_payload), {"block_id", "delta", "document_epoch", "reply"})
+        self.assertEqual(reply_payload["document_epoch"], 1)
+        self.assertTrue(reply_payload["delta"].startswith("wdlt1:"))
+        reply_descriptor = reply_payload["reply"]
+        self.assertEqual(set(reply_descriptor), {
+            "action", "anchor_position", "attrs", "block_id", "body", "body_format",
+        })
+        self.assertEqual(reply_descriptor["action"], "create")
+        self.assertEqual(reply_descriptor["body_format"], "text/plain")
+        self.assertEqual(reply_descriptor["attrs"], {"kind": "paragraph"})
+        self.assertTrue(reply_descriptor["anchor_position"].startswith("wpos2:"))
+        marker_bytes = base64.urlsafe_b64decode(
+            reply_payload["delta"][6:] + "=" * ((4 - len(reply_payload["delta"][6:]) % 4) % 4))
+        marker_suffix = reply_payload["delta"][6:]
+        self.assertEqual(base64.urlsafe_b64encode(marker_bytes).decode().rstrip("="), marker_suffix)
+        self.assertTrue(marker_bytes.startswith(b"CTBO0003:"))
+        token = reply_descriptor["anchor_position"][6:]
+        token_bytes = base64.urlsafe_b64decode(token + "=" * ((4 - len(token) % 4) % 4))
+        self.assertEqual(base64.urlsafe_b64encode(token_bytes).decode().rstrip("="), token)
+        self.assertTrue(token_bytes.startswith(b"CTPT\0\2"))
+        canonical_reply = {key: reply[key] for key in canonical_fields}
+        reply_encoded = canonical(canonical_reply)
+        self.assertEqual(hashlib.sha256(reply_encoded).digest()[:16].hex(), reply["event_id"])
+        self.assertEqual(hashlib.sha256(previous + reply_encoded).digest()[:21].hex(),
+                         reply["history_hash"])
 
 
 if __name__ == "__main__":

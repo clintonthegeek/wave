@@ -37,8 +37,12 @@ The current candidate's retained CTBO/0002–0003 and CTPT/1–2 readers begin w
 this adoption cut, not earlier experimental stores. Wave now has public-API
 marker, literal CTBO/0002 and EventStore replay probes; see
 [`../reference-notes/reports/2026-10-11-collabtext-wave-core-response.md`](../reference-notes/reports/2026-10-11-collabtext-wave-core-response.md).
-Those probes are not production `Document`, reply-transaction, package-upgrade
-or real-client evidence.
+Those probes are not production `Document`, host reply-transaction, durable pin,
+or real-client evidence. The user confirmed there is no userbase or install base
+to preserve; pre-adoption alpha stores and packages are outside the compatibility
+contract. The adopted candidate's emitted formats remain covered by literal
+fixtures, and each replacement candidate must replay those fixtures before its
+pin moves.
 
 ## Production boundary
 
@@ -80,9 +84,10 @@ the event-only update field. The installed consumer reads the corresponding
 static `block.apply_delta` event after a frozen two-event v1 conversation and
 block-insert prefix, verifies all event IDs and history hashes, decodes the
 opaque update through the public Core API and replays it on two fresh scoped
-engines. Literal CTBO/0003 marker-operation and CTPT/2 position bytes are also
-checked by the installed consumer. The old replacement hash is fixed in both
-implementations.
+engines. A second event combines a CTBO/0003 marker update and
+`reply.action=create`; two consumers replay the full prefix and resolve the
+stored CTPT/2 marker at its expected boundary. Literal CTBO/0003 and CTPT/2
+goldens are checked. The old replacement hash is fixed in both implementations.
 The wire now sends an explicit v1 offer on both `hello` and `auth`; the server
 selects v1, reports only v1 in a typed incompatibility response for a v2-only
 offer, and permits a v1 retry before creating a session. The WebSocket client
@@ -91,13 +96,14 @@ unsupported adapter. `tst_wire` and the loopback `tst_socket` exercise these
 paths. The server intentionally does not advertise v2 until it can read all v2
 events. T-406 still needs:
 
-- collision/namespace validation and durable producer/system counter design
-  exercised in Wave-owned code;
-- cross-version reader fixtures for each format Wave will write, including
-  CTBO/0003 and a new build replaying an older package's fixture. Current
-  candidate byte goldens catch writer drift but do not establish that matrix;
-- first-reply marker/thread event projection and compensation fixtures, plus
-  `ReplaceBody` conflict and malformed/deferred delta outcomes.
+- producer namespace/collision validation and durable per-device/system counter
+  behavior exercised in Wave-owned code;
+- host-side first-reply marker/thread projection, derived pin registration and
+  compensation, plus `ReplaceBody` conflict and malformed/deferred delta outcomes.
+
+Pre-adoption alpha stores and packages need no migration or reader compatibility.
+The installed consumer's literal reader fixtures define the adoption baseline;
+every later candidate must replay those same bytes before Wave moves its pin.
 
 The full protocol and decision are in
 [`../specs/0001-wave-0.1-protocol.md`](../specs/0001-wave-0.1-protocol.md) and

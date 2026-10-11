@@ -93,10 +93,11 @@ candidate, test commands and limits in
 2. **Archival operations:** the candidate retains CTBO/0002 and adds CTBO/0003;
    Wave now has a literal CTBO/0002 insert/compensation fixture and typed
    unknown-version refusal. It still needs CTBO/0003 archive coverage and an
-   upgrade-reader test for every format Wave writes. The library reader
-   obligation starts at this candidate; it does not
-   cover earlier experimental alpha stores or guarantee ABI stability. Never
-   recreate populated CRDT state from visible strings.
+   literal reader fixtures for every format Wave writes, rerun against each
+   replacement candidate before moving the pin. The reader obligation starts at
+   this candidate; pre-adoption alpha stores have no migration guarantee, and
+   the package has no ABI stability promise. Never recreate populated CRDT state
+   from visible strings.
 3. **Legacy replay/replacement:** the public `ProjectionAllocator` and its
    versioned scope/adapter derivation settle projection identity. Wave must
    version the edit-shape translator, check namespace collisions, keep it

@@ -428,6 +428,111 @@ bool checkIndependentProtocolV2Replay()
                   "both independent consumers must replay the accepted event update to the same document");
 }
 
+bool checkAtomicFirstReplyFixture()
+{
+    QFile historyFile(QStringLiteral(WAVE_PROTOCOL_V1_HISTORY_FIXTURE));
+    if (!expect(historyFile.open(QIODevice::ReadOnly), "reply fixture's v1 prefix must open")) return false;
+    const auto history = QJsonDocument::fromJson(historyFile.readAll()).array();
+    const QJsonObject legacyInsert = history.at(1).toObject();
+    const QJsonObject legacyPayload = legacyInsert.value(QStringLiteral("payload")).toObject();
+
+    QFile deltaFile(QStringLiteral(WAVE_PROTOCOL_V2_EVENT_FIXTURE));
+    if (!expect(deltaFile.open(QIODevice::ReadOnly), "reply fixture's regular delta prefix must open")) return false;
+    const QJsonObject deltaEvent = QJsonDocument::fromJson(deltaFile.readAll()).object();
+    const QJsonObject deltaPayload = deltaEvent.value(QStringLiteral("payload")).toObject();
+    const QByteArray deltaBytes = QByteArray::fromBase64(
+        deltaPayload.value(QStringLiteral("delta")).toString().mid(6).toLatin1(), QByteArray::Base64UrlEncoding);
+    auto deltaOperation = Crdt::decode_operation(
+        std::string(deltaBytes.constData(), static_cast<std::size_t>(deltaBytes.size())));
+    if (!expect(deltaOperation.ok(), "reply fixture's regular delta must decode")) return false;
+
+    QFile replyFile(QStringLiteral(WAVE_PROTOCOL_V2_REPLY_FIXTURE));
+    if (!expect(replyFile.open(QIODevice::ReadOnly), "first-reply event fixture must open")) return false;
+    const auto parsed = QJsonDocument::fromJson(replyFile.readAll());
+    if (!expect(parsed.isObject(), "first-reply fixture must be an event object")) return false;
+    const QJsonObject event = parsed.object();
+    const QJsonObject payload = event.value(QStringLiteral("payload")).toObject();
+    const QJsonObject reply = payload.value(QStringLiteral("reply")).toObject();
+    if (!expect(event.value(QStringLiteral("seq")).toInt() == 4 &&
+                event.value(QStringLiteral("type")).toString() == QStringLiteral("block.apply_delta") &&
+                payload.keys() == QStringList{QStringLiteral("block_id"), QStringLiteral("delta"),
+                                              QStringLiteral("document_epoch"), QStringLiteral("reply")} &&
+                reply.keys() == QStringList{QStringLiteral("action"), QStringLiteral("anchor_position"),
+                                            QStringLiteral("attrs"), QStringLiteral("block_id"),
+                                            QStringLiteral("body"), QStringLiteral("body_format")} &&
+                reply.value(QStringLiteral("action")).toString() == QStringLiteral("create") &&
+                reply.value(QStringLiteral("body_format")).toString() == QStringLiteral("text/plain") &&
+                reply.value(QStringLiteral("attrs")).toObject()
+                    == QJsonObject{{QStringLiteral("kind"), QStringLiteral("paragraph")}},
+                "one canonical event must carry both marker update and strict reply creation data")) return false;
+
+    QJsonObject canonicalEvent = event;
+    canonicalEvent.remove(QStringLiteral("event_id"));
+    canonicalEvent.remove(QStringLiteral("prev_hash"));
+    canonicalEvent.remove(QStringLiteral("history_hash"));
+    const QByteArray canonicalBytes = QJsonDocument(canonicalEvent).toJson(QJsonDocument::Compact);
+    const QByteArray eventId = QCryptographicHash::hash(canonicalBytes, QCryptographicHash::Sha256)
+                                   .left(16).toHex();
+    if (!expect(eventId == event.value(QStringLiteral("event_id")).toString().toLatin1(),
+                "first-reply fixture must preserve its canonical event id")) return false;
+    const QByteArray previous = QByteArray::fromHex(event.value(QStringLiteral("prev_hash")).toString().toLatin1());
+    if (!expect(previous.toHex() == deltaEvent.value(QStringLiteral("history_hash")).toString().toLatin1(),
+                "first-reply event must follow the regular delta event")) return false;
+    const QByteArray historyHash = QCryptographicHash::hash(previous + canonicalBytes,
+                                                            QCryptographicHash::Sha256).left(21).toHex();
+    if (!expect(historyHash == event.value(QStringLiteral("history_hash")).toString().toLatin1(),
+                "first-reply fixture must continue the canonical event history")) return false;
+
+    const QByteArray operationBytes = QByteArray::fromBase64(
+        payload.value(QStringLiteral("delta")).toString().mid(6).toLatin1(), QByteArray::Base64UrlEncoding);
+    if (!expect(payload.value(QStringLiteral("delta")).toString().startsWith(QStringLiteral("wdlt1:")) &&
+                operationBytes.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)
+                    == payload.value(QStringLiteral("delta")).toString().mid(6).toLatin1() &&
+                operationBytes.startsWith("CTBO0003:"),
+                "first-reply update must use the marker-capable operation format")) return false;
+    auto markerOperation = Crdt::decode_operation(
+        std::string(operationBytes.constData(), static_cast<std::size_t>(operationBytes.size())));
+    if (!expect(markerOperation.ok(), "first-reply marker update must decode through the public API")) return false;
+
+    const QString position = reply.value(QStringLiteral("anchor_position")).toString();
+    if (!expect(position.startsWith(QStringLiteral("wpos2:")), "first reply must carry a typed marker position")) return false;
+    const QByteArray tokenBytes = QByteArray::fromBase64(
+        position.mid(6).toLatin1(), QByteArray::Base64UrlEncoding);
+    if (!expect(tokenBytes.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)
+                    == position.mid(6).toLatin1(),
+                "first-reply position must use canonical unpadded base64url")) return false;
+    const auto token = decode_position_as<TextMarker>(std::string(tokenBytes.constData(),
+                                                                  static_cast<std::size_t>(tokenBytes.size())));
+    if (!expect(token.ok(), "reply position must decode as a typed text marker")) return false;
+
+    const PositionScope streamScope{
+        event.value(QStringLiteral("conversation_id")).toString().toStdString(),
+        payload.value(QStringLiteral("block_id")).toString().toStdString(), Primitive::text, 1};
+    auto allocatorA = ProjectionAllocator::create(streamScope, "wave/legacy-body", 1);
+    auto allocatorB = ProjectionAllocator::create(streamScope, "wave/legacy-body", 1);
+    if (!expect(allocatorA.ok() && allocatorB.ok(), "reply replicas must use identical legacy stream scopes")) return false;
+    auto replayA = CrdtEngine::create(allocatorA.value(), streamScope);
+    auto replayB = CrdtEngine::create(allocatorB.value(), streamScope);
+    if (!expect(replayA.ok() && replayB.ok(), "reply replicas must be constructible")) return false;
+    for (auto *engine : {replayA.value().get(), replayB.value().get()}) {
+        auto oldInsert = engine->try_insert(0, legacyPayload.value(QStringLiteral("body")).toString().toStdString());
+        if (!expect(oldInsert.ok(), "reply replicas must project the old block.insert event")) return false;
+        if (!expect(engine->apply_remote(deltaOperation.value()).kind() == ApplyOutcomeKind::applied,
+                    "reply replicas must replay the accepted ordinary delta first")) return false;
+        const auto before = engine->resolve(token.value());
+        if (!expect(!before.ok() && before.error().code() == ErrorCode::awaiting_state,
+                    "the first-reply address must await the event that creates its marker")) return false;
+        if (!expect(engine->apply_remote(markerOperation.value()).kind() == ApplyOutcomeKind::applied,
+                    "one first-reply event must install its marker update")) return false;
+        const auto after = engine->resolve(token.value());
+        if (!expect(after.ok() && after.value().byte_offset == 17,
+                    "the event's stored token must resolve to its newly inserted marker")) return false;
+    }
+    return expect(replayA.value()->text() == "café codec probe" &&
+                  replayB.value()->text() == replayA.value()->text(),
+                  "both replicas must preserve the anchor body while adding the reply marker");
+}
+
 bool checkRetainedCtbo0002Archive()
 {
     // Literal archive bytes retained from the upstream consumer contract.
@@ -473,6 +578,7 @@ int main()
     if (!checkOperationCodecIsCandidateBoundEvidenceOnly()) return 1;
     if (!checkRetainedCtbo0002Archive()) return 1;
     if (!checkIndependentProtocolV2Replay()) return 1;
+    if (!checkAtomicFirstReplyFixture()) return 1;
     std::cout << "Wave consumer probes passed against the installed collabtext candidate.\n";
     return 0;
 }
