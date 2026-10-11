@@ -616,10 +616,13 @@ event counts were inspected; see the stage-3 plan's completion footer.
   wrong-block rejection, accepted reply tombstone plus marker detachment, and
   before/after playback cuts pass in `tst_collabtext_document`; local snapshot
   restart and schema-v4 checks pass in `tst_store_source`. Full 16/16 CTest.
-- [ ] **T-409 — Implement typed formatting over shared text.**
-  Implement the T-406-specified operation and relative span endpoints,
-  overlap/insertion/deletion rules, serialization and replay behind `Document`;
-  do not treat the unwritten `block_span` table as formatting support.
+- [~] **T-409 — Implement typed formatting over shared text.**
+  ADR 0015 binds identity-bounded span IDs, CTPT/1 endpoints, overlap and
+  insertion/deletion behavior without adding a tenth operation. Implement the
+  typed `format` mutation inside `block.apply_delta`, serialization, projection
+  and replay behind `Document`;
+
+  Plan: [T-409 inline formatting](docs/plans/2026-10-11-t409-inline-formatting.md).
   *Done when:* simultaneous text/format edits, undo and historical playback
   agree on typed nodes across two clients. If the protocol decision defers
   formatting, record that explicit change to the stage-4 deliverable and gate.

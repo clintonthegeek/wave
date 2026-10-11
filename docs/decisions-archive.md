@@ -2883,3 +2883,13 @@ replicated. The saved cursor advances only after the accepted update is folded;
 failure to save local undo metadata cannot make an already accepted event look
 rejected. The T-404 restart, movement, adjacent-deletion, detachment and
 playback checks pass in the current candidate.
+
+## 2026-10-11 — T-409 formatting spans follow text identities
+
+Inline formatting stays in the existing `block.apply_delta` operation. Each
+span has a stable UUID and two scoped CTPT/1 text boundaries; no integer range
+is written to history. Overlapping emphasis combines, and overlapping links
+use a UUID tie-break, so independent spans are retained and normalized
+independently of delivery order. Creation/deletion are compensated by toggling
+the same span id. ADR 0015 and protocol §4.9 bind the event shape before the
+adapter changes.

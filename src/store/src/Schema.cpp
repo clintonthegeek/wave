@@ -155,18 +155,6 @@ CREATE TABLE IF NOT EXISTS participant (
     FOREIGN KEY (conversation_id) REFERENCES conversation(id) ON DELETE CASCADE
 ) STRICT;
 
--- §1.6 the honest gap: start/end are character offsets, which protocol §0 rule 2
--- rejects for anchors. Correct for stages 1-3, replaced by positions at stage 4.
--- Nothing writes this table yet, because no operation carries spans at stage 1.
-CREATE TABLE IF NOT EXISTS block_span (
-    block_id   TEXT    NOT NULL,
-    span_id    TEXT    NOT NULL,
-    kind       TEXT    NOT NULL,   -- 'bold' | 'italic' | 'link' | ... typed, never 'html'
-    start      INTEGER NOT NULL,   -- PROVISIONAL: character offset
-    end        INTEGER NOT NULL,
-    value      TEXT,               -- e.g. link target
-    PRIMARY KEY (block_id, span_id)
-) STRICT;
 )SQL");
 }
 

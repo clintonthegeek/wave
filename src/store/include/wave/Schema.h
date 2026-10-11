@@ -22,11 +22,9 @@
 ///   * No index on `occurred_at`. Ordering is by `seq`, never by time
 ///     (protocol §2); an index here would invite the wrong query.
 ///
-/// `block_span` (§1.6) and the `local.db` tables (§2) are transcribed too, so
-/// that the database this code opens *is* the schema document rather than a
-/// subset of it. Nothing in the reducer writes `block_span`: no operation
-/// carries inline spans at stage 1, and schema §1.6 is explicit that it is a
-/// known, named contradiction of protocol §0 rule 2 until stage 4.
+/// The `local.db` tables (§2) are transcribed too, so that the databases this
+/// code opens *are* the schema document rather than a subset of it. Inline
+/// formatting is event-derived typed state and has no offset-based table.
 namespace Wave
 {
 namespace Schema
