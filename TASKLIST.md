@@ -697,9 +697,14 @@ reclamation or offline outgoing queue is claimed by this gate.
   `conversationSnapshotIsActorScopedAndRebuiltWhenCorruptOrStale` exercises a
   cold source with no transport, actor scope, corruption fallback, and a stale
   frontier; full CTest passes 16/16 and the release build passes.
-- [ ] **T-502 — Outgoing operation queue.**
+- [x] **T-502 — Outgoing operation queue.**
   *Done when:* pending edits and reserved counters survive process death; a
-  duplicate send or ack cannot create a second accepted event.
+  duplicate send or ack cannot create a second accepted event. Evidence:
+  actor-scoped v6 durable batch queue is installed below `WaveTransport`,
+  immutable operation values and producer reservation survive a fresh
+  `LocalStore`, enqueue/receipt write failures remain retryable, conflicting
+  receipts fail closed, and duplicate ack leaves host sequence unchanged;
+  full CTest passes 16/16 and release build passes.
 - [ ] **T-503 — Reconnect and merge.**
   *Done when:* catch-up precedes upload where required by T-500, and two
   independently edited clients converge after an outage and restart.

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "wave/Refusal.h"
+#include "wave/Operation.h"
 #include "wave/Types.h"
 
 #include <QByteArray>
@@ -45,6 +46,18 @@ using ProducerReservationResult = std::variant<ProducerReservation, Failed>;
 using DocumentProducerIdentityResult = std::variant<DocumentProducerIdentity, Failed>;
 using DocumentLocalHistoryResult = std::variant<QByteArray, Failed>;
 using ConversationSnapshotRead = std::variant<std::optional<QByteArray>, Failed>;
+
+enum class OutgoingBatchState : std::uint8_t { Pending, InFlight, Applied, Rejected, Refused };
+
+struct StoredOutgoingBatch
+{
+    Actor actor;
+    OperationBatch batch;
+    OutgoingBatchState state;
+    QList<OperationOutcome> outcomes;
+};
+
+using OutgoingBatchList = std::variant<QList<StoredOutgoingBatch>, Failed>;
 
 /// `local.db`: read state, and nothing that is canonical.
 ///
@@ -133,6 +146,16 @@ public:
                                                     Seq seq,
                                                     const QByteArray &historyHash,
                                                     const QByteArray &snapshot);
+
+    /// Atomically stores one immutable batch before network submission.
+    std::optional<Failed> enqueueOutgoingBatch(const Actor &actor, const OperationBatch &batch);
+    /// Returns pending/in-flight batches in local creation order for retry.
+    OutgoingBatchList retryableOutgoingBatches(const Actor &actor) const;
+    /// Marks a batch in flight, or records its final receipt idempotently.
+    std::optional<Failed> markOutgoingInFlight(const Actor &actor, const QString &batchId);
+    std::optional<Failed> resolveOutgoingBatch(const Actor &actor,
+                                               const QString &batchId,
+                                               const QList<OperationOutcome> &outcomes);
 
     bool isOpen() const;
     QString path() const { return m_path; }

@@ -185,18 +185,18 @@ CREATE TABLE IF NOT EXISTS read_state (
     PRIMARY KEY (actor, conversation_id)
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS outgoing (
-    local_id         TEXT    NOT NULL PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS outgoing_batch (
+    actor            TEXT    NOT NULL,
     batch_id         TEXT    NOT NULL,
     conversation_id  TEXT    NOT NULL,
-    type             TEXT    NOT NULL,
-    payload          TEXT    NOT NULL,
-    inverse          TEXT,                        -- provisional rollback, §7.2 step 5
     created_at       INTEGER NOT NULL,
-    state            TEXT    NOT NULL CHECK (state IN ('pending', 'acked', 'rejected'))
+    operations       BLOB    NOT NULL CHECK (length(operations) <= 16777216),
+    state            TEXT    NOT NULL CHECK (state IN ('pending', 'in_flight', 'applied', 'rejected', 'refused')),
+    receipt          BLOB,
+    PRIMARY KEY (actor, batch_id)
 ) STRICT;
 
-CREATE INDEX IF NOT EXISTS outgoing_pending ON outgoing(state, conversation_id);
+CREATE INDEX IF NOT EXISTS outgoing_batch_retry ON outgoing_batch(actor, state, created_at, batch_id);
 
 CREATE TABLE IF NOT EXISTS local_snapshot (
     actor            TEXT    NOT NULL,

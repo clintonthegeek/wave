@@ -2,9 +2,13 @@
 #include "wave/LocalStore.h"
 
 #include "wave/Bind.h"
+#include "wave/Canonical.h"
 #include "wave/Schema.h"
 
 #include <QDir>
+#include <QDataStream>
+#include <QBuffer>
+#include <QDateTime>
 #include <QRandomGenerator>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -17,6 +21,171 @@ namespace Wave
 
 namespace
 {
+
+constexpr qsizetype kMaxOutgoingBytes = 16 * 1024 * 1024;
+constexpr qint64 kMaxQueueBytes = 64LL * 1024 * 1024;
+constexpr qint64 kMaxPendingBatches = 10'000;
+
+void configureQueueStream(QDataStream &stream)
+{
+    stream.setVersion(QDataStream::Qt_6_0);
+    stream.setByteOrder(QDataStream::BigEndian);
+}
+
+QString outgoingStateId(OutgoingBatchState state)
+{
+    switch (state) {
+    case OutgoingBatchState::Pending: return QStringLiteral("pending");
+    case OutgoingBatchState::InFlight: return QStringLiteral("in_flight");
+    case OutgoingBatchState::Applied: return QStringLiteral("applied");
+    case OutgoingBatchState::Rejected: return QStringLiteral("rejected");
+    case OutgoingBatchState::Refused: return QStringLiteral("refused");
+    }
+    return {};
+}
+
+std::optional<OutgoingBatchState> outgoingStateFromId(const QString &id)
+{
+    if (id == QLatin1String("pending")) return OutgoingBatchState::Pending;
+    if (id == QLatin1String("in_flight")) return OutgoingBatchState::InFlight;
+    if (id == QLatin1String("applied")) return OutgoingBatchState::Applied;
+    if (id == QLatin1String("rejected")) return OutgoingBatchState::Rejected;
+    if (id == QLatin1String("refused")) return OutgoingBatchState::Refused;
+    return std::nullopt;
+}
+
+QByteArray encodeOperationList(const QList<Operation> &operations)
+{
+    if (operations.isEmpty() || operations.size() > 10'000)
+        return {};
+    QByteArray bytes;
+    QDataStream stream(&bytes, QIODevice::WriteOnly);
+    configureQueueStream(stream);
+    stream.writeRawData("WOB1", 4);
+    stream << quint16(1) << quint32(operations.size());
+    for (const Operation &operation : operations) {
+        stream << Canonical::operationTypeId(operationType(operation))
+               << Canonical::payloadBytes(operation);
+    }
+    if (stream.status() != QDataStream::Ok || bytes.size() > kMaxOutgoingBytes)
+        return {};
+    return bytes;
+}
+
+std::optional<QList<Operation>> decodeOperationList(const QByteArray &bytes)
+{
+    if (bytes.isEmpty() || bytes.size() > kMaxOutgoingBytes)
+        return std::nullopt;
+    QBuffer buffer;
+    buffer.setData(bytes);
+    if (!buffer.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    QDataStream stream(&buffer);
+    configureQueueStream(stream);
+    char magic[4]{};
+    quint16 version = 0;
+    quint32 count = 0;
+    if (stream.readRawData(magic, 4) != 4 || QByteArray(magic, 4) != QByteArrayLiteral("WOB1"))
+        return std::nullopt;
+    stream >> version >> count;
+    if (stream.status() != QDataStream::Ok || version != 1 || count == 0 || count > 10'000)
+        return std::nullopt;
+    QList<Operation> operations;
+    operations.reserve(count);
+    for (quint32 i = 0; i < count; ++i) {
+        QString typeName;
+        QByteArray payload;
+        stream >> typeName >> payload;
+        OperationType type{};
+        if (stream.status() != QDataStream::Ok || payload.size() > kMaxOutgoingBytes
+            || !Canonical::operationTypeFromId(typeName, &type))
+            return std::nullopt;
+        const auto operation = Canonical::decodePayload(type, payload);
+        if (!operation)
+            return std::nullopt;
+        operations.append(*operation);
+    }
+    if (stream.status() != QDataStream::Ok || !buffer.atEnd())
+        return std::nullopt;
+    return operations;
+}
+
+QByteArray encodeOutcomes(const QList<OperationOutcome> &outcomes)
+{
+    if (outcomes.isEmpty() || outcomes.size() > 10'000)
+        return {};
+    QByteArray bytes;
+    QDataStream stream(&bytes, QIODevice::WriteOnly);
+    configureQueueStream(stream);
+    stream.writeRawData("WOR1", 4);
+    stream << quint16(1) << quint32(outcomes.size());
+    for (const auto &outcome : outcomes) {
+        if (const auto *applied = std::get_if<Applied>(&outcome))
+            stream << quint8(0) << qint64(applied->seq.value);
+        else if (const auto *rejected = std::get_if<Rejected>(&outcome))
+            stream << quint8(1) << quint8(rejected->reason) << rejected->detail;
+        else if (std::holds_alternative<Refusal>(outcome))
+            stream << quint8(2);
+        else
+            stream << quint8(3) << std::get<Failed>(outcome).reason
+                   << std::get<Failed>(outcome).retryMeaningful;
+    }
+    if (stream.status() != QDataStream::Ok || bytes.size() > kMaxOutgoingBytes)
+        return {};
+    return bytes;
+}
+
+std::optional<QList<OperationOutcome>> decodeOutcomes(const QByteArray &bytes)
+{
+    if (bytes.isEmpty() || bytes.size() > kMaxOutgoingBytes)
+        return std::nullopt;
+    QBuffer buffer;
+    buffer.setData(bytes);
+    if (!buffer.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    QDataStream stream(&buffer);
+    configureQueueStream(stream);
+    char magic[4]{};
+    quint16 version = 0;
+    quint32 count = 0;
+    if (stream.readRawData(magic, 4) != 4 || QByteArray(magic, 4) != QByteArrayLiteral("WOR1"))
+        return std::nullopt;
+    stream >> version >> count;
+    if (stream.status() != QDataStream::Ok || version != 1 || count == 0 || count > 10'000)
+        return std::nullopt;
+    QList<OperationOutcome> outcomes;
+    outcomes.reserve(count);
+    for (quint32 i = 0; i < count; ++i) {
+        quint8 tag = 0;
+        stream >> tag;
+        if (tag == 0) {
+            qint64 seq = 0;
+            stream >> seq;
+            if (seq <= 0) return std::nullopt;
+            outcomes.append(Applied{Seq{seq}});
+        } else if (tag == 1) {
+            quint8 reason = 0;
+            QString detail;
+            stream >> reason >> detail;
+            if (reason > static_cast<quint8>(Rejected::Reason::NotAMember)) return std::nullopt;
+            outcomes.append(Rejected{static_cast<Rejected::Reason>(reason), detail});
+        } else if (tag == 2) {
+            outcomes.append(Refusal::instance());
+        } else if (tag == 3) {
+            QString reason;
+            bool retry = false;
+            stream >> reason >> retry;
+            outcomes.append(Failed{reason, retry});
+        } else {
+            return std::nullopt;
+        }
+        if (stream.status() != QDataStream::Ok)
+            return std::nullopt;
+    }
+    if (!buffer.atEnd())
+        return std::nullopt;
+    return outcomes;
+}
 
 /// A connection name nothing else can collide with.
 ///
@@ -197,6 +366,13 @@ std::optional<Failed> LocalStore::open()
     if (version < 5 && !query.exec(QStringLiteral("DROP TABLE IF EXISTS local_snapshot"))) {
         return failMigration(QStringLiteral("cannot replace alpha local_snapshot in %1: %2")
                                  .arg(m_path, query.lastError().text()));
+    }
+    if (version < 6) {
+        if (!query.exec(QStringLiteral("DROP TABLE IF EXISTS outgoing"))
+            || !query.exec(QStringLiteral("DROP TABLE IF EXISTS outgoing_batch"))) {
+            return failMigration(QStringLiteral("cannot replace alpha outgoing queue in %1: %2")
+                                     .arg(m_path, query.lastError().text()));
+        }
     }
 
     // The connection already enabled WAL above. Remove only that pragma from
@@ -555,6 +731,205 @@ std::optional<Failed> LocalStore::saveConversationSnapshot(const Actor &actor,
         m_error = QStringLiteral("cannot save conversation snapshot: %1").arg(query.lastError().text());
         return Failed{m_error, true};
     }
+    m_error.clear();
+    return std::nullopt;
+}
+
+std::optional<Failed> LocalStore::enqueueOutgoingBatch(const Actor &actor, const OperationBatch &batch)
+{
+    if (!m_open || actor.isNull() || batch.conversation.value.isEmpty() || batch.batchId.isEmpty()
+        || batch.operations.isEmpty()) {
+        m_error = QStringLiteral("invalid outgoing batch");
+        return Failed{m_error, false};
+    }
+    const QByteArray operations = encodeOperationList(batch.operations);
+    if (operations.isEmpty()) {
+        m_error = QStringLiteral("outgoing batch cannot be encoded or exceeds its size limit");
+        return Failed{m_error, false};
+    }
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery query(db);
+    if (!query.exec(QStringLiteral("BEGIN IMMEDIATE"))) {
+        m_error = QStringLiteral("cannot begin outgoing batch transaction: %1").arg(query.lastError().text());
+        return Failed{m_error, true};
+    }
+    const auto fail = [this, &query](const QString &reason, bool retry) {
+        query.exec(QStringLiteral("ROLLBACK"));
+        m_error = reason;
+        return std::optional<Failed>{Failed{reason, retry}};
+    };
+    query.prepare(QStringLiteral("SELECT conversation_id, operations FROM outgoing_batch "
+                                 "WHERE actor = ? AND batch_id = ?"));
+    query.addBindValue(actor.address);
+    query.addBindValue(batch.batchId);
+    if (!query.exec())
+        return fail(QStringLiteral("cannot check outgoing batch id: %1").arg(query.lastError().text()), true);
+    if (query.next()) {
+        const bool identical = query.value(0).toString() == batch.conversation.value
+                               && query.value(1).toByteArray() == operations;
+        if (!identical)
+            return fail(QStringLiteral("outgoing batch id was reused with different contents"), false);
+        if (!query.exec(QStringLiteral("COMMIT")))
+            return fail(QStringLiteral("cannot commit repeated outgoing batch lookup: %1")
+                            .arg(query.lastError().text()), true);
+        m_error.clear();
+        return std::nullopt;
+    }
+    if (!query.exec(QStringLiteral(
+            "SELECT SUM(CASE WHEN state IN ('pending', 'in_flight') THEN 1 ELSE 0 END), "
+            "COALESCE(SUM(CASE WHEN state IN ('pending', 'in_flight') THEN length(operations) ELSE 0 END), 0) "
+            "FROM outgoing_batch")))
+        return fail(QStringLiteral("cannot measure outgoing queue quota: %1").arg(query.lastError().text()), true);
+    query.next();
+    const qint64 heldBatches = query.value(0).toLongLong();
+    const qint64 heldBytes = query.value(1).toLongLong();
+    if (heldBatches >= kMaxPendingBatches || heldBytes + operations.size() > kMaxQueueBytes)
+        return fail(QStringLiteral("outgoing queue quota reached; edit remains unsaved"), false);
+
+    if (!query.exec(QStringLiteral("SELECT COALESCE(MAX(created_at), 0) FROM outgoing_batch"))
+        || !query.next())
+        return fail(QStringLiteral("cannot read outgoing batch order: %1").arg(query.lastError().text()), true);
+    const qint64 createdAt = std::max(QDateTime::currentMSecsSinceEpoch(), query.value(0).toLongLong() + 1);
+
+    query.prepare(QStringLiteral(
+        "INSERT INTO outgoing_batch (actor, batch_id, conversation_id, created_at, operations, state, receipt) "
+        "VALUES (?, ?, ?, ?, ?, 'pending', NULL)"));
+    query.addBindValue(actor.address);
+    query.addBindValue(batch.batchId);
+    query.addBindValue(batch.conversation.value);
+    query.addBindValue(createdAt);
+    query.addBindValue(operations);
+    if (!query.exec())
+        return fail(QStringLiteral("cannot persist outgoing batch: %1").arg(query.lastError().text()), true);
+    if (!query.exec(QStringLiteral("COMMIT")))
+        return fail(QStringLiteral("cannot commit outgoing batch: %1").arg(query.lastError().text()), true);
+    m_error.clear();
+    return std::nullopt;
+}
+
+OutgoingBatchList LocalStore::retryableOutgoingBatches(const Actor &actor) const
+{
+    if (!m_open || actor.isNull()) {
+        m_error = QStringLiteral("invalid outgoing queue read");
+        return Failed{m_error, false};
+    }
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "SELECT batch_id, conversation_id, operations, state, receipt FROM outgoing_batch "
+        "WHERE actor = ? AND state IN ('pending', 'in_flight') ORDER BY created_at, batch_id COLLATE BINARY"));
+    query.addBindValue(actor.address);
+    if (!query.exec()) {
+        m_error = QStringLiteral("cannot read outgoing queue: %1").arg(query.lastError().text());
+        return Failed{m_error, true};
+    }
+    QList<StoredOutgoingBatch> batches;
+    while (query.next()) {
+        const auto decoded = decodeOperationList(query.value(2).toByteArray());
+        const auto state = outgoingStateFromId(query.value(3).toString());
+        if (!decoded || !state || (*state != OutgoingBatchState::Pending && *state != OutgoingBatchState::InFlight)) {
+            m_error = QStringLiteral("stored outgoing batch is corrupt or has an invalid retry state");
+            return Failed{m_error, false};
+        }
+        OperationBatch batch{ConversationId{query.value(1).toString()}, query.value(0).toString(), *decoded};
+        batches.append(StoredOutgoingBatch{actor, std::move(batch), *state, {}});
+    }
+    m_error.clear();
+    return batches;
+}
+
+std::optional<Failed> LocalStore::markOutgoingInFlight(const Actor &actor, const QString &batchId)
+{
+    if (!m_open || actor.isNull() || batchId.isEmpty()) {
+        m_error = QStringLiteral("invalid outgoing batch attempt");
+        return Failed{m_error, false};
+    }
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral("UPDATE outgoing_batch SET state = 'in_flight' "
+                                 "WHERE actor = ? AND batch_id = ? AND state IN ('pending', 'in_flight')"));
+    query.addBindValue(actor.address);
+    query.addBindValue(batchId);
+    if (!query.exec() || query.numRowsAffected() != 1) {
+        m_error = QStringLiteral("cannot mark outgoing batch in flight: %1")
+                      .arg(query.lastError().text().isEmpty() ? QStringLiteral("batch is absent or terminal")
+                                                              : query.lastError().text());
+        return Failed{m_error, true};
+    }
+    m_error.clear();
+    return std::nullopt;
+}
+
+std::optional<Failed> LocalStore::resolveOutgoingBatch(const Actor &actor,
+                                                       const QString &batchId,
+                                                       const QList<OperationOutcome> &outcomes)
+{
+    if (!m_open || actor.isNull() || batchId.isEmpty() || outcomes.isEmpty()) {
+        m_error = QStringLiteral("invalid outgoing batch receipt");
+        return Failed{m_error, false};
+    }
+    const QByteArray receipt = encodeOutcomes(outcomes);
+    if (receipt.isEmpty()) {
+        m_error = QStringLiteral("outgoing batch receipt cannot be encoded");
+        return Failed{m_error, false};
+    }
+    QString state;
+    if (std::any_of(outcomes.cbegin(), outcomes.cend(), [](const auto &o) { return std::holds_alternative<Failed>(o); }))
+        state = QStringLiteral("pending");
+    else if (std::all_of(outcomes.cbegin(), outcomes.cend(), [](const auto &o) { return std::holds_alternative<Applied>(o); }))
+        state = QStringLiteral("applied");
+    else if (std::any_of(outcomes.cbegin(), outcomes.cend(), [](const auto &o) { return std::holds_alternative<Rejected>(o); }))
+        state = QStringLiteral("rejected");
+    else
+        state = QStringLiteral("refused");
+
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery query(db);
+    if (!query.exec(QStringLiteral("BEGIN IMMEDIATE"))) {
+        m_error = QStringLiteral("cannot begin outgoing receipt transaction: %1").arg(query.lastError().text());
+        return Failed{m_error, true};
+    }
+    const auto fail = [this, &query](const QString &reason, bool retry) {
+        query.exec(QStringLiteral("ROLLBACK"));
+        m_error = reason;
+        return std::optional<Failed>{Failed{reason, retry}};
+    };
+    query.prepare(QStringLiteral("SELECT state, receipt, operations FROM outgoing_batch WHERE actor = ? AND batch_id = ?"));
+    query.addBindValue(actor.address);
+    query.addBindValue(batchId);
+    if (!query.exec() || !query.next())
+        return fail(QStringLiteral("outgoing batch receipt names no queued batch"), false);
+    const QString oldState = query.value(0).toString();
+    const QByteArray oldReceipt = query.value(1).toByteArray();
+    if (oldState == QLatin1String("applied") || oldState == QLatin1String("rejected")
+        || oldState == QLatin1String("refused")) {
+        if (oldReceipt != receipt)
+            return fail(QStringLiteral("conflicting terminal receipt for outgoing batch"), false);
+        if (!query.exec(QStringLiteral("COMMIT")))
+            return fail(QStringLiteral("cannot commit repeated outgoing receipt: %1").arg(query.lastError().text()), true);
+        m_error.clear();
+        return std::nullopt;
+    }
+    const auto operationList = decodeOperationList(query.value(2).toByteArray());
+    if (!operationList || operationList->size() != outcomes.size())
+        return fail(QStringLiteral("outgoing batch receipt count does not match its operations"), false);
+    if (state == QLatin1String("pending")) {
+        query.prepare(QStringLiteral("UPDATE outgoing_batch SET state = 'pending', receipt = NULL "
+                                     "WHERE actor = ? AND batch_id = ?"));
+        query.addBindValue(actor.address);
+        query.addBindValue(batchId);
+    } else {
+        query.prepare(QStringLiteral("UPDATE outgoing_batch SET state = ?, receipt = ?, "
+                                     "operations = CASE WHEN ? = 'applied' THEN X'' ELSE operations END "
+                                     "WHERE actor = ? AND batch_id = ?"));
+        query.addBindValue(state);
+        query.addBindValue(receipt);
+        query.addBindValue(state);
+        query.addBindValue(actor.address);
+        query.addBindValue(batchId);
+    }
+    if (!query.exec())
+        return fail(QStringLiteral("cannot persist outgoing receipt: %1").arg(query.lastError().text()), true);
+    if (!query.exec(QStringLiteral("COMMIT")))
+        return fail(QStringLiteral("cannot commit outgoing receipt: %1").arg(query.lastError().text()), true);
     m_error.clear();
     return std::nullopt;
 }

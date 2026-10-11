@@ -19,6 +19,7 @@ set(wavestore_PUBLIC_HEADERS
     include/wave/LogCache.h
     include/wave/LocalTransport.h
     include/wave/LocalStore.h
+    include/wave/QueuedWaveTransport.h
     include/wave/StoreConversationSource.h
 )
 
@@ -34,6 +35,7 @@ add_library(wavestore STATIC
     src/LogCache.cpp
     src/LocalTransport.cpp
     src/LocalStore.cpp
+    src/QueuedWaveTransport.cpp
     src/StoreConversationSource.cpp
     src/ConversationSnapshotCodec.cpp
 )

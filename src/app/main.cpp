@@ -13,6 +13,7 @@
 #include "wave/EventStore.h"
 #include "wave/LocalStore.h"
 #include "wave/LocalTransport.h"
+#include "wave/QueuedWaveTransport.h"
 #include "wave/LogCache.h"
 #include "wave/StoreConversationSource.h"
 #include "wave/collabtext/CollabTextDocument.h"
@@ -330,14 +331,16 @@ int main(int argc, char *argv[])
         transport = std::move(socket);
     }
 
-    Wave::StoreConversationSource source(store, &cache, transport.get(), localState);
+    Wave::QueuedWaveTransport queuedTransport(*transport, localState, Wave::Actor{actorAddress});
+
+    Wave::StoreConversationSource source(store, &cache, &queuedTransport, localState);
     source.setActor(Wave::Actor{actorAddress});
 
     // The write side. §7.1 says a batch carries no actor because the *envelope* is
     // authenticated; the writer is still told who it is speaking for, because it also assembles
     // the operation and needs an identity to author it locally. Same identity the source reads
     // as — two identities in one client would mean writing as someone you cannot read.
-    Wave::ConversationWriter writer(transport.get());
+    Wave::ConversationWriter writer(&queuedTransport);
     writer.setActor(Wave::Actor{actorAddress});
     // Both hosted and local clients mint document updates through their own verified
     // cache prefix. The server assigns the canonical sequence and validates each update.
@@ -349,7 +352,7 @@ int main(int argc, char *argv[])
     });
 
     Wave::MainWindow window(&source, &writer);
-    window.setAuthorityStatusSource(transport.get(), host.isEmpty()
+    window.setAuthorityStatusSource(&queuedTransport, host.isEmpty()
                                         ? Wave::AuthorityLocation::ThisDevice
                                         : Wave::AuthorityLocation::Server);
     // Only used to label an optimistic block before the host answers. The committed

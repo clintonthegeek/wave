@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–4 passed; T-403 through T-410 and T-500–T-501 are complete. **Next task: T-502**, persist immutable outgoing batches and their acknowledgement mapping; the actor-scoped accepted-view snapshot in `local.db` remains a cache over verified history. ADR 0016 fixes Stage-5 queue and recovery semantics, and protocol 2 plus the pinned CollabText adapter are required for every app/server build.
+Stages 0–4 passed; T-403 through T-410 and T-500–T-502 are complete. **Current task: T-503**, replay queued batches after verified catch-up and prove convergence after an outage and restart. The v6 local queue persists immutable actor-scoped batches and final receipts beneath `WaveTransport`; the accepted-view snapshot remains a cache over verified history.
 
 ## Boundaries that govern the next work
 

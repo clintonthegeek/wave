@@ -2979,3 +2979,25 @@ so `LogCache` now skips events at or before its verified projection frontier.
 The new fixture proves actor isolation, cold no-transport access, corrupt
 fallback and stale-frontier rebuild. Full dev CTest passed 16/16 with loopback
 enabled, and release configure/build passed.
+
+## 2026-10-11 — T-502: persist immutable outgoing batches before transport
+
+`local.db` v6 replaces the unused alpha per-operation queue with an
+actor-scoped immutable batch envelope and a versioned receipt. This matches the
+actual retry unit: the host deduplicates by batch id, so persisting operations
+as independently mutable rows could not prove an exact retry. The enqueue
+transaction completes before `WaveTransport::submit`; the wrapper records
+in-flight state, persists the host receipt before relaying it to the optimistic
+writer, and converts receipt-write failure into a retryable result. Accepted
+operation bytes are discarded only after the applied receipt is durable;
+rejected/refused work remains available for conflict handling.
+
+The actor-scoped queue is a `WaveTransport` decorator in `wavestore`, so the
+core writer does not depend on SQLite and the shell still does not link the
+store. The tests reconstruct the same batch and producer reservation through a
+fresh local-store connection, inject enqueue and receipt persistence failures,
+reject a conflicting receipt, and verify a duplicate acknowledgement leaves
+the canonical host sequence unchanged. The user confirmed there is no existing
+installation base, so schema v6 drops the alpha queue transactionally instead
+of carrying a compatibility migration. Full dev CTest passed 16/16 and the
+release build passed.

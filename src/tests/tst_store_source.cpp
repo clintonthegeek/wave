@@ -20,6 +20,7 @@
 #include "wave/EventStore.h"
 #include "wave/LocalStore.h"
 #include "wave/LocalTransport.h"
+#include "wave/QueuedWaveTransport.h"
 #include "wave/LogCache.h"
 #include "wave/Schema.h"
 #include "wave/StoreConversationSource.h"
@@ -297,6 +298,8 @@ private Q_SLOTS:
     void documentUndoHistorySurvivesLocalStoreRestart();
     void concurrentDocumentProducerReservationsDoNotOverlap();
     void documentProducerCounterExhaustionDoesNotWrap();
+    void outgoingBatchSurvivesRestartAndTerminalReceiptsAreIdempotent();
+    void queuedTransportPersistsBeforeSendAndDuplicateAckDoesNotAppendAgain();
     void doneFilesAWaveAwayAndAdvancesTheCursor();
     void aFiledWaveIsStillUnreadWhenSomebodyEditsIt();
     void doneIsMonotonicAndIdempotent();
@@ -1743,7 +1746,7 @@ void tst_store_source::anUntitledDeviceMigratesFromStorageVersionOne()
     QSqlQuery check(checkDb);
     QVERIFY(check.exec(QStringLiteral("PRAGMA user_version")));
     QVERIFY(check.next());
-    QCOMPARE(check.value(0).toInt(), 5);
+    QCOMPARE(check.value(0).toInt(), 6);
     QSqlQuery producerTable(checkDb);
     QVERIFY2(producerTable.exec(QStringLiteral(
                  "SELECT name FROM sqlite_master WHERE type='table' AND name='document_producer'")),
@@ -1993,6 +1996,139 @@ void tst_store_source::documentProducerCounterExhaustionDoesNotWrap()
              std::numeric_limits<std::uint64_t>::max() - 1);
     const auto exhausted = fixture.localStore().reserveDocumentProducer(stream, 1);
     QVERIFY2(std::holds_alternative<Failed>(exhausted), "exhaustion must fail before counter wrap");
+}
+
+void tst_store_source::outgoingBatchSurvivesRestartAndTerminalReceiptsAreIdempotent()
+{
+    Fixture fixture;
+    QVERIFY2(!fixture.broken(), "fixture failed to open both stores");
+    QVERIFY2(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Queue"), 1),
+             "conversation seed must commit before queuing a write");
+    const ConversationId conversation = conversationId(QStringLiteral("a"));
+    const Actor actor = actorFor(QStringLiteral("clinton"));
+    const DocumentStream stream{conversation, blockId(QStringLiteral("queue")),
+                                DocumentPrimitive::Text, 1};
+    const auto reservation = fixture.localStore().reserveDocumentProducer(stream, 1);
+    QVERIFY2(std::holds_alternative<ProducerReservation>(reservation),
+             "producer identity must be durably reserved before its outgoing batch");
+    const OperationBatch batch = OperationBatch::create(
+        conversation, {Operation{insertPayload(blockId(QStringLiteral("777")), std::nullopt,
+                                               QStringLiteral("durable 🧭 edit"))}});
+    const QByteArray expectedPayload = Canonical::payloadBytes(batch.operations.first());
+
+    QVERIFY2(!fixture.localStore().enqueueOutgoingBatch(actor, batch),
+             "complete immutable batch must commit before submission");
+    LocalStore restarted(QFileInfo(fixture.localStore().path()).path());
+    const auto reopened = restarted.open();
+    QVERIFY2(!reopened.has_value(), reopened ? qPrintable(reopened->reason)
+                                            : "fresh LocalStore must reopen the durable queue");
+    const auto producer = restarted.documentProducerIdentity(stream);
+    QVERIFY2(std::holds_alternative<DocumentProducerIdentity>(producer),
+             "producer identity must survive the same process restart as its queued batch");
+    QCOMPARE(std::get<DocumentProducerIdentity>(producer).actorId,
+             std::get<ProducerReservation>(reservation).actorId);
+    QCOMPARE(std::get<DocumentProducerIdentity>(producer).nextCounter, std::uint64_t{2});
+    auto loaded = restarted.retryableOutgoingBatches(actor);
+    QVERIFY2(std::holds_alternative<QList<StoredOutgoingBatch>>(loaded),
+             "queue restart must return a decoded batch list");
+    auto batches = std::get<QList<StoredOutgoingBatch>>(loaded);
+    QCOMPARE(batches.size(), 1);
+    QCOMPARE(batches.first().batch.batchId, batch.batchId);
+    QCOMPARE(batches.first().batch.conversation, conversation);
+    QCOMPARE(Canonical::payloadBytes(batches.first().batch.operations.first()), expectedPayload);
+
+    QVERIFY2(!restarted.markOutgoingInFlight(actor, batch.batchId), "persisted batch may enter flight");
+    const QList<OperationOutcome> accepted{Applied{Seq{5}}};
+    QVERIFY2(!restarted.resolveOutgoingBatch(actor, batch.batchId, accepted),
+             "host receipt must settle the durable batch");
+    QVERIFY2(!restarted.resolveOutgoingBatch(actor, batch.batchId, accepted),
+             "an identical duplicate receipt must be idempotent");
+    const QList<OperationOutcome> retryable = {Failed{QStringLiteral("test timeout"), true}};
+    const auto conflict = restarted.resolveOutgoingBatch(actor, batch.batchId, retryable);
+    QVERIFY2(conflict.has_value(), "a conflicting receipt must not rewrite a terminal acknowledgement");
+    loaded = restarted.retryableOutgoingBatches(actor);
+    QVERIFY2(std::holds_alternative<QList<StoredOutgoingBatch>>(loaded),
+             "reading an emptied retry queue must not fail");
+    QVERIFY2(std::get<QList<StoredOutgoingBatch>>(loaded).isEmpty(),
+             "a terminally acknowledged batch must not be retried");
+    QCOMPARE(fixture.eventStore().lastSeq(conversation).value, std::int64_t{2});
+}
+
+void tst_store_source::queuedTransportPersistsBeforeSendAndDuplicateAckDoesNotAppendAgain()
+{
+    Fixture fixture;
+    QVERIFY2(!fixture.broken(), "fixture failed to open both stores");
+    QVERIFY2(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Queue"), 1),
+             "conversation seed must commit before testing queued transport");
+    const ConversationId conversation = conversationId(QStringLiteral("a"));
+    const Actor actor = actorFor(QStringLiteral("clinton"));
+    fixture.localTransport().setActor(actor);
+    QueuedWaveTransport queued(fixture.localTransport(), fixture.localStore(), actor);
+
+    // Inject a queue write failure. The decorator must answer locally and never
+    // hand the operation to the transport.
+    const QString connectionName = QStringLiteral("t502-queue-trigger");
+    QSqlDatabase triggerDb = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connectionName);
+    triggerDb.setDatabaseName(fixture.localStore().path());
+    QVERIFY2(triggerDb.open(), qPrintable(triggerDb.lastError().text()));
+    QSqlQuery trigger(triggerDb);
+    QVERIFY2(trigger.exec(QStringLiteral(
+                 "CREATE TRIGGER fail_outgoing BEFORE INSERT ON outgoing_batch "
+                 "BEGIN SELECT RAISE(ABORT, 'injected queue failure'); END")),
+             qPrintable(trigger.lastError().text()));
+    QList<OperationOutcome> firstAnswer;
+    connect(&queued, &WaveTransport::batchResolved, &queued,
+            [&firstAnswer](const ConversationId &, const QString &, const QList<OperationOutcome> &outcomes) {
+                firstAnswer = outcomes;
+            });
+    const OperationBatch blocked = OperationBatch::create(
+        conversation, {Operation{insertPayload(blockId(QStringLiteral("770")), std::nullopt,
+                                               QStringLiteral("not sent"))}});
+    const Seq before = fixture.eventStore().lastSeq(conversation);
+    queued.submit(blocked);
+    QCOMPARE(fixture.eventStore().lastSeq(conversation), before);
+    QVERIFY2(firstAnswer.size() == 1 && std::holds_alternative<Failed>(firstAnswer.first()),
+             "queue write failure must return a retryable failure before host submission");
+    QVERIFY(trigger.exec(QStringLiteral("DROP TRIGGER fail_outgoing")));
+    trigger.finish();
+    trigger = QSqlQuery{};
+    triggerDb.close();
+
+    const OperationBatch batch = OperationBatch::create(
+        conversation, {Operation{insertPayload(blockId(QStringLiteral("771")), std::nullopt,
+                                               QStringLiteral("sent once"))}});
+    QList<OperationOutcome> answer;
+    connect(&queued, &WaveTransport::batchResolved, &queued,
+            [&answer](const ConversationId &, const QString &, const QList<OperationOutcome> &outcomes) {
+                answer = outcomes;
+            });
+    QVERIFY2(triggerDb.open(), qPrintable(triggerDb.lastError().text()));
+    trigger = QSqlQuery(triggerDb);
+    QVERIFY2(trigger.exec(QStringLiteral(
+                 "CREATE TRIGGER fail_receipt BEFORE UPDATE ON outgoing_batch "
+                 "WHEN NEW.state IN ('applied', 'rejected', 'refused') "
+                 "BEGIN SELECT RAISE(ABORT, 'injected receipt failure'); END")),
+             qPrintable(trigger.lastError().text()));
+    queued.submit(batch);
+    QVERIFY2(answer.size() == 1 && std::holds_alternative<Failed>(answer.first()),
+             "receipt persistence failure must leave the optimistic edit retryable");
+    const Seq committed = fixture.eventStore().lastSeq(conversation);
+    QVERIFY2(committed > before, answer.size() == 1 && std::holds_alternative<Failed>(answer.first())
+                                      ? qPrintable(std::get<Failed>(answer.first()).reason)
+                                      : "host should have committed before receipt persistence");
+    QVERIFY(trigger.exec(QStringLiteral("DROP TRIGGER fail_receipt")));
+    trigger.finish();
+    trigger = QSqlQuery{};
+    triggerDb.close();
+    const QList<OperationOutcome> accepted{Applied{committed}};
+    Q_EMIT fixture.localTransport().batchResolved(conversation, batch.batchId, accepted);
+    QCOMPARE(fixture.eventStore().lastSeq(conversation), committed);
+    const auto retryable = fixture.localStore().retryableOutgoingBatches(actor);
+    QVERIFY2(std::holds_alternative<QList<StoredOutgoingBatch>>(retryable)
+                 && std::get<QList<StoredOutgoingBatch>>(retryable).isEmpty(),
+             "persisted duplicate acknowledgement must settle without another host append");
+    triggerDb = QSqlDatabase{};
+    QSqlDatabase::removeDatabase(connectionName);
 }
 
 void tst_store_source::doneFilesAWaveAwayAndAdvancesTheCursor()
