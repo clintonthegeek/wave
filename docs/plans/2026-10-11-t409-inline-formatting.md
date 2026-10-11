@@ -34,5 +34,8 @@ span retirement stay disabled. No offset table participates in the formatting st
 
 ## Progress checkpoint
 
-ADR 0015 and protocol §4.9 now define the canonical shape and semantics. Code,
-consumer tests and UI rendering remain.
+ADR 0015 and protocol §4.9 define the canonical shape and semantics. Core
+mutation types and strict canonical create/tombstone serialization now round
+trip through the wire test; the full dev build succeeds. Document storage,
+host admission, projection/replay, typed runs, UI rendering and consumer tests
+remain, so format events are not yet usable end to end.

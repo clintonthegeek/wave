@@ -621,7 +621,8 @@ event counts were inspected; see the stage-3 plan's completion footer.
   insertion/deletion behavior without adding a tenth operation. Implement the
   typed `format` mutation inside `block.apply_delta`, serialization, projection
   and replay behind `Document`;
-
+  canonical create/tombstone serialization and wire round-trip are implemented;
+  document storage, validation, undo, typed runs and GUI rendering remain.
   Plan: [T-409 inline formatting](docs/plans/2026-10-11-t409-inline-formatting.md).
   *Done when:* simultaneous text/format edits, undo and historical playback
   agree on typed nodes across two clients. If the protocol decision defers

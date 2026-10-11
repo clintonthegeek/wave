@@ -202,6 +202,21 @@ struct ReplyMutation
     bool deleted = false;
 };
 
+enum class FormatMutationAction : std::uint8_t { Create, SetDeleted };
+enum class InlineFormatKind : std::uint8_t { Bold, Italic, Link };
+
+/// Typed identity-bounded inline formatting carried by block.apply_delta.
+struct FormatMutation
+{
+    FormatMutationAction action = FormatMutationAction::Create;
+    QString spanId;
+    InlineFormatKind kind = InlineFormatKind::Bold;
+    QString target;
+    QByteArray startBoundary;
+    QByteArray endBoundary;
+    bool deleted = false;
+};
+
 /// `block.apply_delta` document update. `reply`, when present, changes the
 /// marker and reply structure in the same canonical event. `update` is retained
 /// byte-for-byte in the log.
@@ -211,6 +226,7 @@ struct ApplyDelta
     std::uint64_t documentEpoch = 1;
     QByteArray update;
     std::optional<ReplyMutation> reply;
+    std::optional<FormatMutation> format;
 };
 
 // ---------------------------------------------------------------------------

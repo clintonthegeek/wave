@@ -5,7 +5,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QRegularExpression>
 #include <QSet>
+#include <QUrl>
 
 #include <algorithm>
 #include <array>
@@ -327,6 +329,7 @@ QByteArray payloadBytes(const Operation &operation)
                 });
             } else if constexpr (std::is_same_v<T, ApplyDelta>) {
                 QByteArray replyBytes = QByteArrayLiteral("null");
+                QByteArray formatBytes = QByteArrayLiteral("null");
                 if (payload.reply) {
                     const ReplyMutation &reply = *payload.reply;
                     const QByteArray position = jsonString(QString::fromLatin1(reply.anchorPosition.token()));
@@ -348,10 +351,33 @@ QByteArray payloadBytes(const Operation &operation)
                         });
                     }
                 }
+                if (payload.format) {
+                    const FormatMutation &format = *payload.format;
+                    const QString kind = format.kind == InlineFormatKind::Bold ? QStringLiteral("bold")
+                        : format.kind == InlineFormatKind::Italic ? QStringLiteral("italic") : QStringLiteral("link");
+                    if (format.action == FormatMutationAction::Create) {
+                        formatBytes = jsonObject({
+                            {QByteArrayLiteral("action"), jsonString(QStringLiteral("create"))},
+                            {QByteArrayLiteral("end"), jsonString(QString::fromLatin1(format.endBoundary))},
+                            {QByteArrayLiteral("kind"), jsonString(kind)},
+                            {QByteArrayLiteral("span_id"), jsonString(format.spanId)},
+                            {QByteArrayLiteral("start"), jsonString(QString::fromLatin1(format.startBoundary))},
+                            {QByteArrayLiteral("target"), format.target.isNull() ? QByteArrayLiteral("null") : jsonString(format.target)},
+                        });
+                    } else {
+                        formatBytes = jsonObject({
+                            {QByteArrayLiteral("action"), jsonString(QStringLiteral("set_deleted"))},
+                            {QByteArrayLiteral("deleted"), format.deleted ? QByteArrayLiteral("true") : QByteArrayLiteral("false")},
+                            {QByteArrayLiteral("span_id"), jsonString(format.spanId)},
+                        });
+                    }
+                }
                 return jsonObject({
                     {QByteArrayLiteral("block_id"), jsonString(payload.block.value)},
-                    {QByteArrayLiteral("delta"), jsonString(QString::fromLatin1(payload.update))},
+                    {QByteArrayLiteral("delta"), payload.update.isEmpty() ? QByteArrayLiteral("null")
+                                                                           : jsonString(QString::fromLatin1(payload.update))},
                     {QByteArrayLiteral("document_epoch"), jsonInteger(static_cast<qint64>(payload.documentEpoch))},
+                    {QByteArrayLiteral("format"), formatBytes},
                     {QByteArrayLiteral("reply"), replyBytes},
                 });
             }
@@ -852,15 +878,22 @@ std::optional<Operation> decodePayload(OperationType type, const QByteArray &jso
     case OperationType::ApplyDelta: {
         StrictObject strict(object,
                             {QByteArrayLiteral("block_id"), QByteArrayLiteral("delta"),
-                             QByteArrayLiteral("document_epoch"), QByteArrayLiteral("reply")}, {});
+                             QByteArrayLiteral("document_epoch"), QByteArrayLiteral("format"),
+                             QByteArrayLiteral("reply")}, {});
         if (!strict.accept()) return std::nullopt;
         const qint64 epoch = strict.integer(QByteArrayLiteral("document_epoch")).value_or(0);
         const QByteArray wrapped = strict.str(QByteArrayLiteral("delta")).toLatin1();
-        if (epoch < 1 || !wrapped.startsWith("wdlt1:") || wrapped.size() > 1398108) return std::nullopt;
-        const QByteArray suffix = wrapped.mid(6);
-        const QByteArray decoded = QByteArray::fromBase64(suffix, QByteArray::Base64UrlEncoding | QByteArray::AbortOnBase64DecodingErrors);
-        if (decoded.isEmpty() || decoded.size() > 1048576
-            || decoded.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals) != suffix) return std::nullopt;
+        const QJsonValue formatValue = object.value(QStringLiteral("format"));
+        const bool hasFormat = !formatValue.isNull();
+        QByteArray decoded;
+        if (epoch < 1 || (hasFormat && !wrapped.isEmpty())) return std::nullopt;
+        if (!wrapped.isEmpty()) {
+            if (!wrapped.startsWith("wdlt1:") || wrapped.size() > 1398108) return std::nullopt;
+            const QByteArray suffix = wrapped.mid(6);
+            decoded = QByteArray::fromBase64(suffix, QByteArray::Base64UrlEncoding | QByteArray::AbortOnBase64DecodingErrors);
+            if (decoded.isEmpty() || decoded.size() > 1048576
+                || decoded.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals) != suffix) return std::nullopt;
+        } else if (!hasFormat) return std::nullopt;
         ApplyDelta payload{BlockId{strict.str(QByteArrayLiteral("block_id"))},
                            static_cast<std::uint64_t>(epoch), wrapped};
         const QJsonValue replyValue = object.value(QStringLiteral("reply"));
@@ -897,6 +930,56 @@ std::optional<Operation> decodePayload(OperationType type, const QByteArray &jso
                 return std::nullopt;
             }
             payload.reply = std::move(reply);
+        }
+        if (hasFormat) {
+            if (payload.reply) return std::nullopt;
+            if (!formatValue.isObject()) return std::nullopt;
+            const QJsonObject formatObject = formatValue.toObject();
+            const QString action = formatObject.value(QStringLiteral("action")).toString();
+            FormatMutation format;
+            format.spanId = formatObject.value(QStringLiteral("span_id")).toString();
+            if (!QRegularExpression(QStringLiteral("^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")).match(format.spanId).hasMatch()) return std::nullopt;
+            if (action == QStringLiteral("create")) {
+                StrictObject fs(formatObject, {QByteArrayLiteral("action"), QByteArrayLiteral("end"),
+                    QByteArrayLiteral("kind"), QByteArrayLiteral("span_id"), QByteArrayLiteral("start"),
+                    QByteArrayLiteral("target")}, {});
+                if (!fs.accept()) return std::nullopt;
+                const QString kind = fs.str(QByteArrayLiteral("kind"));
+                if (kind == QStringLiteral("bold")) format.kind = InlineFormatKind::Bold;
+                else if (kind == QStringLiteral("italic")) format.kind = InlineFormatKind::Italic;
+                else if (kind == QStringLiteral("link")) format.kind = InlineFormatKind::Link;
+                else return std::nullopt;
+                const QJsonValue target = formatObject.value(QStringLiteral("target"));
+                if (format.kind == InlineFormatKind::Link) {
+                    if (!target.isString() || target.toString().toUtf8().size() > 2048
+                        || target.toString().contains(QRegularExpression(QStringLiteral("[\\x00-\\x1f\\x7f]")))) return std::nullopt;
+                    const QUrl url(target.toString());
+                    if (!url.isValid() || (url.scheme() != QStringLiteral("http") && url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("mailto"))) return std::nullopt;
+                    format.target = target.toString();
+                } else if (!target.isNull()) return std::nullopt;
+                const QString start = fs.str(QByteArrayLiteral("start"));
+                const QString end = fs.str(QByteArrayLiteral("end"));
+                const auto validBoundary = [](const QString &token) {
+                    const QByteArray bytes = token.toLatin1();
+                    if (!token.startsWith(QStringLiteral("wpos1:")) || bytes.size() <= 6
+                        || bytes.size() > 87388) return false;
+                    const QByteArray suffix = bytes.mid(6);
+                    const QByteArray decoded = QByteArray::fromBase64(suffix,
+                        QByteArray::Base64UrlEncoding | QByteArray::AbortOnBase64DecodingErrors);
+                    return !decoded.isEmpty() && decoded.size() <= 65536
+                        && decoded.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals) == suffix;
+                };
+                if (!validBoundary(start) || !validBoundary(end)) return std::nullopt;
+                format.startBoundary = start.toLatin1(); format.endBoundary = end.toLatin1();
+                format.action = FormatMutationAction::Create;
+            } else if (action == QStringLiteral("set_deleted")) {
+                StrictObject fs(formatObject, {QByteArrayLiteral("action"), QByteArrayLiteral("deleted"),
+                    QByteArrayLiteral("span_id")}, {});
+                if (!fs.accept()) return std::nullopt;
+                format.action = FormatMutationAction::SetDeleted;
+                format.deleted = fs.boolean(QByteArrayLiteral("deleted"));
+            } else return std::nullopt;
+            payload.format = std::move(format);
         }
         return payload;
     }

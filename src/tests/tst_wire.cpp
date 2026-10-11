@@ -507,7 +507,7 @@ void TestWire::applyDeltaUsesCanonicalOpaqueWireBytes()
                                          QByteArrayLiteral("wdlt1:AQ")}};
     const QByteArray canonical = Canonical::payloadBytes(operation);
     QCOMPARE(canonical,
-             QByteArrayLiteral("{\"block_id\":\"0000000000000000000000000000000b\",\"delta\":\"wdlt1:AQ\",\"document_epoch\":1,\"reply\":null}"));
+             QByteArrayLiteral("{\"block_id\":\"0000000000000000000000000000000b\",\"delta\":\"wdlt1:AQ\",\"document_epoch\":1,\"format\":null,\"reply\":null}"));
     OperationBatch batch = OperationBatch::create(conversation(), {operation});
     const auto decoded = Wire::decode(encoded(Wire::Frame{Wire::Submit{
         batch.conversation, batch.batchId, batch.operations,
@@ -533,6 +533,23 @@ void TestWire::applyDeltaUsesCanonicalOpaqueWireBytes()
     const auto replyDecoded = Canonical::decodePayload(OperationType::ApplyDelta, replyBytes);
     QVERIFY2(replyDecoded.has_value(), "atomic inline reply payload must decode");
     QCOMPARE(Canonical::payloadBytes(*replyDecoded), replyBytes);
+
+    FormatMutation format;
+    format.spanId = QStringLiteral("8a4e7e75-9a08-4c89-b753-703fa0c9a54e");
+    format.kind = InlineFormatKind::Bold;
+    format.startBoundary = QByteArrayLiteral("wpos1:AQ");
+    format.endBoundary = QByteArrayLiteral("wpos1:Ag");
+    const Operation formatOnly{ApplyDelta{BlockId{QStringLiteral("b").rightJustified(32, QLatin1Char('0'))},
+                                          1, {}, std::nullopt, format}};
+    const QByteArray formatBytes = Canonical::payloadBytes(formatOnly);
+    QVERIFY2(formatBytes.contains("\"delta\":null") && formatBytes.contains("\"action\":\"create\""),
+             "a formatting-only mutation must omit the text delta and retain its typed form");
+    const auto formatDecoded = Canonical::decodePayload(OperationType::ApplyDelta, formatBytes);
+    QVERIFY2(formatDecoded.has_value(), "canonical identity-bounded format mutation must decode");
+    QCOMPARE(Canonical::payloadBytes(*formatDecoded), formatBytes);
+    QVERIFY2(!Canonical::decodePayload(OperationType::ApplyDelta,
+        QByteArrayLiteral("{\"block_id\":\"0000000000000000000000000000000b\",\"delta\":null,\"document_epoch\":1,\"format\":null,\"reply\":null}")).has_value(),
+        "an empty apply_delta without a format mutation must be rejected");
 
     ReplaceBody converted{BlockId{QStringLiteral("b").rightJustified(32, QLatin1Char('0'))},
                            Revision{4}, QStringLiteral("converted"), BodyFormat::textPlain()};
