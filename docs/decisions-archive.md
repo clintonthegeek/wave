@@ -2573,3 +2573,19 @@ context, exact questions, and acceptance traces for those capabilities. This is
 an internal handoff draft; no external message was sent. T-406 remains open
 because the marker, format-reader and undo contracts must be decided before the
 protocol amendment and implementation can be complete.
+## 2026-10-11 — T-406: deterministic legacy body projection probe
+
+Strengthened the installed consumer probe. Two independent engines, given the
+same synthetic producer identity for a `block.insert`-shaped body event,
+independently generated identical operation bytes. After replaying that exact
+prefix, two translators using a distinct synthetic identity for a
+`block.replace_body`-shaped event again generated identical bytes. Two more
+fresh engines replayed both transitions to the same visible body. The 1/1 test
+passes against the relocated adoption package.
+
+This supports, but does not prove, a Wave strategy that derives a disposable
+projection actor from each canonical event ID. The actual ID mapping, collision
+rules, production transaction and cross-version position stability remain
+untested. The prepared collabtext maintainer handoff now asks whether this fits
+Core's identity model. No event format or binding protocol decision is made yet;
+new durable delta events still need an archival reader.

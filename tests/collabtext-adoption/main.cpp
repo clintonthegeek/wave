@@ -78,47 +78,66 @@ bool expect(bool condition, std::string_view diagnosis)
     return true;
 }
 
-bool checkOldBodyReplayAndAcceptedReplacement()
+bool checkDeterministicLegacyEventTranslation()
 {
-    // Model two accepted whole-body Wave events by one host-produced operation
-    // per event. Both fresh projections receive those same bytes. This tests
-    // replay determinism for the library operation stream, not Wave's SQLite
-    // event conversion, which T-406/T-407 still need to specify.
-    auto producer = makeEngine(1);
-    auto firstReplica = makeEngine(2);
-    auto secondReplica = makeEngine(3);
-    if (!expect(producer && firstReplica && secondReplica, "all engines must be constructible")) return false;
+    // For this synthetic trace, actor ids 1 and 2 stand in for domain-separated
+    // ids derived from two distinct Wave event ids. Each projector independently
+    // translates the same body event with the same event-derived allocator.
+    auto firstCreateProjector = makeEngine(1);
+    auto secondCreateProjector = makeEngine(1);
+    if (!expect(firstCreateProjector && secondCreateProjector,
+                "independent create-event projectors must be constructible")) return false;
 
-    auto insert = producer->try_insert(0, "legacy body");
-    if (!expect(insert.ok(), "initial legacy body operation must be produced")) return false;
-    auto firstWire = Crdt::encode_operation(insert.value());
-    if (!expect(firstWire.ok(), "initial operation must encode through the installed public codec")) return false;
-    auto firstDecoded = Crdt::decode_operation(firstWire.value());
-    if (!expect(firstDecoded.ok(), "initial operation must decode through the installed public codec")) return false;
+    auto firstInsert = firstCreateProjector->try_insert(0, "legacy body");
+    auto secondInsert = secondCreateProjector->try_insert(0, "legacy body");
+    if (!expect(firstInsert.ok() && secondInsert.ok(),
+                "both projectors must translate the initial legacy body")) return false;
+    auto firstInsertBytes = Crdt::encode_operation(firstInsert.value());
+    auto secondInsertBytes = Crdt::encode_operation(secondInsert.value());
+    if (!expect(firstInsertBytes.ok() && secondInsertBytes.ok() &&
+                firstInsertBytes.value() == secondInsertBytes.value(),
+                "same event-derived identity and body must yield identical initial operation bytes")) return false;
 
-    for (auto *replica : {firstReplica.get(), secondReplica.get()}) {
-        const auto outcome = replica->apply_remote(firstDecoded.value());
+    // A fresh translator for the replacement event replays the canonical prefix,
+    // then uses that event's distinct deterministic producer identity. This is
+    // the proposed Wave projection method, not a claim that Wave's production
+    // EventStore already invokes it.
+    auto firstReplaceProjector = makeEngine(2);
+    auto secondReplaceProjector = makeEngine(2);
+    auto firstConsumer = makeEngine(3);
+    auto secondConsumer = makeEngine(4);
+    if (!expect(firstReplaceProjector && secondReplaceProjector && firstConsumer && secondConsumer,
+                "replacement projectors and fresh consumers must be constructible")) return false;
+
+    for (auto *engine : {firstReplaceProjector.get(), secondReplaceProjector.get(),
+                         firstConsumer.get(), secondConsumer.get()}) {
+        const auto outcome = engine->apply_remote(firstInsert.value());
         if (!expect(outcome.kind() == ApplyOutcomeKind::applied,
-                    "both replicas must apply the same accepted initial operation")) return false;
+                    "each fresh engine must replay the exact create-event operation")) return false;
     }
 
-    auto replacement = producer->try_replace(0, producer->length(), "replacement body");
-    if (!expect(replacement.ok(), "host must be able to produce one coarse replacement transition")) return false;
-    auto replacementWire = Crdt::encode_operation(replacement.value());
-    if (!expect(replacementWire.ok(), "replacement transition must encode")) return false;
-    auto replacementDecoded = Crdt::decode_operation(replacementWire.value());
-    if (!expect(replacementDecoded.ok(), "replacement transition must decode")) return false;
+    auto firstReplacement = firstReplaceProjector->try_replace(
+        0, firstReplaceProjector->length(), "replacement body");
+    auto secondReplacement = secondReplaceProjector->try_replace(
+        0, secondReplaceProjector->length(), "replacement body");
+    if (!expect(firstReplacement.ok() && secondReplacement.ok(),
+                "both projectors must translate the same whole-body replacement")) return false;
+    auto firstReplacementBytes = Crdt::encode_operation(firstReplacement.value());
+    auto secondReplacementBytes = Crdt::encode_operation(secondReplacement.value());
+    if (!expect(firstReplacementBytes.ok() && secondReplacementBytes.ok() &&
+                firstReplacementBytes.value() == secondReplacementBytes.value(),
+                "same replay prefix, replacement event identity and body must yield identical operation bytes")) return false;
 
-    for (auto *replica : {firstReplica.get(), secondReplica.get()}) {
-        const auto outcome = replica->apply_remote(replacementDecoded.value());
+    for (auto *engine : {firstConsumer.get(), secondConsumer.get()}) {
+        const auto outcome = engine->apply_remote(firstReplacement.value());
         if (!expect(outcome.kind() == ApplyOutcomeKind::applied,
-                    "both replicas must apply the same accepted replacement transition")) return false;
+                    "fresh consumers must apply the deterministic replacement operation")) return false;
     }
 
-    return expect(firstReplica->text() == "replacement body" &&
-                  secondReplica->text() == "replacement body" &&
-                  firstReplica->text() == secondReplica->text(),
-                  "fresh replicas must reconstruct the same visible body after old body plus replacement");
+    return expect(firstConsumer->text() == "replacement body" &&
+                  secondConsumer->text() == "replacement body" &&
+                  firstConsumer->text() == secondConsumer->text(),
+                  "independent legacy-event translation must reconstruct identical visible bodies");
 }
 
 bool checkStrictAttachmentIsNotAVoidMarker()
@@ -188,7 +207,7 @@ bool checkOperationCodecIsCandidateBoundEvidenceOnly()
 
 int main()
 {
-    if (!checkOldBodyReplayAndAcceptedReplacement()) return 1;
+    if (!checkDeterministicLegacyEventTranslation()) return 1;
     if (!checkStrictAttachmentIsNotAVoidMarker()) return 1;
     if (!checkUnicodeCoordinatesAndOriginalTokenReplay()) return 1;
     if (!checkOperationCodecIsCandidateBoundEvidenceOnly()) return 1;

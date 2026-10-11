@@ -16,15 +16,21 @@ cmake --build /tmp/wave-collabtext-adoption-0d21670 -j 10
 ctest --test-dir /tmp/wave-collabtext-adoption-0d21670 --output-on-failure
 ```
 
-Result: installed consumer configured and linked, 1/1 CTest passed. The target
-uses only `find_package(collabtext CONFIG REQUIRED COMPONENTS core)` and
+Result: installed consumer configured and linked, 1/1 CTest passed. After the
+first run, the legacy conversion case was strengthened to have two independent
+translators mint the same operation bytes from a shared deterministic per-event
+identity, then replay them into two fresh consumers. The target uses only
+`find_package(collabtext CONFIG REQUIRED COMPONENTS core)` and
 `CollabText::Core`; no collabtext source/build include paths are present.
 
 ## What the probe established
 
-- One producer-created initial operation and one producer-created whole-body
-  replacement were encoded, decoded and replayed to two fresh engines. Both
-  engines reported applied and rendered `replacement body` identically.
+- Two independent translators with the same deterministic synthetic event
+  identity each produced an initial-body operation; their CTBO bytes were
+  identical. Two replacement translators replayed that exact prefix, used a
+  different deterministic event identity, and independently generated an
+  identical whole-body replacement operation. Two additional fresh consumers
+  applied the prefix and replacement and rendered `replacement body`.
 - `A😀é` has length 4 in the engine's UTF-16 edit units. UTF-8 byte offset 5,
   after the emoji, minted a scoped boundary which resolved to byte offset 5
   after a fresh engine replayed the same operation. The original token decoded
@@ -39,10 +45,13 @@ uses only `find_package(collabtext CONFIG REQUIRED COMPONENTS core)` and
 ## Limits and verdict
 
 The initial/replacement sequence is a small synthetic Wave-shaped event history,
-not a fixture read through Wave's EventStore. It demonstrates that one
-host-produced conversion stream can replay consistently; it does not choose the
-canonical conversion or establish exact old event hash preservation. T-406 and
-T-407 own that contract and production path. The marker probe confirms the
+not a fixture read through Wave's EventStore. The per-event actor identities
+stand in for a domain-separated identity derived from each canonical Wave event
+ID; the real mapping and transaction path remain unimplemented. It demonstrates
+that independently generated conversion operations can match at this candidate
+and replay consistently; it does not establish behavior across engine upgrades
+or exact old event hash preservation. T-406 and T-407 own those contracts and
+the production path. The marker probe confirms the
 public strict-attachment behavior; the installed Core API exposes text and
 positions, not a typed void-node editing operation. ADR 0009's marker remains an
 integration blocker until Wave proves a public representation that survives

@@ -535,7 +535,9 @@ event counts were inspected; see the stage-3 plan's completion footer.
   amended event, including old logs, without engine types in the protocol; the
   reader/marker choices have executable fixtures. *Blocks:* all stage-4 code.
   *Current evidence:* T-305's installed probe confirms the marker API gap and
-  candidate-local (not archival) CTBO/0002 decoding. A maintainer handoff with
+  candidate-local (not archival) CTBO/0002 decoding. It also shows independent
+  deterministic translation works when both projectors share a synthetic
+  per-event actor id. A maintainer handoff with
   concrete acceptance traces is prepared at
   `docs/handoff/collabtext-integration-feedback.md`; no message has been sent.
 - [ ] **T-407 — Put `Document` on the real projection path.**

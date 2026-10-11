@@ -10,7 +10,8 @@ Stages 0–3 passed; T-305 retained collabtext candidate
 `0d21670896d02dda3dc44d18d37f9657935333ed` after an installed Wave consumer
 probe. **T-406 is in progress**: settle operation, marker, reader and undo contracts
 before stage-4 production code; the [probe report](reference-notes/reports/2026-10-11-collabtext-consumer-probe.md)
-records the evidence and remaining gates.
+records the evidence and remaining gates. A [maintainer handoff](handoff/collabtext-integration-feedback.md)
+now includes a synthetic deterministic replay strategy for legacy body events.
 
 ## Boundaries that govern the next work
 
