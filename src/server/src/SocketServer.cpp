@@ -13,6 +13,18 @@ namespace Wave::Server
 namespace
 {
 constexpr std::chrono::seconds kSessionLifetime{std::chrono::hours(24)};
+const QList<int> kSupportedProtocols{1};
+
+std::optional<int> selectProtocol(const Wire::Hello::Offer &offer)
+{
+    if (!offer.present)
+        return 1; // Historical peers are v1 by definition.
+    for (auto it = kSupportedProtocols.crbegin(); it != kSupportedProtocols.crend(); ++it) {
+        if (offer.supportedProtocols.contains(*it))
+            return *it;
+    }
+    return std::nullopt;
+}
 }
 
 SocketServer::SocketServer(EventStore &store, UserStore &users, LocalTransport &transport,
@@ -202,8 +214,15 @@ void SocketServer::handleHello(Peer &peer, const Wire::Hello &hello)
         sendRefusal(peer, QStringLiteral("login failed for %1").arg(hello.user.address));
         return;
     }
+    const auto selected = selectProtocol(hello.offer);
+    if (!selected.has_value()) {
+        send(peer, Wire::UnsupportedVersionFrame{kSupportedProtocols});
+        return;
+    }
     peer.actor = session->user;
-    send(peer, Wire::Welcome{session->user, session->token, session->expiresAt});
+    peer.protocolVersion = *selected;
+    send(peer, Wire::Welcome{session->user, session->token, session->expiresAt,
+                             hello.offer.present ? selected : std::nullopt, std::nullopt});
     announceMembership(peer);
 }
 
@@ -214,12 +233,19 @@ void SocketServer::handleAuth(Peer &peer, const Wire::Auth &auth)
         sendRefusal(peer, QStringLiteral("token rejected"));
         return;
     }
+    const auto selected = selectProtocol(auth.offer);
+    if (!selected.has_value()) {
+        send(peer, Wire::UnsupportedVersionFrame{kSupportedProtocols});
+        return;
+    }
     peer.actor = *actor;
+    peer.protocolVersion = *selected;
     // A reconnect gets a fresh token rather than the one it presented, so the expiry moves
     // forward and a long-lived session can be renewed without re-sending a password.
     const auto session = m_users.login(*actor, QString(), kSessionLifetime);
     send(peer, Wire::Welcome{*actor, session.has_value() ? session->token : QByteArray(),
-                             session.has_value() ? session->expiresAt : 0});
+                             session.has_value() ? session->expiresAt : 0,
+                             auth.offer.present ? selected : std::nullopt, std::nullopt});
     announceMembership(peer);
 }
 

@@ -548,14 +548,17 @@ event counts were inspected; see the stage-3 plan's completion footer.
   probe uses a single stable projection actor and deterministic prefix replay,
   never event IDs as actors. Both focused probes pass. This does not yet exercise the
   production `Document` projection, first-reply marker/thread transaction,
-  CTBO/0002 upgrade-reader path across package versions, or wire-level version
-  negotiation. ADR 0010 and protocol §§4.9–10.1 now bind delta admission,
+  CTBO/0002 upgrade-reader path across package versions. ADR 0010 and protocol
+  §§4.9–10.1 now bind delta admission,
   invertibility, revisions, replacement conversion, identity, reply atomicity
   and fallback negotiation. Independent protocol fixtures now include a Python
-  CE-1 vector for unchanged legacy replacement bytes and the new delta envelope;
-  executable transport negotiation and independent document replay remain
-  T-406 work. T-407/T-408 production and upgrade-reader gates remain
-  open. The prior maintainer questions are answered in
+  CE-1 vector for unchanged legacy replacement bytes and the new delta envelope.
+  Executable hello/auth/welcome negotiation now selects v1, returns typed
+  incompatibility for a v2-only offer and permits a v1 retry; `tst_socket`
+  covers selection, retry, token reauthentication and the WebSocket client's
+  explicit v1 selection. The server advertises only v1 until it can read all v2
+  events. Independent document replay remains T-406 work. T-407/T-408 production
+  and upgrade-reader gates remain open. The prior maintainer questions are answered in
   `docs/handoff/collabtext-integration-feedback.md`.
 - [ ] **T-407 — Put `Document` on the real projection path.**
   `WholeDocumentDocument` currently appears only in tests. Make the server,

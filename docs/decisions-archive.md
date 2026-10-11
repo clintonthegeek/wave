@@ -2713,3 +2713,21 @@ Updated the installed consumer README to point at the answered candidate and
 current report rather than the superseded adoption snapshot. This removes a
 common setup trap for the next consumer test without changing the candidate pin
 or enabling durable delta writes.
+
+## 2026-10-11 — T-406: negotiate event versions before session visibility
+
+The wire now carries version offers on both password login and token
+reauthentication. Wave's current server supports only v1; it selects v1 from a
+mixed offer, returns a typed `unsupported_version` result for a v2-only offer,
+and permits a v1 retry without first establishing a session or disclosing
+membership. The current WebSocket client offers only v1 and records the selected
+version. This keeps the negotiation path executable while ensuring the server
+does not advertise a v2 history reader before it exists.
+
+The codec preserves the old no-offer `hello` and no-version `welcome` shapes for
+pre-negotiation peers. Tests cover offer validation, old-shape round trips,
+selection, incompatible offers, v1 retry, token reauthentication and the real
+client's negotiated version. The full suite passed 13/13 before the final
+accessor assertion; `tst_wire` and `tst_socket` both pass on the final code.
+Independent event/document replay and retained marker reader fixtures remain
+open, so T-406 stays active.

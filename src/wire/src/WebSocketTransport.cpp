@@ -10,6 +10,14 @@
 namespace Wave::Wire
 {
 
+namespace
+{
+Hello::Offer currentOffer()
+{
+    return Hello::Offer{true, {1}, QStringList{}};
+}
+}
+
 WebSocketTransport::WebSocketTransport(QUrl url, QObject *parent)
     : WaveTransport(parent)
     , m_url(std::move(url))
@@ -35,6 +43,7 @@ void WebSocketTransport::connectToHost()
 {
     if (m_state == ConnectionState::Connecting || m_state == ConnectionState::Online)
         return;
+    m_negotiatedProtocolVersion.reset();
     // Refused rather than attempted. A `wss://` endpoint would need a TLS configuration this
     // class has no business choosing, and `http://` is not a WebSocket; guessing either way
     // would produce a connection error that looks like an unreachable server.
@@ -64,14 +73,15 @@ void WebSocketTransport::onConnected()
     // The envelope goes first and nothing else may precede it: the server answers any other
     // frame from an unauthenticated peer with the constant refusal.
     if (hasToken())
-        send(Auth{m_token});
+        send(Auth{m_token, currentOffer()});
     else
-        send(Hello{m_actor, m_password});
+        send(Hello{m_actor, m_password, currentOffer()});
 }
 
 void WebSocketTransport::onDisconnected()
 {
     setState(ConnectionState::Offline);
+    m_negotiatedProtocolVersion.reset();
 
     // Everything in flight is answered, because §7.2's contract is *one final outcome per
     // operation*. A batch whose socket died with the answer in transit has no outcome otherwise,
@@ -209,8 +219,22 @@ void WebSocketTransport::onTextMessageReceived(const QString &message)
     }
 
     if (const auto *welcome = std::get_if<Welcome>(&*decoded)) {
+        if ((welcome->protocolVersion.has_value() && *welcome->protocolVersion != 1)
+            || welcome->documentAdapter.has_value()) {
+            setState(ConnectionState::Offline);
+            m_socket->close();
+            return;
+        }
+        m_negotiatedProtocolVersion = welcome->protocolVersion;
         m_token = welcome->token;
         setState(ConnectionState::Online);
+        return;
+    }
+
+    if (const auto *unsupported = std::get_if<UnsupportedVersionFrame>(&*decoded)) {
+        Q_EMIT protocolNegotiationFailed(unsupported->supportedProtocols);
+        setState(ConnectionState::Offline);
+        m_socket->close();
         return;
     }
 

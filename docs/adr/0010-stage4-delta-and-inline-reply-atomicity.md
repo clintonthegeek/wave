@@ -72,7 +72,9 @@ implementing the formatter; this ADR does not pre-judge those semantics.
   client that cannot read `wdlt1` or CTPT marker positions is not sent a
   post-delta history stream; it must use the specified compatibility reader or
   receive a typed incompatibility result. T-410 must test the selected fallback
-  path before any delta is enabled for writing.
+  path before any delta is enabled for writing. The current server advertises
+  protocol 1 only and rejects v2-only offers; it must not advertise v2 until its
+  event reader handles the entire v2 stream.
 - The exact installed Core pin and generated-byte behavior are not protocol
   guarantees. Wave owns adapter versioning, durable device/system allocators,
   reader fixtures, and migration tests.

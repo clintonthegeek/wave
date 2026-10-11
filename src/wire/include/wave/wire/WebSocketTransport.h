@@ -12,6 +12,8 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <optional>
+
 class QWebSocket;
 
 namespace Wave::Wire
@@ -59,6 +61,9 @@ public:
     QByteArray token() const { return m_token; }
     bool hasToken() const { return !m_token.isEmpty(); }
 
+    /// Empty only when an older server used the implicit v1 welcome shape.
+    std::optional<int> negotiatedProtocolVersion() const { return m_negotiatedProtocolVersion; }
+
     /// Adopts a token from a previous session, so a restart resumes rather than re-prompts.
     ///
     /// Deliberately separate from `setCredentials`: a credential is something a human typed and a
@@ -91,6 +96,10 @@ public:
     /// stage-5 decision and guessing now would be a promise this class cannot keep.
     int pendingSubmissions() const { return m_inFlight.size(); }
 
+Q_SIGNALS:
+    /// The authenticated host did not support any protocol version this client offered.
+    void protocolNegotiationFailed(const QList<int> &serverSupportedProtocols);
+
 private:
     void setState(ConnectionState state);
     void onConnected();
@@ -106,6 +115,7 @@ private:
     Actor m_actor;
     QString m_password;
     QByteArray m_token;
+    std::optional<int> m_negotiatedProtocolVersion;
     QWebSocket *m_socket = nullptr;
     ConnectionState m_state = ConnectionState::Offline;
 

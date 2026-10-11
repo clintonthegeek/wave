@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QJsonValue>
+#include <QSet>
 
 #include <limits>
 
@@ -38,6 +39,8 @@ QString typeId(FrameType type)
         return QStringLiteral("withdraw_draft");
     case FrameType::Welcome:
         return QStringLiteral("welcome");
+    case FrameType::UnsupportedVersion:
+        return QStringLiteral("unsupported_version");
     case FrameType::Refused:
         return QStringLiteral("refused");
     case FrameType::Resolved:
@@ -95,6 +98,70 @@ bool requiredBool(const QJsonObject &object, const QByteArray &key, bool *ok)
         return false;
     }
     return value.toBool();
+}
+
+bool validOffer(const Hello::Offer &offer)
+{
+    if (!offer.present)
+        return offer.supportedProtocols.isEmpty() && offer.documentAdapters.isEmpty();
+    if (offer.supportedProtocols.isEmpty())
+        return false;
+    int previous = 0;
+    for (int version : offer.supportedProtocols) {
+        if (version <= previous)
+            return false;
+        previous = version;
+    }
+    QSet<QString> adapters;
+    for (const QString &adapter : offer.documentAdapters) {
+        if (adapter.isEmpty() || adapters.contains(adapter))
+            return false;
+        adapters.insert(adapter);
+    }
+    return true;
+}
+
+bool protocolListFromJson(const QJsonValue &value, QList<int> *protocols)
+{
+    if (!value.isArray())
+        return false;
+    int previous = 0;
+    for (const QJsonValue &entry : value.toArray()) {
+        if (!entry.isDouble())
+            return false;
+        const double raw = entry.toDouble();
+        if (raw < 1 || raw > std::numeric_limits<int>::max()
+            || raw != static_cast<double>(static_cast<int>(raw)) || raw <= previous)
+            return false;
+        previous = static_cast<int>(raw);
+        protocols->append(previous);
+    }
+    return !protocols->isEmpty();
+}
+
+bool offerFromJson(const QJsonObject &object, Hello::Offer *offer)
+{
+    const bool hasProtocols = object.contains(QStringLiteral("supported_protocols"));
+    const bool hasAdapters = object.contains(QStringLiteral("document_adapters"));
+    if (!hasProtocols && !hasAdapters)
+        return true;
+    if (!hasProtocols || !hasAdapters)
+        return false;
+    offer->present = true;
+    if (!protocolListFromJson(object.value(QStringLiteral("supported_protocols")),
+                              &offer->supportedProtocols))
+        return false;
+    const QJsonValue adapters = object.value(QStringLiteral("document_adapters"));
+    if (!adapters.isArray())
+        return false;
+    QSet<QString> seen;
+    for (const QJsonValue &entry : adapters.toArray()) {
+        if (!entry.isString() || entry.toString().isEmpty() || seen.contains(entry.toString()))
+            return false;
+        seen.insert(entry.toString());
+        offer->documentAdapters.append(entry.toString());
+    }
+    return true;
 }
 
 /// The payload rides the wire as the *exact* canonical bytes, inside a JSON string.
@@ -262,7 +329,7 @@ std::optional<FrameType> frameTypeFromId(const QString &id)
         FrameType::Hello,       FrameType::Auth,         FrameType::Submit,
         FrameType::Request,      FrameType::Subscribe,    FrameType::Unsubscribe,
         FrameType::PublishDraft, FrameType::WithdrawDraft, FrameType::Welcome,
-        FrameType::Refused,      FrameType::Resolved,     FrameType::Events,
+        FrameType::UnsupportedVersion, FrameType::Refused, FrameType::Resolved, FrameType::Events,
         FrameType::HistoryMismatch, FrameType::Membership, FrameType::Draft,
         FrameType::DraftWithdrawn,
     };
@@ -286,6 +353,7 @@ bool frameSentByClient(FrameType type)
     case FrameType::WithdrawDraft:
         return true;
     case FrameType::Welcome:
+    case FrameType::UnsupportedVersion:
     case FrameType::Refused:
     case FrameType::Resolved:
     case FrameType::Events:
@@ -321,6 +389,8 @@ FrameType frameTypeOf(const Frame &frame)
                 return FrameType::WithdrawDraft;
             else if constexpr (std::is_same_v<T, Welcome>)
                 return FrameType::Welcome;
+            else if constexpr (std::is_same_v<T, UnsupportedVersionFrame>)
+                return FrameType::UnsupportedVersion;
             else if constexpr (std::is_same_v<T, RefusalFrame>)
                 return FrameType::Refused;
             else if constexpr (std::is_same_v<T, Resolved>)
@@ -350,6 +420,26 @@ std::optional<QByteArray> encode(const Frame &frame)
         if (draft->draft.text.size() > DraftPreviewMaxChars)
             return std::nullopt;
     }
+    if (const auto *hello = std::get_if<Hello>(&frame); hello && !validOffer(hello->offer))
+        return std::nullopt;
+    if (const auto *auth = std::get_if<Auth>(&frame); auth && !validOffer(auth->offer))
+        return std::nullopt;
+    if (const auto *unsupported = std::get_if<UnsupportedVersionFrame>(&frame)) {
+        Hello::Offer check{true, unsupported->supportedProtocols, {}};
+        if (!validOffer(check))
+            return std::nullopt;
+    }
+    if (const auto *welcome = std::get_if<Welcome>(&frame)) {
+        if (!welcome->protocolVersion.has_value() && welcome->documentAdapter.has_value())
+            return std::nullopt;
+        if (welcome->protocolVersion.has_value() && *welcome->protocolVersion < 1)
+            return std::nullopt;
+        if (welcome->protocolVersion == 1 && welcome->documentAdapter.has_value())
+            return std::nullopt;
+        if (welcome->protocolVersion.has_value() && *welcome->protocolVersion >= 2
+            && (!welcome->documentAdapter.has_value() || welcome->documentAdapter->isEmpty()))
+            return std::nullopt;
+    }
 
     QJsonObject object;
     object.insert(QStringLiteral("type"), typeId(frameTypeOf(frame)));
@@ -360,8 +450,28 @@ std::optional<QByteArray> encode(const Frame &frame)
             if constexpr (std::is_same_v<T, Hello>) {
                 object.insert(QStringLiteral("user"), held.user.address);
                 object.insert(QStringLiteral("password"), held.password);
+                if (held.offer.present) {
+                    QJsonArray protocols;
+                    for (int version : held.offer.supportedProtocols)
+                        protocols.append(version);
+                    QJsonArray adapters;
+                    for (const QString &adapter : held.offer.documentAdapters)
+                        adapters.append(adapter);
+                    object.insert(QStringLiteral("supported_protocols"), protocols);
+                    object.insert(QStringLiteral("document_adapters"), adapters);
+                }
             } else if constexpr (std::is_same_v<T, Auth>) {
                 object.insert(QStringLiteral("token"), QString::fromLatin1(held.token.toHex()));
+                if (held.offer.present) {
+                    QJsonArray protocols;
+                    for (int version : held.offer.supportedProtocols)
+                        protocols.append(version);
+                    QJsonArray adapters;
+                    for (const QString &adapter : held.offer.documentAdapters)
+                        adapters.append(adapter);
+                    object.insert(QStringLiteral("supported_protocols"), protocols);
+                    object.insert(QStringLiteral("document_adapters"), adapters);
+                }
             } else if constexpr (std::is_same_v<T, Submit>) {
                 object.insert(QStringLiteral("conversation_id"), held.conversation.value);
                 object.insert(QStringLiteral("batch_id"), held.batchId);
@@ -408,6 +518,18 @@ std::optional<QByteArray> encode(const Frame &frame)
                 object.insert(QStringLiteral("actor"), held.actor.address);
                 object.insert(QStringLiteral("token"), QString::fromLatin1(held.token.toHex()));
                 object.insert(QStringLiteral("expires_at"), static_cast<qlonglong>(held.expiresAt));
+                if (held.protocolVersion.has_value()) {
+                    object.insert(QStringLiteral("protocol_version"), *held.protocolVersion);
+                    object.insert(QStringLiteral("document_adapter"),
+                                  held.documentAdapter.has_value()
+                                      ? QJsonValue(*held.documentAdapter)
+                                      : QJsonValue(QJsonValue::Null));
+                }
+            } else if constexpr (std::is_same_v<T, UnsupportedVersionFrame>) {
+                QJsonArray protocols;
+                for (int version : held.supportedProtocols)
+                    protocols.append(version);
+                object.insert(QStringLiteral("supported_protocols"), protocols);
             } else if constexpr (std::is_same_v<T, Resolved>) {
                 object.insert(QStringLiteral("conversation_id"), held.conversation.value);
                 object.insert(QStringLiteral("batch_id"), held.batchId);
@@ -477,12 +599,14 @@ std::optional<Frame> decode(const QByteArray &bytes)
         Hello hello;
         hello.user = Actor{requiredString(object, QByteArrayLiteral("user"), &ok)};
         hello.password = requiredString(object, QByteArrayLiteral("password"), &ok);
+        ok = ok && offerFromJson(object, &hello.offer);
         return ok ? std::optional<Frame>(hello) : std::nullopt;
     }
     case FrameType::Auth: {
         Auth auth;
         auth.token = QByteArray::fromHex(requiredString(object, QByteArrayLiteral("token"), &ok)
                                              .toLatin1());
+        ok = ok && offerFromJson(object, &auth.offer);
         return ok ? std::optional<Frame>(auth) : std::nullopt;
     }
     case FrameType::Submit: {
@@ -593,7 +717,34 @@ std::optional<Frame> decode(const QByteArray &bytes)
         welcome.token = QByteArray::fromHex(requiredString(object, QByteArrayLiteral("token"), &ok)
                                                 .toLatin1());
         welcome.expiresAt = requiredInteger(object, QByteArrayLiteral("expires_at"), &ok);
+        const bool hasVersion = object.contains(QStringLiteral("protocol_version"));
+        const bool hasAdapter = object.contains(QStringLiteral("document_adapter"));
+        if (hasVersion != hasAdapter)
+            ok = false;
+        if (hasVersion) {
+            const qint64 version = requiredInteger(object, QByteArrayLiteral("protocol_version"), &ok);
+            if (version < 1 || version > std::numeric_limits<int>::max())
+                ok = false;
+            else
+                welcome.protocolVersion = static_cast<int>(version);
+            const QJsonValue adapter = object.value(QStringLiteral("document_adapter"));
+            if (adapter.isString())
+                welcome.documentAdapter = adapter.toString();
+            else if (!adapter.isNull())
+                ok = false;
+            if (welcome.protocolVersion == 1 && welcome.documentAdapter.has_value())
+                ok = false;
+            if (welcome.protocolVersion.has_value() && *welcome.protocolVersion >= 2
+                && (!welcome.documentAdapter.has_value() || welcome.documentAdapter->isEmpty()))
+                ok = false;
+        }
         return ok ? std::optional<Frame>(welcome) : std::nullopt;
+    }
+    case FrameType::UnsupportedVersion: {
+        UnsupportedVersionFrame unsupported;
+        ok = protocolListFromJson(object.value(QStringLiteral("supported_protocols")),
+                                  &unsupported.supportedProtocols);
+        return ok ? std::optional<Frame>(unsupported) : std::nullopt;
     }
     case FrameType::Refused:
         return Frame{RefusalFrame{}};

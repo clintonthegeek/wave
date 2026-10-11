@@ -77,10 +77,14 @@ negotiation. A Python standard-library verifier now independently checks CE-1
 canonical bytes and hashes for a legacy replacement and a delta event envelope
 (`tests/protocol-v2-vectors/`). It checks that the old replacement vector omits
 the event-only update field. It does not interpret or apply document updates.
-T-406 still needs:
+The wire now sends an explicit v1 offer on both `hello` and `auth`; the server
+selects v1, reports only v1 in a typed incompatibility response for a v2-only
+offer, and permits a v1 retry before creating a session. The WebSocket client
+records the selected version and refuses to come online if a server claims an
+unsupported adapter. `tst_wire` and the loopback `tst_socket` exercise these
+paths. The server intentionally does not advertise v2 until it can read all v2
+events. T-406 still needs:
 
-- the `hello`/`auth`/`welcome` capability negotiation in executable wire code,
-  including safe v1 retry and incompatibility behavior;
 - an independent protocol implementation or consumer that validates and replays
   the new event vectors, including unchanged old event hashes;
 - collision/namespace validation and durable producer/system counter design

@@ -10,6 +10,7 @@
 #include <QByteArray>
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 #include <cstdint>
 #include <optional>
@@ -27,7 +28,7 @@ namespace Wave::Wire
 ///
 /// So the rules here are narrow on purpose:
 ///
-///   * **The closed frame set.** Eight client frames, eight server frames, one `Refusal` with no
+///   * **The closed frame set.** Eight client frames, nine server frames, one `Refusal` with no
 ///     members. An unknown `type` decodes to *nothing* rather than to a best guess, because
 ///     guessing is how a peer ends up executing an instruction nobody wrote. `Membership` is
 ///     the ids this actor may read, and nothing about the ones they may not. `publish_draft`
@@ -61,6 +62,7 @@ enum class FrameType : std::uint8_t {
     WithdrawDraft,
     // Server → client.
     Welcome,
+    UnsupportedVersion,
     Refused,
     Resolved,
     Events,
@@ -91,6 +93,15 @@ struct Hello
 {
     Actor user;
     QString password;
+    struct Offer
+    {
+        /// False only for a pre-negotiation peer; that peer is protocol v1.
+        bool present = false;
+        /// Ascending, unique protocol versions. Empty is invalid when present.
+        QList<int> supportedProtocols;
+        /// Unique adapter ids understood by this client.
+        QStringList documentAdapters;
+    } offer;
 };
 
 /// A bearer token from an earlier `Welcome`. Preferred over re-sending a password, and the
@@ -98,6 +109,7 @@ struct Hello
 struct Auth
 {
     QByteArray token;
+    Hello::Offer offer;
 };
 
 /// One §7.2 submission. `contentHash` is `Canonical::batchContentHash` and is **not** trusted:
@@ -158,6 +170,15 @@ struct Welcome
     Actor actor;
     QByteArray token;
     qint64 expiresAt = 0;
+    std::optional<int> protocolVersion;
+    std::optional<QString> documentAdapter;
+};
+
+/// Sent after credentials are authenticated when the peer's advertised protocol set has no
+/// intersection with this server's. It carries no conversation or account information.
+struct UnsupportedVersionFrame
+{
+    QList<int> supportedProtocols;
 };
 
 /// §7.3's constant. No members, by construction — the type cannot carry a reason.
@@ -220,7 +241,7 @@ struct DraftWithdrawn
 /// type tag: a type tag plus an object bag is an untyped payload, and this codebase has a rule
 /// about those.
 using Frame = std::variant<Hello, Auth, Submit, Request, Subscribe, Unsubscribe, PublishDraft,
-                           WithdrawDraft, Welcome, RefusalFrame, Resolved, Events, HistoryMismatchFrame,
+                           WithdrawDraft, Welcome, UnsupportedVersionFrame, RefusalFrame, Resolved, Events, HistoryMismatchFrame,
                            Membership, Draft, DraftWithdrawn>;
 
 FrameType frameTypeOf(const Frame &frame);

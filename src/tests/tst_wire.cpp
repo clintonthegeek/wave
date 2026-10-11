@@ -40,6 +40,8 @@ private Q_SLOTS:
     void anUnknownRejectionReasonIsRefused();
     void aFrameFromTheWrongDirectionIsIdentifiable();
     void aSubmitCarriesItsContentHashAndTheServerCanRecomputeIt();
+    void legacyHandshakeShapeRemainsReadable();
+    void protocolOffersAreValidated();
 };
 
 // ---------------------------------------------------------------------------
@@ -103,6 +105,7 @@ void TestWire::everyFrameTypeRoundTrips_data()
     QTest::newRow("subscribe") << Wire::FrameType::Subscribe;
     QTest::newRow("unsubscribe") << Wire::FrameType::Unsubscribe;
     QTest::newRow("welcome") << Wire::FrameType::Welcome;
+    QTest::newRow("unsupported-version") << Wire::FrameType::UnsupportedVersion;
     QTest::newRow("refused") << Wire::FrameType::Refused;
     QTest::newRow("resolved") << Wire::FrameType::Resolved;
     QTest::newRow("events") << Wire::FrameType::Events;
@@ -122,10 +125,12 @@ void TestWire::everyFrameTypeRoundTrips()
     switch (type) {
     case Wire::FrameType::Hello:
         frame = Wire::Hello{Actor{QStringLiteral("clinton@waves.local")},
-                             QStringLiteral("a password with a space")};
+                            QStringLiteral("a password with a space"),
+                            Wire::Hello::Offer{true, {1, 2}, {QStringLiteral("wdlt1")}}};
         break;
     case Wire::FrameType::Auth:
-        frame = Wire::Auth{QByteArray::fromHex("00ff107f")};
+        frame = Wire::Auth{QByteArray::fromHex("00ff107f"),
+                           Wire::Hello::Offer{true, {1, 2}, {QStringLiteral("wdlt1")}}};
         break;
     case Wire::FrameType::Submit: {
         OperationBatch batch = OperationBatch::create(conversation(), {sampleOperation()});
@@ -154,7 +159,10 @@ void TestWire::everyFrameTypeRoundTrips()
         break;
     case Wire::FrameType::Welcome:
         frame = Wire::Welcome{Actor{QStringLiteral("clinton@waves.local")},
-                              QByteArray::fromHex("aabbcc"), 1750003600};
+                              QByteArray::fromHex("aabbcc"), 1750003600, 1, std::nullopt};
+        break;
+    case Wire::FrameType::UnsupportedVersion:
+        frame = Wire::UnsupportedVersionFrame{{1, 2}};
         break;
     case Wire::FrameType::Resolved:
         frame = Wire::Resolved{conversation(), QStringLiteral("batch-1"),
@@ -264,6 +272,18 @@ void TestWire::aMalformedMemberIsRefusedRatherThanSkipped()
     QVERIFY(!Wire::decode(QByteArrayLiteral(
                               R"({"type":"draft","conversation_id":"a@waves.local","block_id":"b","revision":1,"text":"t","cursor":0})"))
                  .has_value());
+    QVERIFY(!Wire::decode(QByteArrayLiteral(
+                              R"({"type":"hello","user":"a@waves.local","password":"p","supported_protocols":[2,1],"document_adapters":[]})"))
+                 .has_value());
+    QVERIFY(!Wire::decode(QByteArrayLiteral(
+                              R"({"type":"auth","token":"00","supported_protocols":[1],"document_adapters":["wdlt1","wdlt1"]})"))
+                 .has_value());
+    QVERIFY(!Wire::decode(QByteArrayLiteral(
+                              R"({"type":"hello","user":"a@waves.local","password":"p","supported_protocols":[1]})"))
+                 .has_value());
+    QVERIFY(!Wire::decode(QByteArrayLiteral(
+                              R"({"type":"welcome","actor":"a@waves.local","token":"00","expires_at":1,"protocol_version":1})"))
+                 .has_value());
     // An events frame whose `events` is not an array, and one whose event is not an object.
     QVERIFY(!Wire::decode(QByteArrayLiteral(R"({"type":"events","events":"none"})"))
                  .has_value());
@@ -273,6 +293,78 @@ void TestWire::aMalformedMemberIsRefusedRatherThanSkipped()
     QVERIFY(!Wire::decode(QByteArrayLiteral(
                               R"({"type":"resolved","outcomes":[{"kind":"shrugged"}]})"))
                  .has_value());
+}
+
+void TestWire::legacyHandshakeShapeRemainsReadable()
+{
+    const QByteArray hello = QByteArrayLiteral(
+        R"({"type":"hello","user":"a@waves.local","password":"p"})");
+    const auto decodedHello = Wire::decode(hello);
+    QVERIFY2(decodedHello.has_value(), "legacy hello frame must remain readable");
+    const auto *typedHello = std::get_if<Wire::Hello>(&*decodedHello);
+    QVERIFY2(typedHello != nullptr, "legacy hello must decode as Hello");
+    QVERIFY2(!typedHello->offer.present, "legacy hello must mean protocol v1 without an offer");
+    const auto encodedHello = Wire::encode(*decodedHello);
+    QVERIFY2(encodedHello.has_value(), "legacy hello must remain encodable");
+    QVERIFY2(!QJsonDocument::fromJson(*encodedHello).object().contains(
+                 QStringLiteral("supported_protocols")),
+             "legacy hello encoding must preserve its original shape");
+
+    const QByteArray auth = QByteArrayLiteral(R"({"type":"auth","token":"00ff"})");
+    const auto decodedAuth = Wire::decode(auth);
+    QVERIFY2(decodedAuth.has_value(), "legacy auth frame must remain readable");
+    const auto *typedAuth = std::get_if<Wire::Auth>(&*decodedAuth);
+    QVERIFY2(typedAuth != nullptr, "legacy auth must decode as Auth");
+    QVERIFY2(!typedAuth->offer.present, "legacy auth must mean protocol v1 without an offer");
+    const auto encodedAuth = Wire::encode(*decodedAuth);
+    QVERIFY2(encodedAuth.has_value(), "legacy auth must remain encodable");
+    QVERIFY2(!QJsonDocument::fromJson(*encodedAuth).object().contains(
+                 QStringLiteral("document_adapters")),
+             "legacy auth encoding must preserve its original shape");
+
+    const QByteArray welcome = QByteArrayLiteral(
+        R"({"type":"welcome","actor":"a@waves.local","token":"00","expires_at":1})");
+    const auto decodedWelcome = Wire::decode(welcome);
+    QVERIFY2(decodedWelcome.has_value(), "legacy welcome frame must remain readable");
+    const auto *typedWelcome = std::get_if<Wire::Welcome>(&*decodedWelcome);
+    QVERIFY2(typedWelcome != nullptr, "legacy welcome must decode as Welcome");
+    QVERIFY2(!typedWelcome->protocolVersion.has_value(),
+             "legacy welcome must signal the implicit v1 session");
+}
+
+void TestWire::protocolOffersAreValidated()
+{
+    Wire::Hello offered{Actor{QStringLiteral("a@waves.local")}, QStringLiteral("p"),
+                        Wire::Hello::Offer{true, {1, 2}, {QStringLiteral("wdlt1")}}};
+    const auto encodedOffer = Wire::encode(Wire::Frame{offered});
+    QVERIFY2(encodedOffer.has_value(), "well-formed ordered protocol offer must encode");
+    const auto decodedOffer = Wire::decode(*encodedOffer);
+    QVERIFY2(decodedOffer.has_value(), "well-formed protocol offer must decode");
+    const auto *hello = std::get_if<Wire::Hello>(&*decodedOffer);
+    QVERIFY2(hello != nullptr, "protocol offer must decode as Hello");
+    QVERIFY2(hello->offer.present, "offered Hello must retain its offer marker");
+    QCOMPARE(hello->offer.supportedProtocols, QList<int>({1, 2}));
+    QCOMPARE(hello->offer.documentAdapters, QStringList({QStringLiteral("wdlt1")}));
+
+    offered.offer.supportedProtocols = {2, 1};
+    QVERIFY2(!Wire::encode(Wire::Frame{offered}).has_value(),
+             "encoder must reject a nonascending protocol list");
+
+    QVERIFY2(!Wire::encode(Wire::Frame{Wire::Welcome{
+                 Actor{QStringLiteral("a@waves.local")}, {}, 1, 1,
+                 QStringLiteral("wdlt1")}}).has_value(),
+             "protocol v1 welcome must not claim a document adapter");
+    QVERIFY2(!Wire::encode(Wire::Frame{Wire::Welcome{
+                 Actor{QStringLiteral("a@waves.local")}, {}, 1, 2, std::nullopt}}).has_value(),
+             "protocol v2 welcome must select its required document adapter");
+
+    const auto unsupported = Wire::encode(Wire::Frame{Wire::UnsupportedVersionFrame{{1, 2}}});
+    QVERIFY2(unsupported.has_value(), "server protocol list must encode");
+    const auto decodedUnsupported = Wire::decode(*unsupported);
+    QVERIFY2(decodedUnsupported.has_value(), "unsupported-version response must decode");
+    const auto *response = std::get_if<Wire::UnsupportedVersionFrame>(&*decodedUnsupported);
+    QVERIFY2(response != nullptr, "incompatibility response must have its own typed frame");
+    QCOMPARE(response->supportedProtocols, QList<int>({1, 2}));
 }
 
 void TestWire::anEventWhoseIdDoesNotMatchItsBytesIsRefused()
@@ -484,7 +576,8 @@ void TestWire::aFrameFromTheWrongDirectionIsIdentifiable()
         QVERIFY2(Wire::frameSentByClient(type), qPrintable(QStringLiteral("%1 should be client-sent")
                                                                .arg(Wire::frameTypeId(type))));
     }
-    for (Wire::FrameType type : {Wire::FrameType::Welcome, Wire::FrameType::Refused,
+    for (Wire::FrameType type : {Wire::FrameType::Welcome, Wire::FrameType::UnsupportedVersion,
+                                 Wire::FrameType::Refused,
                                  Wire::FrameType::Resolved, Wire::FrameType::Events,
                                  Wire::FrameType::HistoryMismatch, Wire::FrameType::Membership,
                                  Wire::FrameType::Draft, Wire::FrameType::DraftWithdrawn}) {
