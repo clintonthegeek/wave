@@ -559,7 +559,7 @@ event counts were inspected; see the stage-3 plan's completion footer.
   source reads obtain body text from it; SQL rollback restores it; old-log rebuild,
   two historical cuts, the two-client socket/optimistic gates and all 13 CTest
   targets pass.
-- [ ] **T-408 — Pin the engine package and archival reader.**
+- [x] **T-408 — Pin the engine package and archival reader.** **Done 2026-10-11.**
   Use installed `CollabText::Core` behind an adapter target, with no private
   headers. Prove a retained reader or supported translation for every operation
   encoding Wave will write; a `wpos1:` or delta wrapper alone is insufficient.
@@ -569,6 +569,11 @@ event counts were inspected; see the stage-3 plan's completion footer.
   adopted writer format, replay after restart, and a rerun of those fixtures
   against each replacement candidate pass. No migration from pre-adoption alpha
   stores is required. *Blocks:* durable delta admission.
+  Implementation: [T-408 plan](docs/plans/2026-10-11-t408-collabtext-reader-and-producers.md).
+  Evidence: pinned installed consumer fixtures pass; deterministic legacy
+  translation survives EventStore reopen; SQLite producer scope, restart,
+  concurrency and exhaustion tests pass; opt-in 15/15 and default-off 13/13
+  CTest suites pass.
 - [ ] **T-401 — `Document` backed by `collabtext`.**
   One public text-engine facade per block, inside a Wave-owned adapter. Keep
   block order and threading in the manifest. The adapter materializes bodies

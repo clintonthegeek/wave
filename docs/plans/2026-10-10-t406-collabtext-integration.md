@@ -1,10 +1,10 @@
 # Stage 4 — integrate shared text without changing what a wave is
 
-**Date:** 2026-10-10; revised 2026-10-11. **Status:** T-406 and T-407 complete;
-T-408 is next; no durable delta writes are enabled. **Current consumer candidate:**
+**Date:** 2026-10-10; revised 2026-10-11. **Status:** T-406 through T-408 complete;
+no durable delta writes are enabled. **Current consumer candidate:**
 `collabtext-wave-core-2026-10-11`, SHA
 `ffe9875ee35a525f422eff3c1aaee2841f55d962` (0.2.0-alpha.3, manifest v15).
-**Binds:** ADRs 0005–0011; Wave protocol §§4–10; evolution path §2; Wave storage
+**Binds:** ADRs 0005–0012; Wave protocol §§4–10; evolution path §2; Wave storage
 v3 and local storage v3 target. The original T-305 snapshot
 `0d21670896d02dda3dc44d18d37f9657935333ed` remains historical evidence.
 
@@ -97,9 +97,10 @@ records the selected version and refuses to come online if a server claims an
 unsupported adapter. `tst_wire` and the loopback `tst_socket` exercise these
 paths. The server intentionally does not advertise v2 until it can read all v2
 events. ADR 0011 and protocol §4.9.3 now specify per-device, per-stream
-producers, durable counters, host claims and collision handling. The local
-storage v3 target defines the producer row; Wave-owned allocator and registry
-tests belong to T-408. Host admission, `ReplaceBody` conflict,
+producers, durable counters, host claims and collision handling. ADR 0012
+aligns counter exhaustion with the pinned Core allocator. The local storage v3
+target defines the producer row; T-408's Wave-owned allocator and replay tests
+pass. Host admission, `ReplaceBody` conflict,
 malformed/deferred outcomes and reply projection/pins are production gates in
 T-401/T-403/T-404.
 
@@ -111,6 +112,8 @@ The full protocol and decisions are in
 [`../specs/0001-wave-0.1-protocol.md`](../specs/0001-wave-0.1-protocol.md) and
 [`../adr/0010-stage4-delta-and-inline-reply-atomicity.md`](../adr/0010-stage4-delta-and-inline-reply-atomicity.md),
 [`../adr/0011-scoped-document-producers.md`](../adr/0011-scoped-document-producers.md).
+The counter sentinel correction is recorded in
+[`../adr/0012-producer-counter-exhaustion-sentinel.md`](../adr/0012-producer-counter-exhaustion-sentinel.md).
 The binding definitions and canonical event/reader fixtures agree. T-407
 routes the neutral `Document` through production before T-401/T-403 add delta
 admission and live editing.
@@ -121,10 +124,10 @@ admission and live editing.
 2. **T-407:** complete. Production append, ingest, rebuild and playback route
    whole-body content through `Document`; old-log, two-cut history and two-client
    gates pass.
-3. **T-408:** pin installed Core behind an adapter, prove literal readers,
+3. **T-408 (complete):** pin installed Core behind an adapter, prove literal readers,
    operation versions, old-log conversion, producer scope/counters and two
    independent consumers.
-4. **T-401/T-403:** implement the adapter and neutral edit path, including
+4. **T-401/T-403:** implement the production adapter and neutral edit path, including
    optimistic UI, host trial-apply, authorization, event append, relay, cache
    replay and typed outcomes.
 5. **T-404:** persist `wpos2` thread positions and pin projection; test adjacent

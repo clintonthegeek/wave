@@ -2813,3 +2813,26 @@ The existing old-log replay and rebuild checks, two historical playback cuts,
 server/client socket and optimistic tests, and all 13 CTest targets passed.
 This completes T-407 and lets T-408 pin the installed engine and prove reader
 compatibility before any durable delta write is considered.
+
+## 2026-10-11 — T-408 pins installed readers and durable producer authority
+
+T-408 adds an opt-in Wave-owned adapter linked only to the installed public
+`CollabText::Core` target. The pinned candidate's literal CTBO/0002, CTBO/0003
+and CTPT/1–2 readers pass in an independent consumer; mixed delta and reply
+fixtures also remain readable. The default Wave build does not discover or link
+the alpha package.
+
+Wave's `local.db` is now schema v3. A per-device actor and unsigned counter are
+scoped to conversation, block, primitive and epoch; SQLite reserves ranges
+atomically, gaps are permanent, and replay advances the counter high-water mark.
+The Core candidate reserves `UINT64_MAX` as its exhaustion sentinel, so ADR 0012
+records the limit as a narrow correction to ADR 0011. Deterministic legacy
+whole-body conversion uses the candidate's versioned projection allocator and
+is replay-only; it does not write canonical events or derive identity from event
+ids.
+
+The pinned standalone consumer passed. The opt-in build passed all 15 CTest
+targets, including socket and optimistic loopback gates; a separate default-off
+build passed all 13 standard targets. T-408 is complete. T-401 now replaces the
+production whole-body `Document` implementation behind the same seam; durable
+delta admission remains gated by T-403.

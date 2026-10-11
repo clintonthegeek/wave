@@ -55,12 +55,13 @@ QByteArray localDbDdl();
 
 /// The `local.db` `user_version` this build writes and the newest it can open.
 ///
-/// Version 1 was the original three-column `read_state`. Version 2 added
-/// `archived` (T-116). A file stamped higher is refused rather than downgraded,
+/// Version 1 was the original three-column `read_state`; version 2 added
+/// `archived` (T-116), and version 3 adds per-stream producer authority (T-408).
+/// A file stamped higher is refused rather than downgraded,
 /// which is schema §7's rule for `wave.db` applied to `local.db` too: misreading a
 /// newer read state is worse than refusing to open it, because the cursors in it
 /// are the only record of what an actor has read.
-constexpr int kLocalDbVersion = 2;
+constexpr int kLocalDbVersion = 3;
 
 /// Executes a multi-statement DDL script.
 ///

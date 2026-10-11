@@ -5,10 +5,12 @@
 #include "wave/Schema.h"
 
 #include <QDir>
+#include <QRandomGenerator>
 #include <QSqlError>
 #include <QSqlQuery>
 
 #include <atomic>
+#include <limits>
 
 namespace Wave
 {
@@ -52,6 +54,61 @@ bool hasColumn(QSqlQuery &query, const QString &table, const QString &column)
     return false;
 }
 
+QString primitiveId(DocumentPrimitive primitive)
+{
+    switch (primitive) {
+    case DocumentPrimitive::Text:
+        return QStringLiteral("text");
+    case DocumentPrimitive::Format:
+        return QStringLiteral("format");
+    }
+    return {};
+}
+
+QByteArray counterBytes(std::uint64_t value)
+{
+    QByteArray bytes(8, '\0');
+    for (int index = 7; index >= 0; --index) {
+        bytes[index] = static_cast<char>(value & 0xffU);
+        value >>= 8U;
+    }
+    return bytes;
+}
+
+std::optional<std::uint64_t> counterValue(const QByteArray &bytes)
+{
+    if (bytes.size() != 8)
+        return std::nullopt;
+    std::uint64_t value = 0;
+    for (const char byte : bytes)
+        value = (value << 8U) | static_cast<unsigned char>(byte);
+    return value;
+}
+
+QByteArray randomActorId()
+{
+    QByteArray actor;
+    do {
+        actor = QByteArray(16, '\0');
+        for (int offset = 0; offset < actor.size(); offset += 4) {
+            const quint32 word = QRandomGenerator::system()->generate();
+            actor[offset] = static_cast<char>((word >> 24U) & 0xffU);
+            actor[offset + 1] = static_cast<char>((word >> 16U) & 0xffU);
+            actor[offset + 2] = static_cast<char>((word >> 8U) & 0xffU);
+            actor[offset + 3] = static_cast<char>(word & 0xffU);
+        }
+    } while (actor == QByteArray(16, '\0'));
+    return actor;
+}
+
+void bindStream(QSqlQuery &query, const DocumentStream &stream)
+{
+    query.addBindValue(stream.conversation.value);
+    query.addBindValue(stream.block.value);
+    query.addBindValue(primitiveId(stream.primitive));
+    query.addBindValue(stream.epoch);
+}
+
 } // namespace
 
 LocalStore::LocalStore(QString directory)
@@ -91,21 +148,8 @@ std::optional<Failed> LocalStore::open()
         return Failed{QStringLiteral("cannot configure local.db: %1").arg(query.lastError().text()), true};
     }
 
-    // §2's DDL, applied by the same splitter `EventStore` uses so there is one
-    // multi-statement implementation rather than two that can drift.
-    //
-    // Applied *before* the version gate, and that order is deliberate. A fresh file has
-    // `user_version = 0` and no tables, so a gate that ran first would see version 0 and
-    // have to decide what version 0 means; applying the DDL first means a fresh file is
-    // created already at the current shape and the gate below only ever has to reason about
-    // files somebody else wrote.
-    if (!Schema::applyDdl(query, Schema::localDbDdl())) {
-        return Failed{QStringLiteral("cannot apply local.db schema to %1: %2")
-                          .arg(m_path, query.lastError().text()),
-                      false};
-    }
-
-    // The version gate, replacing the stamp that used to run on every open.
+    // Read the stamp before creating anything, so an unsupported newer file is
+    // refused without this build adding tables to it.
     //
     // The old code wrote `PRAGMA user_version = 1` unconditionally and said read state was
     // disposable so it needed no migration. Both halves of that sentence have now stopped
@@ -137,6 +181,26 @@ std::optional<Failed> LocalStore::open()
                       false};
     }
 
+    if (!query.exec(QStringLiteral("BEGIN IMMEDIATE"))) {
+        return Failed{QStringLiteral("cannot begin local.db schema transaction for %1: %2")
+                          .arg(m_path, query.lastError().text()),
+                      true};
+    }
+    const auto failMigration = [this, &query](const QString &reason) {
+        query.exec(QStringLiteral("ROLLBACK"));
+        return std::optional<Failed>{Failed{reason, false}};
+    };
+
+    // The connection already enabled WAL above. Remove only that pragma from
+    // the canonical DDL so table creation and schema stamping share this
+    // immediate transaction.
+    QByteArray ddl = Schema::localDbDdl();
+    ddl.replace(QByteArrayLiteral("PRAGMA journal_mode = WAL;"), QByteArray());
+    if (!Schema::applyDdl(query, ddl)) {
+        return failMigration(QStringLiteral("cannot apply local.db schema to %1: %2")
+                                 .arg(m_path, query.lastError().text()));
+    }
+
     if (!hasColumn(query, QStringLiteral("read_state"), QStringLiteral("archived"))) {
         // A `NOT NULL` added column is legal in SQLite when it carries a `DEFAULT`, so the
         // constraint is kept rather than relaxed to a nullable flag nobody would remember to
@@ -144,15 +208,19 @@ std::optional<Failed> LocalStore::open()
         // the correct answer for a device that has never had a Done button.
         if (!query.exec(QStringLiteral(
                 "ALTER TABLE read_state ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"))) {
-            return Failed{QStringLiteral("cannot add read_state.archived to %1: %2")
-                              .arg(m_path, query.lastError().text()),
-                          false};
+            return failMigration(QStringLiteral("cannot add read_state.archived to %1: %2")
+                                      .arg(m_path, query.lastError().text()));
         }
     }
 
     if (version != Schema::kLocalDbVersion
         && !query.exec(QStringLiteral("PRAGMA user_version = %1").arg(Schema::kLocalDbVersion))) {
-        return Failed{QStringLiteral("cannot stamp local.db version: %1").arg(query.lastError().text()), false};
+        return failMigration(QStringLiteral("cannot stamp local.db version: %1").arg(query.lastError().text()));
+    }
+    if (!query.exec(QStringLiteral("COMMIT"))) {
+        const QString reason = query.lastError().text();
+        query.exec(QStringLiteral("ROLLBACK"));
+        return Failed{QStringLiteral("cannot commit local.db schema transaction: %1").arg(reason), true};
     }
 
     m_open = true;
@@ -163,6 +231,211 @@ std::optional<Failed> LocalStore::open()
 bool LocalStore::isOpen() const
 {
     return m_open;
+}
+
+DocumentProducerIdentityResult LocalStore::documentProducerIdentity(const DocumentStream &stream)
+{
+    const QString primitive = primitiveId(stream.primitive);
+    if (!m_open || stream.conversation.value.isEmpty() || stream.block.value.isEmpty()
+        || primitive.isEmpty() || stream.epoch <= 0) {
+        m_error = QStringLiteral("invalid local document producer identity request");
+        return Failed{m_error, false};
+    }
+
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery query(db);
+    if (!query.exec(QStringLiteral("BEGIN IMMEDIATE"))) {
+        m_error = QStringLiteral("cannot initialize local document producer: %1").arg(query.lastError().text());
+        return Failed{m_error, true};
+    }
+    const auto fail = [this, &query](const QString &reason, bool retry = false) {
+        query.exec(QStringLiteral("ROLLBACK"));
+        m_error = reason;
+        return DocumentProducerIdentityResult{Failed{reason, retry}};
+    };
+
+    query.prepare(QStringLiteral(
+        "SELECT actor_id, next_counter FROM document_producer "
+        "WHERE conversation_id = ? AND block_id = ? AND primitive = ? AND document_epoch = ?"));
+    bindStream(query, stream);
+    if (!query.exec())
+        return fail(QStringLiteral("cannot read local document producer: %1").arg(query.lastError().text()), true);
+
+    QByteArray actorId;
+    std::uint64_t nextCounter = 1;
+    if (query.next()) {
+        actorId = query.value(0).toByteArray();
+        const auto decoded = counterValue(query.value(1).toByteArray());
+        if (actorId.size() != 16 || !decoded.has_value() || *decoded == 0)
+            return fail(QStringLiteral("document producer row has invalid identity or counter bytes"));
+        nextCounter = *decoded;
+    } else {
+        actorId = randomActorId();
+        query.prepare(QStringLiteral(
+            "INSERT INTO document_producer "
+            "(conversation_id, block_id, primitive, document_epoch, actor_id, next_counter) "
+            "VALUES (?, ?, ?, ?, ?, ?)"));
+        bindStream(query, stream);
+        query.addBindValue(actorId);
+        query.addBindValue(counterBytes(nextCounter));
+        if (!query.exec())
+            return fail(QStringLiteral("cannot create local document producer: %1").arg(query.lastError().text()), true);
+    }
+
+    if (!query.exec(QStringLiteral("COMMIT"))) {
+        const QString reason = query.lastError().text();
+        query.exec(QStringLiteral("ROLLBACK"));
+        m_error = QStringLiteral("document producer identity commit is uncertain: %1").arg(reason);
+        return Failed{m_error, true};
+    }
+    m_error.clear();
+    return DocumentProducerIdentity{actorId, nextCounter};
+}
+
+ProducerReservationResult LocalStore::reserveDocumentProducer(const DocumentStream &stream,
+                                                               std::uint64_t count)
+{
+    const QString primitive = primitiveId(stream.primitive);
+    if (!m_open || stream.conversation.value.isEmpty() || stream.block.value.isEmpty()
+        || primitive.isEmpty() || stream.epoch <= 0 || count == 0) {
+        m_error = QStringLiteral("invalid local document producer reservation request");
+        return Failed{m_error, false};
+    }
+
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery query(db);
+    if (!query.exec(QStringLiteral("BEGIN IMMEDIATE"))) {
+        m_error = QStringLiteral("cannot reserve local document producer: %1").arg(query.lastError().text());
+        return Failed{m_error, true};
+    }
+    const auto fail = [this, &query](const QString &reason, bool retry = false) {
+        query.exec(QStringLiteral("ROLLBACK"));
+        m_error = reason;
+        return ProducerReservationResult{Failed{reason, retry}};
+    };
+
+    query.prepare(QStringLiteral(
+        "SELECT actor_id, next_counter FROM document_producer "
+        "WHERE conversation_id = ? AND block_id = ? AND primitive = ? AND document_epoch = ?"));
+    bindStream(query, stream);
+    if (!query.exec())
+        return fail(QStringLiteral("cannot read document producer: %1").arg(query.lastError().text()), true);
+
+    QByteArray actorId;
+    std::uint64_t next = 1;
+    if (query.next()) {
+        actorId = query.value(0).toByteArray();
+        const auto decoded = counterValue(query.value(1).toByteArray());
+        if (actorId.size() != 16 || !decoded.has_value())
+            return fail(QStringLiteral("document producer row has invalid identity or counter bytes"));
+        next = *decoded;
+    } else {
+        actorId = randomActorId();
+        query.prepare(QStringLiteral(
+            "INSERT INTO document_producer "
+            "(conversation_id, block_id, primitive, document_epoch, actor_id, next_counter) "
+            "VALUES (?, ?, ?, ?, ?, ?)"));
+        bindStream(query, stream);
+        query.addBindValue(actorId);
+        query.addBindValue(counterBytes(next));
+        if (!query.exec())
+            return fail(QStringLiteral("cannot create document producer: %1").arg(query.lastError().text()), true);
+    }
+
+    const std::uint64_t maximum = std::numeric_limits<std::uint64_t>::max();
+    if (next == 0)
+        return fail(QStringLiteral("document producer counter row contains reserved zero"));
+    if (next == maximum)
+        return fail(QStringLiteral("document producer counter is exhausted"));
+    if (count > maximum - next)
+        return fail(QStringLiteral("document producer counter range is exhausted"));
+    const std::uint64_t following = next + count;
+
+    query.prepare(QStringLiteral(
+        "UPDATE document_producer SET next_counter = ? "
+        "WHERE conversation_id = ? AND block_id = ? AND primitive = ? AND document_epoch = ?"));
+    query.addBindValue(counterBytes(following));
+    bindStream(query, stream);
+    if (!query.exec() || query.numRowsAffected() != 1)
+        return fail(QStringLiteral("cannot persist document producer counter: %1").arg(query.lastError().text()), true);
+    if (!query.exec(QStringLiteral("COMMIT"))) {
+        const QString reason = query.lastError().text();
+        query.exec(QStringLiteral("ROLLBACK"));
+        m_error = QStringLiteral("document producer reservation commit is uncertain: %1").arg(reason);
+        return Failed{m_error, true};
+    }
+
+    m_error.clear();
+    return ProducerReservation{actorId, next, count};
+}
+
+std::optional<Failed> LocalStore::observeDocumentProducerCounter(const DocumentStream &stream,
+                                                                  const QByteArray &actorId,
+                                                                  std::uint64_t observedCounter)
+{
+    if (!m_open || actorId.size() != 16 || observedCounter == 0
+        || observedCounter == std::numeric_limits<std::uint64_t>::max()
+        || primitiveId(stream.primitive).isEmpty() || stream.epoch <= 0) {
+        m_error = QStringLiteral("invalid observed document producer identity or counter");
+        return Failed{m_error, false};
+    }
+
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery query(db);
+    if (!query.exec(QStringLiteral("BEGIN IMMEDIATE"))) {
+        m_error = QStringLiteral("cannot observe document producer counter: %1").arg(query.lastError().text());
+        return Failed{m_error, true};
+    }
+    const auto fail = [this, &query](const QString &reason) {
+        query.exec(QStringLiteral("ROLLBACK"));
+        m_error = reason;
+        return std::optional<Failed>{Failed{reason, true}};
+    };
+
+    query.prepare(QStringLiteral(
+        "SELECT next_counter FROM document_producer "
+        "WHERE conversation_id = ? AND block_id = ? AND primitive = ? AND document_epoch = ? AND actor_id = ?"));
+    bindStream(query, stream);
+    query.addBindValue(actorId);
+    if (!query.exec())
+        return fail(QStringLiteral("cannot read observed document producer: %1").arg(query.lastError().text()));
+    if (!query.next()) {
+        if (!query.exec(QStringLiteral("COMMIT"))) {
+            const QString reason = query.lastError().text();
+            query.exec(QStringLiteral("ROLLBACK"));
+            m_error = QStringLiteral("document producer observation commit is uncertain: %1").arg(reason);
+            return Failed{m_error, true};
+        }
+        m_error.clear();
+        return std::nullopt;
+    }
+    const auto storedNext = counterValue(query.value(0).toByteArray());
+    if (!storedNext.has_value())
+        return fail(QStringLiteral("document producer row has invalid counter bytes"));
+    if (*storedNext == 0)
+        return fail(QStringLiteral("document producer row contains reserved zero counter bytes"));
+
+    const std::uint64_t observedNext = observedCounter + 1;
+    const bool advance = *storedNext != 0 && *storedNext < observedNext;
+    if (advance) {
+        query.prepare(QStringLiteral(
+            "UPDATE document_producer SET next_counter = ? "
+            "WHERE conversation_id = ? AND block_id = ? AND primitive = ? AND document_epoch = ? AND actor_id = ?"));
+        query.addBindValue(counterBytes(observedNext));
+        bindStream(query, stream);
+        query.addBindValue(actorId);
+        if (!query.exec() || query.numRowsAffected() != 1)
+            return fail(QStringLiteral("cannot advance observed document producer: %1").arg(query.lastError().text()));
+    }
+    if (!query.exec(QStringLiteral("COMMIT"))) {
+        const QString reason = query.lastError().text();
+        query.exec(QStringLiteral("ROLLBACK"));
+        m_error = QStringLiteral("document producer observation commit is uncertain: %1").arg(reason);
+        return Failed{m_error, true};
+    }
+
+    m_error.clear();
+    return std::nullopt;
 }
 
 std::optional<Seq> LocalStore::lastSeen(const Actor &actor, const ConversationId &conversation) const

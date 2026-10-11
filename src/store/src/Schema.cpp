@@ -187,6 +187,16 @@ CREATE TABLE IF NOT EXISTS local_snapshot (
     serialised       BLOB    NOT NULL             -- projection as of `seq`
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS document_producer (
+    conversation_id  TEXT    NOT NULL,
+    block_id         TEXT    NOT NULL,
+    primitive        TEXT    NOT NULL CHECK (primitive IN ('text', 'format')),
+    document_epoch   INTEGER NOT NULL CHECK (document_epoch > 0),
+    actor_id         BLOB    NOT NULL UNIQUE CHECK (length(actor_id) = 16),
+    next_counter     BLOB    NOT NULL CHECK (length(next_counter) = 8),
+    PRIMARY KEY (conversation_id, block_id, primitive, document_epoch)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS provisional (
     local_id         TEXT    NOT NULL PRIMARY KEY,
     conversation_id  TEXT    NOT NULL,

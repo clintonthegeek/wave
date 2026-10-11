@@ -126,9 +126,9 @@ maintainer feedback at `docs/handoff/collabtext-integration-feedback.md`
 translates the concrete marker, reader and undo gaps into testable API questions.
 T-406 closed after those protocol and capability decisions became binding and
 the mixed-history event/reader fixtures passed. T-407 now routes production body
-projection through `Document`. T-408 is next for installed package, retained
-reader and durable identity evidence; the acceptance list below continues to
-govern those consumer tasks.
+projection through `Document`. T-408 completed the installed package, retained
+reader and durable identity evidence; the acceptance list below now governs
+production Document, admission, playback and GUI integration in T-401/T-403/T-404.
 
 ## Consumer evidence and upstream coordination
 

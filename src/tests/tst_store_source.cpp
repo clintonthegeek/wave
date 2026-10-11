@@ -25,6 +25,8 @@
 #include "wave/StoreConversationSource.h"
 
 #include <QDir>
+#include <QFileInfo>
+#include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QSignalSpy>
@@ -32,6 +34,9 @@
 #include <QTest>
 
 #include <memory>
+#include <limits>
+#include <barrier>
+#include <thread>
 
 using namespace Wave;
 
@@ -287,6 +292,9 @@ private Q_SLOTS:
     // --- Done and archive, T-116 ---
     void anUntitledDeviceMigratesFromStorageVersionOne();
     void aNewerLocalDbIsRefusedRatherThanDowngraded();
+    void documentProducerReservationsAreScopedDurableAndMonotonic();
+    void concurrentDocumentProducerReservationsDoNotOverlap();
+    void documentProducerCounterExhaustionDoesNotWrap();
     void doneFilesAWaveAwayAndAdvancesTheCursor();
     void aFiledWaveIsStillUnreadWhenSomebodyEditsIt();
     void doneIsMonotonicAndIdempotent();
@@ -1673,7 +1681,12 @@ void tst_store_source::anUntitledDeviceMigratesFromStorageVersionOne()
     QSqlQuery check(checkDb);
     QVERIFY(check.exec(QStringLiteral("PRAGMA user_version")));
     QVERIFY(check.next());
-    QCOMPARE(check.value(0).toInt(), 2);
+    QCOMPARE(check.value(0).toInt(), 3);
+    QSqlQuery producerTable(checkDb);
+    QVERIFY2(producerTable.exec(QStringLiteral(
+                 "SELECT name FROM sqlite_master WHERE type='table' AND name='document_producer'")),
+             qPrintable(producerTable.lastError().text()));
+    QVERIFY2(producerTable.next(), "local schema v3 must create the document producer table");
 
     // **The cursors survived.** This is the assertion that matters: the migration adds a column
     // and does not recreate the table, because the table is disposable but a cursor is the only
@@ -1747,6 +1760,149 @@ void tst_store_source::aNewerLocalDbIsRefusedRatherThanDowngraded()
     QVERIFY2(opened->reason.contains(QLatin1String("99")),
              qPrintable(QStringLiteral("the refusal does not name the version it found: '%1'")
                             .arg(opened->reason)));
+}
+
+void tst_store_source::documentProducerReservationsAreScopedDurableAndMonotonic()
+{
+    Fixture fixture;
+    QVERIFY2(!fixture.broken(), "producer fixture must open both local and canonical stores");
+    const DocumentStream stream{conversationId(QStringLiteral("a")), blockId(QStringLiteral("a0")),
+                                DocumentPrimitive::Text, 1};
+    const auto first = fixture.localStore().reserveDocumentProducer(stream, 3);
+    QVERIFY2(std::holds_alternative<ProducerReservation>(first),
+             std::holds_alternative<Failed>(first)
+                 ? qPrintable(std::get<Failed>(first).reason)
+                 : "first producer reservation must succeed");
+    const ProducerReservation firstRange = std::get<ProducerReservation>(first);
+    QCOMPARE(firstRange.actorId.size(), 16);
+    QCOMPARE(firstRange.firstCounter, std::uint64_t{1});
+    QCOMPARE(firstRange.count, std::uint64_t{3});
+
+    // Simulate a failed local edit after reservation. The unsubmitted counters
+    // remain consumed, so a later request starts after the committed range.
+    const auto second = fixture.localStore().reserveDocumentProducer(stream, 2);
+    QVERIFY2(std::holds_alternative<ProducerReservation>(second), "second producer reservation must succeed");
+    const ProducerReservation secondRange = std::get<ProducerReservation>(second);
+    QCOMPARE(secondRange.actorId, firstRange.actorId);
+    QCOMPARE(secondRange.firstCounter, std::uint64_t{4});
+
+    // A second LocalStore connection models another process sharing this same
+    // device database. Its immediate transaction sees the committed frontier.
+    LocalStore secondConnection(QFileInfo(fixture.localStore().path()).path());
+    const auto opened = secondConnection.open();
+    QVERIFY2(!opened.has_value(), opened ? qPrintable(opened->reason) : "second local connection must open");
+    const auto third = secondConnection.reserveDocumentProducer(stream, 1);
+    QVERIFY2(std::holds_alternative<ProducerReservation>(third), "reservation on second connection must succeed");
+    const ProducerReservation thirdRange = std::get<ProducerReservation>(third);
+    QCOMPARE(thirdRange.actorId, firstRange.actorId);
+    QCOMPARE(thirdRange.firstCounter, std::uint64_t{6});
+
+    // Scope includes both primitive and epoch. A fresh stream gets fresh actor
+    // and counter authority rather than borrowing the text stream's identity.
+    const DocumentStream formatStream{stream.conversation, stream.block, DocumentPrimitive::Format, 1};
+    const DocumentStream nextEpoch{stream.conversation, stream.block, DocumentPrimitive::Text, 2};
+    const auto format = fixture.localStore().reserveDocumentProducer(formatStream, 1);
+    const auto epoch = fixture.localStore().reserveDocumentProducer(nextEpoch, 1);
+    QVERIFY2(std::holds_alternative<ProducerReservation>(format), "format stream must reserve independently");
+    QVERIFY2(std::holds_alternative<ProducerReservation>(epoch), "new document epoch must reserve independently");
+    QVERIFY2(std::get<ProducerReservation>(format).actorId != firstRange.actorId,
+             "format producer must not share the text producer identity");
+    QVERIFY2(std::get<ProducerReservation>(epoch).actorId != firstRange.actorId,
+             "new epoch producer must not share the prior epoch identity");
+
+    QVERIFY2(!fixture.localStore().observeDocumentProducerCounter(stream, firstRange.actorId, 100).has_value(),
+             "complete replay must advance a matching producer high-water mark");
+    const auto afterReplay = fixture.localStore().reserveDocumentProducer(stream, 1);
+    QVERIFY2(std::holds_alternative<ProducerReservation>(afterReplay), "reservation after replay must succeed");
+    QCOMPARE(std::get<ProducerReservation>(afterReplay).firstCounter, std::uint64_t{101});
+
+    QByteArray otherActor(16, '\x7f');
+    QVERIFY2(!fixture.localStore().observeDocumentProducerCounter(stream, otherActor, 500).has_value(),
+             "replay from a different actor must not advance this device's producer");
+    const auto afterForeign = fixture.localStore().reserveDocumentProducer(stream, 1);
+    QVERIFY2(std::holds_alternative<ProducerReservation>(afterForeign), "reservation after foreign history must succeed");
+    QCOMPARE(std::get<ProducerReservation>(afterForeign).firstCounter, std::uint64_t{102});
+}
+
+void tst_store_source::concurrentDocumentProducerReservationsDoNotOverlap()
+{
+    Fixture fixture;
+    QVERIFY2(!fixture.broken(), "concurrent producer fixture must open both local and canonical stores");
+    const DocumentStream stream{conversationId(QStringLiteral("a")), blockId(QStringLiteral("a0")),
+                                DocumentPrimitive::Text, 1};
+    std::barrier start(2);
+    struct Attempt
+    {
+        std::optional<ProducerReservation> reservation;
+        QString error;
+    } first, second;
+
+    const auto run = [&fixture, &stream, &start](Attempt &attempt) {
+        LocalStore local(QFileInfo(fixture.localStore().path()).path());
+        const auto opened = local.open();
+        if (opened.has_value())
+            attempt.error = opened->reason;
+        start.arrive_and_wait();
+        if (!attempt.error.isEmpty())
+            return;
+        const auto result = local.reserveDocumentProducer(stream, 4);
+        if (const auto *failure = std::get_if<Failed>(&result))
+            attempt.error = failure->reason;
+        else
+            attempt.reservation = std::get<ProducerReservation>(result);
+    };
+    std::thread a(run, std::ref(first));
+    std::thread b(run, std::ref(second));
+    a.join();
+    b.join();
+
+    QVERIFY2(first.error.isEmpty(), qPrintable(first.error));
+    QVERIFY2(second.error.isEmpty(), qPrintable(second.error));
+    QVERIFY2(first.reservation.has_value() && second.reservation.has_value(),
+             "both concurrent streams must receive a committed range");
+    QCOMPARE(first.reservation->actorId, second.reservation->actorId);
+    const std::uint64_t firstEnd = first.reservation->firstCounter + first.reservation->count;
+    const std::uint64_t secondEnd = second.reservation->firstCounter + second.reservation->count;
+    QVERIFY2(firstEnd <= second.reservation->firstCounter || secondEnd <= first.reservation->firstCounter,
+             "BEGIN IMMEDIATE must prevent overlapping producer reservations across connections");
+}
+
+void tst_store_source::documentProducerCounterExhaustionDoesNotWrap()
+{
+    Fixture fixture;
+    QVERIFY2(!fixture.broken(), "producer fixture must open both local and canonical stores");
+    const DocumentStream stream{conversationId(QStringLiteral("a")), blockId(QStringLiteral("a0")),
+                                DocumentPrimitive::Text, 1};
+    const auto initial = fixture.localStore().reserveDocumentProducer(stream, 1);
+    QVERIFY2(std::holds_alternative<ProducerReservation>(initial), "producer row must initialize");
+    const QByteArray actorId = std::get<ProducerReservation>(initial).actorId;
+
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("producer-exhaustion"));
+        db.setDatabaseName(fixture.localStore().path());
+        QVERIFY2(db.open(), qPrintable(db.lastError().text()));
+        QSqlQuery setMaximum(db);
+        setMaximum.prepare(QStringLiteral(
+            "UPDATE document_producer SET next_counter = ? WHERE conversation_id = ? AND block_id = ?"));
+        QByteArray highestUsable(8, static_cast<char>(0xff));
+        highestUsable[7] = static_cast<char>(0xfe);
+        setMaximum.addBindValue(highestUsable);
+        setMaximum.addBindValue(stream.conversation.value);
+        setMaximum.addBindValue(stream.block.value);
+        QVERIFY2(setMaximum.exec(), qPrintable(setMaximum.lastError().text()));
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("producer-exhaustion"));
+
+    const auto oversized = fixture.localStore().reserveDocumentProducer(stream, 2);
+    QVERIFY2(std::holds_alternative<Failed>(oversized), "a range that reaches the Core exhaustion sentinel must fail");
+    const auto last = fixture.localStore().reserveDocumentProducer(stream, 1);
+    QVERIFY2(std::holds_alternative<ProducerReservation>(last), "the highest non-sentinel counter remains usable");
+    QCOMPARE(std::get<ProducerReservation>(last).actorId, actorId);
+    QCOMPARE(std::get<ProducerReservation>(last).firstCounter,
+             std::numeric_limits<std::uint64_t>::max() - 1);
+    const auto exhausted = fixture.localStore().reserveDocumentProducer(stream, 1);
+    QVERIFY2(std::holds_alternative<Failed>(exhausted), "exhaustion must fail before counter wrap");
 }
 
 void tst_store_source::doneFilesAWaveAwayAndAdvancesTheCursor()

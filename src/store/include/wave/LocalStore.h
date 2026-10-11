@@ -4,13 +4,45 @@
 #include "wave/Refusal.h"
 #include "wave/Types.h"
 
+#include <QByteArray>
 #include <QSqlDatabase>
 #include <QString>
 
+#include <cstdint>
 #include <optional>
+#include <variant>
 
 namespace Wave
 {
+
+enum class DocumentPrimitive : std::uint8_t { Text, Format };
+
+/// One independently allocated writer stream. The epoch is positive and is
+/// included even while Stage 4 uses only epoch 1, so future retirement cannot
+/// accidentally inherit an old actor or counter.
+struct DocumentStream
+{
+    ConversationId conversation;
+    BlockId block;
+    DocumentPrimitive primitive;
+    qint64 epoch;
+};
+
+struct ProducerReservation
+{
+    QByteArray actorId; // exactly 16 random bytes
+    std::uint64_t firstCounter;
+    std::uint64_t count;
+};
+
+struct DocumentProducerIdentity
+{
+    QByteArray actorId;
+    std::uint64_t nextCounter;
+};
+
+using ProducerReservationResult = std::variant<ProducerReservation, Failed>;
+using DocumentProducerIdentityResult = std::variant<DocumentProducerIdentity, Failed>;
 
 /// `local.db`: read state, and nothing that is canonical.
 ///
@@ -54,17 +86,30 @@ public:
     ///
     /// ## The version gate, which used to be a stamp
     ///
-    /// This stamped `PRAGMA user_version = 1` on **every** open and said read state was
-    /// disposable so it needed no migration. Both halves of that are now false, and the second
-    /// half was the dangerous one: the *table* is disposable but the cursor inside it is the
-    /// only record of what an actor has read, so adding a column by recreating the table would
-    /// silently mark every conversation unread for everyone, with no error anywhere.
+    /// This stamped `PRAGMA user_version = 1` on every open and said read state was disposable.
+    /// That stopped being true when `archived` was added: the cursor inside the table is the only
+    /// record of what an actor has read, so recreating the table would silently mark every
+    /// conversation unread. Version 3 adds producer authority in a separate table without
+    /// touching that cursor.
     ///
-    /// So the stamp became a gate. A file at the current version is opened; an older one is
-    /// migrated with `ALTER TABLE ... ADD COLUMN`, which keeps every cursor; a **newer** one is
-    /// refused rather than downgraded, because a cursor cannot be un-moved once this build has
-    /// written it. See schema §2's migration note and §7's refusal rule.
+    /// The stamp is now a gate. An older file is migrated transactionally while preserving
+    /// cursors; a **newer** one is refused rather than downgraded. See schema §2's migration note
+    /// and §7's refusal rule.
     std::optional<Failed> open();
+
+    /// Returns or creates the stable per-stream actor and committed next counter.
+    DocumentProducerIdentityResult documentProducerIdentity(const DocumentStream &stream);
+
+    /// Commits a fresh counter range before returning it. A failed later edit
+    /// or submission consumes the range permanently. `count` must be positive.
+    ProducerReservationResult reserveDocumentProducer(const DocumentStream &stream,
+                                                       std::uint64_t count);
+
+    /// Advances a matching local producer after replay observes its accepted
+    /// operation counter. A different actor or an absent local row is ignored.
+    std::optional<Failed> observeDocumentProducerCounter(const DocumentStream &stream,
+                                                        const QByteArray &actorId,
+                                                        std::uint64_t observedCounter);
 
     bool isOpen() const;
     QString path() const { return m_path; }

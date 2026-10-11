@@ -1,7 +1,7 @@
 # ADR 0011: Scoped document producer identities
 
 **Status:** Accepted · **Date:** 2026-10-11 · **Task:** T-406  
-**Supersedes:** none · **Amends:** ADR 0010  
+**Supersedes:** none · **Amends:** ADR 0010 · **Superseded in part by:** ADR 0012
 **Spec:** [`../specs/0001-wave-0.1-protocol.md`](../specs/0001-wave-0.1-protocol.md) §4.9.3
 
 ## Context

@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–3 passed and T-406's protocol gate is complete; pre-adoption alpha compatibility is out of scope because there is no install base. T-407 now routes live, cached, rebuilt and historical body projections through `Document`, while manifest structure remains in the pure fold; the full 13-target CTest suite passes. **Next: T-408**, to pin the installed engine package and prove its retained readers and durable identity contract; see the [T-407 plan](plans/2026-10-11-t407-document-projection.md).
+Stages 0–3 passed and T-406's protocol gate is complete; pre-adoption alpha compatibility is out of scope because there is no install base. T-407 routes production body projections through `Document`, and T-408 pins the installed Core reader and durable producer allocator; opt-in CTest passes 15/15 and the default-off build passes 13/13. **Current: T-401**, to back the production `Document` with CollabText behind the Wave adapter; see the [T-406 integration plan](plans/2026-10-10-t406-collabtext-integration.md).
 
 ## Boundaries that govern the next work
 

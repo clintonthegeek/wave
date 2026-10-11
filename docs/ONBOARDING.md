@@ -39,8 +39,10 @@ The three things a newcomer most often gets wrong:
 
 Stages 0–3 passed. T-406 settled the stage-4 event, replay, identity, undo and
 version contracts; **T-407 is complete** and routes the existing neutral `Document`
-through production append, ingest, rebuild and playback. **T-408 is next:** pin
-the installed engine and prove its retained readers and durable identity. The pinned consumer
+through production append, ingest, rebuild and playback. **T-408 is complete:**
+the installed engine is pinned behind an opt-in adapter; retained readers,
+deterministic legacy conversion and durable scoped identity pass their gates.
+**Next is T-401:** back the production `Document` with CollabText. The pinned consumer
 candidate and exact gates are indexed in [current state](PROJECT-STATE.md), the
 [task queue](../TASKLIST.md) and the [stage-4 plan](plans/2026-10-10-t406-collabtext-integration.md).
 The [stage-3 plan](plans/2026-10-10-stage3-live-typing.md) records the completed

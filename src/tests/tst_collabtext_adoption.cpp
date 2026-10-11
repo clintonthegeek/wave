@@ -2,6 +2,7 @@
 
 #include "wave/Canonical.h"
 #include "wave/EventStore.h"
+#include "wave/collabtext/LegacyBodyTranslator.h"
 
 #include <collabtext/CrdtEngine.h>
 #include <collabtext/Projection.h>
@@ -136,34 +137,40 @@ private Q_SLOTS:
         QVERIFY2(!replaceId.isNull(), "canonical block.replace_body event ID must be available");
         QVERIFY2(createId != replaceId, "distinct canonical transitions must retain distinct event identities");
 
-        auto createA = makeProjectionEngine();
-        auto createB = makeProjectionEngine();
-        QVERIFY2(createA && createB, "both independent versioned projection allocators must initialize");
-
-        const auto insertA = createA->try_insert(0, "legacy body");
-        const auto insertB = createB->try_insert(0, "legacy body");
-        QVERIFY2(insertA.ok() && insertB.ok(), "both projectors must translate the legacy insert body");
-        const auto insertBytesA = Crdt::encode_operation(insertA.value());
-        const auto insertBytesB = Crdt::encode_operation(insertB.value());
-        QVERIFY2(insertBytesA.ok() && insertBytesB.ok(), "legacy insert transitions must encode");
-        QCOMPARE(insertBytesA.value(), insertBytesB.value());
+        const BlockId streamBlock = std::get<InsertBlock>(create.operation).block;
+        Wave::CollabTextAdapter::LegacyBodyTranslator translatorA(create.conversation, streamBlock, 1);
+        Wave::CollabTextAdapter::LegacyBodyTranslator translatorB(create.conversation, streamBlock, 1);
+        QVERIFY2(translatorA.isValid(), qPrintable(translatorA.error()));
+        QVERIFY2(translatorB.isValid(), qPrintable(translatorB.error()));
+        QList<QByteArray> translatedA;
+        QList<QByteArray> translatedB;
+        for (const Event &event : replayedEvents) {
+            QByteArray bytesA;
+            QByteArray bytesB;
+            QVERIFY2(translatorA.apply(event, bytesA), qPrintable(translatorA.error()));
+            QVERIFY2(translatorB.apply(event, bytesB), qPrintable(translatorB.error()));
+            if (!bytesA.isEmpty()) translatedA.append(bytesA);
+            if (!bytesB.isEmpty()) translatedB.append(bytesB);
+        }
+        QCOMPARE(translatedA.size(), 2);
+        QCOMPARE(translatedB, translatedA);
+        QVERIFY2(translatedA.at(0).startsWith(QByteArrayLiteral("CTBO0002:")),
+                 "legacy block.insert must use the retained CTBO/0002 reader format");
+        QVERIFY2(translatedA.at(1).startsWith(QByteArrayLiteral("CTBO0002:")),
+                 "legacy block.replace_body must use the retained CTBO/0002 reader format");
         QCOMPARE(Canonical::eventId(create), createId);
-
-        const auto bodyA = createA->try_replace(0, createA->length(), "replacement body");
-        const auto bodyB = createB->try_replace(0, createB->length(), "replacement body");
-        QVERIFY2(bodyA.ok() && bodyB.ok(), "both projectors must translate the legacy replacement body");
-        const auto replaceBytesA = Crdt::encode_operation(bodyA.value());
-        const auto replaceBytesB = Crdt::encode_operation(bodyB.value());
-        QVERIFY2(replaceBytesA.ok() && replaceBytesB.ok(), "legacy replacement transitions must encode");
-        QCOMPARE(replaceBytesA.value(), replaceBytesB.value());
         QCOMPARE(Canonical::eventId(replace), replaceId);
 
+        const auto insertOperation = Crdt::decode_operation(translatedA.at(0).toStdString());
+        const auto replaceOperation = Crdt::decode_operation(translatedA.at(1).toStdString());
+        QVERIFY2(insertOperation.ok() && replaceOperation.ok(),
+                 "translated operations must pass the installed retained reader");
         auto readerA = makeProjectionEngine();
         auto readerB = makeProjectionEngine();
         QVERIFY2(readerA && readerB, "fresh replay engines must initialize");
         for (auto *engine : {readerA.get(), readerB.get()}) {
-            QCOMPARE(engine->apply_remote(insertA.value()).kind(), ApplyOutcomeKind::applied);
-            QCOMPARE(engine->apply_remote(bodyA.value()).kind(), ApplyOutcomeKind::applied);
+            QCOMPARE(engine->apply_remote(insertOperation.value()).kind(), ApplyOutcomeKind::applied);
+            QCOMPARE(engine->apply_remote(replaceOperation.value()).kind(), ApplyOutcomeKind::applied);
         }
         QCOMPARE(readerA->text(), std::string("replacement body"));
         QCOMPARE(readerB->text(), std::string("replacement body"));
