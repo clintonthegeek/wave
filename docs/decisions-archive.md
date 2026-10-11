@@ -2520,3 +2520,23 @@ offline unsaved text. Enter during an outstanding pause waits for the final
 accepted body; Escape cannot undo an accepted autosave. The full 13-target
 ctest suite passed. Stage 3's gate is complete; T-305 is the next task, and
 the stage-4 engine remains gated rather than chosen.
+
+
+## 2026-10-11 — T-905: begin consumer adoption, preserve the production gates
+
+The delivered collabtext handoff was found under ~/dev/collabtext rather than
+~/collabtext. Its local adoption tag resolves to
+0d21670896d02dda3dc44d18d37f9657935333ed, a clean snapshot. Read the handoff and
+v14 manifest; no new engine acceptance is inferred from their producer fixtures.
+Stages 0–3 are complete, so T-305 can start adoption now without waiting for an
+upstream master merge or broad performance work. Production still follows the
+T-406 compatibility decision, T-407 real Document path and stage-4 user gate.
+
+Corrected the plan's stale stage-3 status and source-collection claim. Retained
+all open implementation obligations, made installed Core's missing persistent
+text undo surface explicit, and refreshed T-902 to dogfood today's two-client
+application. A candidate-bound operation reader must survive upgrades; a SHA
+or Wave wrapper alone is insufficient. Wave retains persistence/publication and
+pin transaction ownership, uses public Core only, and leaves lifecycle reclamation
+disabled. Upstream needs Wave and Markoff evidence at the same final SHA; this
+session authorizes no external message, upstream merge or publication.

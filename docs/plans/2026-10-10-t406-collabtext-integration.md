@@ -1,8 +1,8 @@
 # Stage 4 — integrate shared text without changing what a wave is
 
-**Date:** 2026-10-10. **Status:** plan, not an engine acceptance decision.
-**Candidate inspected:** `collabtext` worktree `feat/fuguemax-placement` at
-`f266e7fb8c57636d4323dc85cfca6a255a52bfe2` (clean). **Binds:** ADRs 0005,
+**Date:** 2026-10-10; adoption review 2026-10-11. **Status:** plan, not an engine acceptance decision.
+**Adoption candidate:** `collabtext-adoption-2026-10-11`, resolved to
+`0d21670896d02dda3dc44d18d37f9657935333ed` (clean). **Binds:** ADRs 0005,
 0006, 0008 and 0009; Wave 0.1 protocol §4, §5, §7, §9 and §10; evolution path §2.
 The [dated appraisal](../reference-notes/reports/2026-10-10-collabtext-appraisal.md)
 holds the evidence. This plan is the how; T-406 must amend the binding protocol
@@ -10,12 +10,13 @@ and record any new model decision in an ADR before code depends on it.
 
 ## Position in the project
 
-Stage 2 passed over two real clients. Stage 3 is open: T-303 must render remote
-drafts and T-304 must commit on pause before its gate can pass. The draft channel
-stays ephemeral after stage 4. A durable CRDT edit is a different operation with
-different authorization, replay, unread and playback semantics. T-305 may run a
-research pass early, but it does not skip the stage-3 gate or choose an engine on
-the strength of its own tests.
+Stages 0–3 passed their gates. Begin consumer adoption now with T-305's
+isolated installed-package harness, then carry the candidate through the actual
+Wave projection and editor paths. The production switch remains stage 4, after
+T-406's model/spec decisions and the reader, migration and real-client gates.
+The draft channel stays ephemeral after stage 4; durable edits alone change
+history, unread and playback. The [adoption review](2026-10-11-collabtext-consumer-adoption.md)
+records the delivered baseline, consumer obligations and upstream merge boundary.
 
 During the transition, a legacy editor may still send previews followed by a
 `ReplaceBody`; a CRDT editor must withdraw or supersede its preview when accepted
@@ -28,8 +29,10 @@ checked `CTPT/1` tokens, typed text apply outcomes, scoped positions, external
 pin projection, deterministic concurrent insertion tests and recovery tests.
 Its `DocumentSession` and file transport are reference compositions, not Wave's
 canonical store or `WaveTransport`. `IdList` is unnecessary for Wave's manifest
-(ADR 0006). Formatting remains Wave's responsibility. Physical collection is
-disabled in collabtext; Wave also leaves it disabled through stages 4 and 5.
+(ADR 0006). Formatting remains Wave's responsibility. Certified collection and
+checkpoints exist in source, but their complete
+provider construction surface is not installed. Wave leaves collection, log
+pruning and epoch retirement disabled through initial adoption and stages 4–5.
 
 ## The actual boundary to repair first
 
@@ -126,11 +129,20 @@ or collabtext. Engine types live in one adapter target behind neutral headers.
    display every accepted event; falling back to pre-delta
    `WholeDocumentDocument` alone would mark valid history unreadable.
 
+8. **Undo capability.** Core operation replay does not restore the local text
+   undo cursor/grouping, and its facade exposes no public history snapshot API.
+   T-406 must specify compensating Wave events and the metadata needed for undo;
+   obtain an additive installed Core API or prove a Wave-owned implementation.
+   Do not replace the canonical log with `DocumentSession` to obtain its undo.
+   Any deferral of persistent local undo must be explicit in the stage-5 spec
+   and gate; it cannot remove stage-4 inverse/restoration obligations.
+
 The protocol amendment must give the new operation an explicit invertibility
 verdict. For an accepted delta, a user undo should normally append a compensating
 delta based on retained identities, not erase or reverse a canonical event row.
 Playback rebuilds a prefix; it is not an inverse operation. T-406 must spell out
 what happens when an undo prerequisite has been retired or changed.
+
 
 ## Work order and observable gates
 
@@ -138,7 +150,7 @@ what happens when an undo prerequisite has been retired or changed.
 |---|---|---|
 | 0 | T-303, T-304, stage-3 gate | Remote draft visible; pause commits one ordinary `ReplaceBody`; two real clients, no draft event. |
 | 1 | T-305 | Re-run consumer probes on a clean pinned commit, including a Wave void-marker experiment; append a dated ADR 0005 verdict. A passing collabtext suite alone is insufficient. |
-| 2 | T-406 | Protocol, ADR and fixtures decide the seven items above, including a downgrade reader. No delta event or engine type enters production first. |
+| 2 | T-406 | Protocol, ADR and fixtures decide the eight items above, including a downgrade reader. No delta event or engine type enters production first. |
 | 3 | T-407 | Put the existing `Document` into real append/ingest/rebuild/playback paths while still using whole-body documents. Two-cut replay and the real two-client gate must behave as before. |
 | 4 | T-408 | Package a pinned installed Core dependency, prove the codec reader obligation, old-log seeds, counter durability and independent consumer compilation. No internal `src/crdt` includes. |
 | 5 | T-401, T-403 | Add the CRDT adapter and neutral edit-session API; admit and relay deltas through the existing Wave log/transport/cache, with optimistic rendering and typed failure handling. Structural order stays in the manifest. |
@@ -169,9 +181,10 @@ prerequisites, but they do not by themselves claim local-first durability.
 Wave may study collabtext's `DocumentSession` recovery tests; it cannot install
 that session's file log as a second canonical conversation log.
 
-Physical CRDT reclamation is a later, independent gate. The candidate's G01
-certificate model and S05 pin registry are useful inputs, but G06/G08 are not
-complete. With no collector enabled, correctness takes precedence over a memory
+Physical CRDT reclamation is a later, independent gate. The candidate's
+certificate model and pin registry are useful inputs, but source implementation
+is not an installed, Wave-certified provider service. With no collector enabled,
+correctness takes precedence over a memory
 bound. Before ever enabling collection, test the exact Wave pin frontier,
 historical replay archive, epoch transitions, offline devices and undo obligations
 against the then-current engine implementation.

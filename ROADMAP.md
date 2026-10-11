@@ -1,6 +1,6 @@
 # ROADMAP
 
-Eight stages. Each one produces a **coherent, demonstrable program** — never
+Stages 0–8. Each one produces a **coherent, demonstrable program** — never
 infrastructure waiting for a UI that might never arrive. Each stage ends with a
 gate: a thing you can open and use.
 
@@ -130,7 +130,8 @@ anchors gain an identity inside the block under ADR 0009.
 
 **Gate:** two people edit the same paragraph simultaneously and both edits survive.
 
-**Order of work:** pass stage 3 first. T-305 evaluates a clean pinned engine
+**Order of work:** stage 3 passed on 2026-10-10; begin consumer adoption now.
+T-305 evaluates a clean pinned engine
 revision against Wave's own contract; a passing library suite is useful but
 does not choose the engine. T-406 then amends the protocol and records the
 compatibility decision **before** a ninth operation or delta reader is coded.
@@ -144,6 +145,12 @@ typed formatting. T-410 provides the post-delta fallback reader; T-405 runs
 the real-client convergence and compatibility gate. The dependencies and
 objective checks are in `TASKLIST.md`; the detailed route is
 [`docs/plans/2026-10-10-t406-collabtext-integration.md`](docs/plans/2026-10-10-t406-collabtext-integration.md).
+
+The [consumer adoption review](docs/plans/2026-10-11-collabtext-consumer-adoption.md)
+pins the delivered starting snapshot and defines the evidence Wave returns to
+upstream. Adoption tests can run before an upstream master merge; the production
+switch still requires Wave's gates. Persistent text undo on installed Core needs
+an explicit implementation/API decision, separate from operation replay.
 
 **Cutover rule:** start accepting durable deltas only after the reader and
 fallback path are tested against old logs and new events. `CTPT/1` has a

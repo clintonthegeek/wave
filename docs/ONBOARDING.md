@@ -302,7 +302,9 @@ a plain `-l` order drops `applyConversationFilter` and fails at link time.
 
 ## The open engine question
 
-Stage 4 needs a CRDT. **No engine is chosen.** The earlier four-engine comparison
+Stage 4 needs a CRDT. **No engine is chosen.** Begin adoption against the
+[October 11 pinned handoff review](plans/2026-10-11-collabtext-consumer-adoption.md);
+it updates the starting revision and lifecycle/undo limitations. The earlier four-engine comparison
 is historical; the current collabtext appraisal and Wave-side gate are in the
 [dated report](reference-notes/reports/2026-10-10-collabtext-appraisal.md) and
 [T-406 plan](plans/2026-10-10-t406-collabtext-integration.md).

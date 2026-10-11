@@ -6,11 +6,12 @@ lives in [`decisions-archive.md`](decisions-archive.md).
 
 ## Current focus
 
-Stages 0–3 passed; **T-305 is next**. Two real clients showed ephemeral drafts,
-then each pause committed one ordinary edit; a fresh client saw only committed
-text and a non-member received nothing. The [stage-3 plan](plans/2026-10-10-stage3-live-typing.md)
-holds the gate evidence; the [stage-4 plan](plans/2026-10-10-t406-collabtext-integration.md)
-defines the next integration path.
+Stages 0–3 passed; **T-305 is next**, starting consumer adoption at collabtext
+`0d21670896d02dda3dc44d18d37f9657935333ed` (`collabtext-adoption-2026-10-11`).
+The [adoption review](plans/2026-10-11-collabtext-consumer-adoption.md) records
+ownership, blockers and the upstream evidence gate; the production switch remains
+behind the [stage-4 compatibility plan](plans/2026-10-10-t406-collabtext-integration.md).
+No Wave-specific acceptance tests were run by the documentation review.
 
 ## Boundaries that govern the next work
 

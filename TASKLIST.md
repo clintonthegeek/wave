@@ -500,13 +500,14 @@ task is T-305, the pinned Wave-specific collabtext re-evaluation.
   cannot reverse an accepted event. Focused tests and the real two-client gate
   passed, including a fresh client and a non-member. 13/13 ctest targets pass.
 - [ ] **T-305 — Re-evaluate the engine against the collabtext reply.**
-  ADR 0005 records the historical evaluation: *no engine chosen*. collabtext's
-  later clean `feat/fuguemax-placement` revision was appraised on 2026-10-10:
-  installed positions and focused engine tests pass, while Wave's void marker,
-  old-log replay, replacement and archival-operation-reader probes remain.
-  Re-run those Wave-specific probes against a pinned delivered revision. Old
-  defects are not a verdict on completed work, and a library test suite is not
-  an acceptance test for Wave's canonical log.
+  Evaluate the delivered `collabtext-adoption-2026-10-11` snapshot, resolved to
+  `0d21670896d02dda3dc44d18d37f9657935333ed`, through relocated installed
+  Core. Follow the [adoption review](docs/plans/2026-10-11-collabtext-consumer-adoption.md):
+  Wave void marker, deterministic old-log/replacement replay, retained operation
+  reader and undo capability are explicit probes, not inferred library features.
+  Record blockers with exact reproductions; request additive public APIs where
+  necessary. Do not substitute strict character attachment for ADR 0009's marker.
+
   *Done when:* ADR 0005 has a dated engine verdict with the pinned SHA and
   Wave-specific evidence. Do not skip the T-303/T-304 stage-3 gate.
 
@@ -523,8 +524,8 @@ event counts were inspected; see the stage-3 plan's completion footer.
   effect, explicit invertibility verdict, canonical bytes and replay. Settle
   neutral `Document` edit/session APIs, legacy-event conversion, host-only
   `ReplaceBody` conversion, producer/device identity, the first reply's atomic
-  marker plus thread position, pin projection, formatting semantics, version
-  negotiation and the delta-aware fallback. Add an ADR for the new model choices.
+  marker plus thread position, pin projection, formatting and undo semantics,
+  version negotiation and the delta-aware fallback. Add an ADR for the new model choices.
   Follow `docs/specs/0003-wave-0.1-evolution-path.md` §2 and the
   [integration plan](docs/plans/2026-10-10-t406-collabtext-integration.md).
   *Done when:* two independent implementations could validate and replay the
@@ -708,7 +709,10 @@ reclamation or offline outgoing queue is claimed by this gate.
   Done 2026-10-04: `~/dev/bootstrap-laptop.sh`, `~/dev/laptop-setup.md`, both
   copied to `~/Sync/`. Private repo `github.com/clintonthegeek/wave`, SSH remote.
 - [ ] **T-902 — First dogfood session.**
-  Run the stage-1 prototype, use it for real work, write up what was wrong.
+  Use the current two-client stage-3 application for real work and write up
+  defects and end-to-end editing latency before the CRDT switch. Real-window
+  gate runs are not a dogfood session. *Done when:* a dated report records the
+  workload, observed problems and follow-up tasks.
 - [x] **T-903 — Keep `docs/PROJECT-STATE.md` under ~30 lines.**
   Done 2026-10-10: short current index; durable traps live in `ONBOARDING.md`,
   decisions in the archive and detailed routes in plans. Keep it short on each
@@ -717,3 +721,11 @@ reclamation or offline outgoing queue is claimed by this gate.
   Done 2026-10-10: one authority/reading order, a concrete T-303/T-304 plan,
   explicit acceptance checks and a current-state index. Historical handoffs
   and reports are labeled as dated evidence.
+
+- [x] **T-905 — Review the delivered collabtext adoption path.**
+  Done 2026-10-11: read the consumer handoff at its resolved adoption SHA;
+  reconcile the current stage-4 plan with completed stage 3, installed Core's
+  lifecycle/undo limits and upstream's actual-consumer merge gate. Record the
+  starting pin, ownership, coordinate policy and acceptance route in the
+  [adoption review](docs/plans/2026-10-11-collabtext-consumer-adoption.md).
+  Documentation review only: T-305 and every stage-4 product gate remain open.
