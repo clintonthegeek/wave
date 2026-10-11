@@ -37,11 +37,10 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-Stages 0–3 passed. T-406 through T-409 and T-403/T-404 are complete. T-410 is
-cutting every shipped consumer over to protocol 2 and the CollabText-backed
-`Document`; the app and server builds now enable that adapter by default. T-405
-owns the remaining real two-window delta convergence gate and is next. The exact gates are
-indexed in [current state](PROJECT-STATE.md), the [task queue](../TASKLIST.md)
+Stages 0–4 passed. T-403 through T-410 are complete. The app/server require
+protocol 2 and the pinned CollabText-backed `Document`. **Next is T-500**, the
+offline queue and snapshot recovery specification. The exact gates are indexed
+in [current state](PROJECT-STATE.md), the [task queue](../TASKLIST.md)
 and the [stage-4 plan](plans/2026-10-10-t406-collabtext-integration.md).
 The [stage-3 plan](plans/2026-10-10-stage3-live-typing.md) records the completed
 gate. The [prepared collabtext maintainer handoff](handoff/collabtext-integration-feedback.md)
@@ -318,7 +317,7 @@ two-client gates pass.
 
 | Engine | Verdict |
 |---|---|
-| collabtext | **Adopted Stage-4 document engine.** The pinned public Core is behind Wave's `Document` adapter and enabled in app/server presets. Retained readers and T-405's consumer convergence gate protect durable history. |
+| collabtext | **Adopted Stage-4 document engine.** The pinned public Core is behind Wave's `Document` adapter and required by app/server builds. Retained readers and T-405's consumer convergence gate protect durable history. |
 | Automerge | Rejected — no affinity; aborts on a wrong-object resolve |
 | yrs | Rejected — deleted referent relocates silently in 400/400 trials |
 | Loro | Rejected — closest call; `abort()`s, and has no C bindings at all |

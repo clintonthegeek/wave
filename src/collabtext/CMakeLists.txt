@@ -1,5 +1,5 @@
-# Optional Stage-4 boundary. The application and Wave::Store do not depend on
-# the alpha engine unless the adoption evidence explicitly enables this target.
+# Required Stage-4 implementation of the neutral Document seam. The engine
+# remains behind this adapter and outside the conversation model.
 add_library(wavecollabtextadapter STATIC
     include/wave/collabtext/DurableIdentityAllocator.h
     include/wave/collabtext/LegacyBodyTranslator.h

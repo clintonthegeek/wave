@@ -144,8 +144,8 @@ text behind the neutral seam; T-403 admits updates through the host log and
 transport. T-404 adds ADR 0009's
 within-block void marker, position projection, pin lifecycle and actor-local
 undo persistence. T-409 owns
-typed formatting. T-410 performs the coordinated v2 consumer cutover; T-405
-runs the real-client convergence gate. ADR 0014 removes mixed-version client
+typed formatting. T-410 completed the coordinated v2 consumer cutover; T-405
+completed the real-client convergence gate on 2026-10-11. ADR 0014 removes mixed-version client
 and pre-adoption alpha-store migration obligations because Wave has no install
 base. The dependencies and
 objective checks are in `TASKLIST.md`; the detailed route is
@@ -170,7 +170,7 @@ thread placement in one accepted event. The server still owns authorization,
 sequence assignment and the canonical log. Engine types stay out of the
 conversation model; block order stays out of `IdList`.
 
-**Gate evidence:** two real online clients edit one block simultaneously in
+**Gate evidence:** ✅ passed 2026-10-11. Two real online clients edit one block simultaneously in
 both delivery orders; both edits survive restart and playback. Adopted
 CollabText reader fixtures remain stable, reply anchors resolve or detach
 according to ADR 0009, and a rejected delta leaves no committed projection.

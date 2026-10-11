@@ -12,7 +12,8 @@ CollabText readers remain required as ADR 0014 specifies.
 
 ## Implementation and evidence
 
-- Set the app/server adapter option and both build presets to enabled by default.
+- Make the pinned CollabText adapter a required app/server dependency; remove
+  the obsolete opt-out so consumers cannot build a v2 shell without its reader.
 - Make the WebSocket client offer only protocol 2 and both reader capabilities,
   and reject a server welcome that does not select v2/`wdlt1`.
 - Make the host advertise only protocol 2 and reject missing or incomplete

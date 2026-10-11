@@ -127,9 +127,10 @@ public:
     /// on first use. Created on demand and owned here.
     ConversationProjection &projectionFor(const ConversationId &conversation);
 
-    /// Creates a full-visible-text replacement update on a disposable replay of
-    /// the verified cache prefix. The live read projection is never speculatively
-    /// mutated by a local editor operation.
+    /// Creates the smallest UTF-16-safe replacement span on a disposable replay
+    /// of the verified cache prefix. Preserved text keeps concurrent edits from
+    /// being converted into overlapping whole-body deletes. The live read
+    /// projection is never speculatively mutated by a local editor operation.
     DocumentUpdateResult createTextReplacementUpdate(const ConversationId &conversation,
                                                        const BlockId &block,
                                                        Revision expectedRevision,

@@ -15,7 +15,6 @@
                 "CMAKE_BUILD_TYPE": "Debug",
                 "WAVE_DEV_BUILD": "ON",
                 "BUILD_TESTING": "ON",
-                "WAVE_ENABLE_COLLABTEXT_ADAPTER": "ON",
                 "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
                 "CMAKE_C_COMPILER_LAUNCHER": "ccache",
                 "CMAKE_CXX_COMPILER_LAUNCHER": "ccache"
@@ -30,7 +29,6 @@
                 "CMAKE_BUILD_TYPE": "Release",
                 "WAVE_DEV_BUILD": "OFF",
                 "BUILD_TESTING": "OFF",
-                "WAVE_ENABLE_COLLABTEXT_ADAPTER": "ON",
                 "CMAKE_INSTALL_PREFIX": "/usr/local",
                 "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
                 "CMAKE_C_COMPILER_LAUNCHER": "ccache",

@@ -60,7 +60,4 @@ target_link_libraries(waveserver PRIVATE ${WAVE_ARGON2_LIBRARY})
 # not, and this project has already paid for one of those.
 add_executable(wave-server src/main.cpp)
 target_link_libraries(wave-server PRIVATE Wave::Server Qt6::Core)
-if(WAVE_ENABLE_COLLABTEXT_ADAPTER)
-    target_link_libraries(wave-server PRIVATE Wave::CollabTextAdapter)
-    target_compile_definitions(wave-server PRIVATE WAVE_ENABLE_COLLABTEXT_ADAPTER=1)
-endif()
+target_link_libraries(wave-server PRIVATE Wave::CollabTextAdapter)

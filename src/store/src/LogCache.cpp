@@ -10,6 +10,12 @@ namespace Wave
 namespace
 {
 Q_LOGGING_CATEGORY(lcLogCache, "wave.logcache")
+
+bool splitsSurrogatePair(const QString &text, qsizetype boundary)
+{
+    return boundary > 0 && boundary < text.size()
+        && text.at(boundary - 1).isHighSurrogate() && text.at(boundary).isLowSurrogate();
+}
 }
 
 LogCache::LogCache(EventStore &store, QObject *parent)
@@ -108,7 +114,27 @@ DocumentUpdateResult LogCache::createTextReplacementUpdate(const ConversationId 
         return {DocumentUpdateStatus::BlockMissing, {}, QStringLiteral("block is not present")};
     if (it->revision != expectedRevision)
         return {DocumentUpdateStatus::Rejected, {}, QStringLiteral("stale block revision")};
-    return trial.document().createTextUpdate(block, 0, it->body.size(), body);
+    const QString &before = it->body;
+    qsizetype prefix = 0;
+    while (prefix < before.size() && prefix < body.size()
+           && before.at(prefix) == body.at(prefix))
+        ++prefix;
+    while (prefix > 0
+           && (splitsSurrogatePair(before, prefix) || splitsSurrogatePair(body, prefix)))
+        --prefix;
+
+    qsizetype suffix = 0;
+    while (prefix + suffix < before.size() && prefix + suffix < body.size()
+           && before.at(before.size() - suffix - 1) == body.at(body.size() - suffix - 1))
+        ++suffix;
+    while (suffix > 0
+           && (splitsSurrogatePair(before, before.size() - suffix)
+               || splitsSurrogatePair(body, body.size() - suffix)))
+        --suffix;
+
+    const QString inserted = body.mid(prefix, body.size() - prefix - suffix);
+    return trial.document().createTextUpdate(block, prefix,
+                                              before.size() - prefix - suffix, inserted);
 }
 
 void LogCache::catchUp()

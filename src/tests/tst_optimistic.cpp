@@ -38,6 +38,8 @@
 #include "wave/server/SocketServer.h"
 #include "wave/server/UserStore.h"
 #include "wave/wire/WebSocketTransport.h"
+#include "wave/collabtext/CollabTextDocument.h"
+#include "wave/collabtext/DurableIdentityAllocator.h"
 
 // The pane headers are private to the shell library and this test includes them the way
 // `tst_shell` does. The reason to assert on `rendered()` rather than on object names is ONBOARDING
@@ -80,6 +82,67 @@ QString reasonText(const std::optional<Failed> &failure)
     return failure.has_value() ? failure->reason : QStringLiteral("opened cleanly");
 }
 
+Wave::CollabTextAdapter::WriterIdentityFactory writerIdentityFactory(LocalStore &state)
+{
+    return [&state](const ConversationId &conversation, const BlockId &block,
+                    std::uint64_t epoch) -> CollabText::Crdt::SharedIdentityAllocator {
+        const DocumentStream stream{conversation, block, DocumentPrimitive::Text,
+                                    static_cast<qint64>(epoch)};
+        const auto identityResult = state.documentProducerIdentity(stream);
+        const auto *identity = std::get_if<DocumentProducerIdentity>(&identityResult);
+        if (!identity)
+            return {};
+        const QByteArray actorId = identity->actorId;
+        const auto nextCounter = identity->nextCounter;
+        auto reserve = [&state, stream](std::uint64_t count)
+            -> CollabTextAdapter::DurableReserveResult {
+            const auto result = state.reserveDocumentProducer(stream, count);
+            if (const auto *range = std::get_if<ProducerReservation>(&result))
+                return CollabTextAdapter::DurableCounterRange{range->actorId, range->firstCounter,
+                                                               range->count};
+            return CollabTextAdapter::DurableAllocatorFailure{std::get<Failed>(result).reason};
+        };
+        auto observe = [&state, stream, actorId](std::uint64_t counter) -> std::optional<QString> {
+            if (const auto failure = state.observeDocumentProducerCounter(stream, actorId, counter))
+                return failure->reason;
+            return std::nullopt;
+        };
+        QString error;
+        return CollabTextAdapter::DurableIdentityAllocator::create(
+            actorId, nextCounter, std::move(reserve), std::move(observe), error);
+    };
+}
+
+Wave::CollabTextAdapter::LocalHistoryLoad localHistoryLoader(LocalStore &state)
+{
+    return [&state](const ConversationId &conversation, const BlockId &block,
+                    std::uint64_t epoch, QByteArray &snapshot, QString &error) {
+        const DocumentStream stream{conversation, block, DocumentPrimitive::Text,
+                                    static_cast<qint64>(epoch)};
+        const auto result = state.documentLocalHistory(stream);
+        if (const auto *failure = std::get_if<Failed>(&result)) {
+            error = failure->reason;
+            return false;
+        }
+        snapshot = std::get<QByteArray>(result);
+        return true;
+    };
+}
+
+Wave::CollabTextAdapter::LocalHistorySave localHistorySaver(LocalStore &state)
+{
+    return [&state](const ConversationId &conversation, const BlockId &block,
+                    std::uint64_t epoch, const QByteArray &snapshot, QString &error) {
+        const DocumentStream stream{conversation, block, DocumentPrimitive::Text,
+                                    static_cast<qint64>(epoch)};
+        if (const auto failure = state.saveDocumentLocalHistory(stream, snapshot)) {
+            error = failure->reason;
+            return false;
+        }
+        return true;
+    };
+}
+
 /// One whole client: its own cache `wave.db`, its own `local.db`, its own socket, and a real
 /// window over them.
 ///
@@ -103,15 +166,32 @@ struct Client
         // message naming what failed rather than on a wave list that is empty for a reason.
         QDir().mkpath(directory);
         QString problem;
-        if (const auto failure = store.open())
-            problem = QStringLiteral("the cache: %1").arg(failure->reason);
-        else if (const auto failure = local.open())
+        if (const auto failure = local.open()) {
             problem = QStringLiteral("local state: %1").arg(failure->reason);
+        }
+        else {
+            const auto identity = writerIdentityFactory(local);
+            const auto load = localHistoryLoader(local);
+            const auto save = localHistorySaver(local);
+            store.setDocumentFactory([identity, load, save](const ConversationId &conversation) {
+                return std::make_unique<CollabTextAdapter::CollabTextDocument>(
+                    conversation, 1, identity, load, save);
+            });
+        }
+        if (problem.isEmpty()) {
+            if (const auto failure = store.open())
+                problem = QStringLiteral("the cache: %1").arg(failure->reason);
+        }
         openProblem = problem;
 
         cache.setSource(&transport);
         transport.setCredentials(actor, password);
         writer.setActor(actor);
+        writer.setTextUpdateFactory([this](const ConversationId &conversation,
+                                           const BlockId &block, Revision revision,
+                                           const QString &body) {
+            return cache.createTextReplacementUpdate(conversation, block, revision, body);
+        });
         source.setActor(actor);
         window.setLocalActor(actor);
         window.setConversationHost(Host{QStringLiteral("waves.local")});
@@ -173,6 +253,7 @@ private Q_SLOTS:
     void theHostsEventReplacesTheOptimisticCopyAndTheCacheHoldsExactlyWhatTheHostCommitted();
     void theSecondWindowSeesItThroughItsOwnCache();
     void aRemoteDraftIsVisibleInTwoRealWindowsWithoutAnEvent();
+    void concurrentTextEditsThroughTwoWindowsSurviveEitherArrivalOrder();
     void aClientWithNoCacheCatchesUpFromTheHostOnReconnect();
     void aClientWithAnEmptyCacheLearnsTheConversationFromTheHost();
     void aFreshClientCanCreateAConversationAndAdmitASecondClient();
@@ -202,6 +283,7 @@ private:
 
     QTemporaryDir m_dir;
     EventStore *m_hostStore = nullptr;
+    LocalStore *m_hostProducerState = nullptr;
     LocalTransport *m_hostTransport = nullptr;
     Server::UserStore *m_users = nullptr;
     Server::SocketServer *m_server = nullptr;
@@ -215,6 +297,22 @@ void tst_optimistic::initTestCase()
 
     m_hostStore = new EventStore(QDir(m_dir.path()).filePath(QStringLiteral("host/wave.db")));
     QVERIFY(QDir(m_dir.path()).mkpath(QStringLiteral("host")));
+    QVERIFY(QDir(m_dir.path()).mkpath(QStringLiteral("host/document-producers")));
+    m_hostProducerState = new LocalStore(
+        QDir(m_dir.path()).filePath(QStringLiteral("host/document-producers")));
+    const auto producerStateFailure = m_hostProducerState->open();
+    QVERIFY2(!producerStateFailure.has_value(), qPrintable(reasonText(producerStateFailure)));
+    const auto hostIdentity = writerIdentityFactory(*m_hostProducerState);
+    const auto loadHostHistory = localHistoryLoader(*m_hostProducerState);
+    const auto saveHostHistory = localHistorySaver(*m_hostProducerState);
+    m_hostStore->setDocumentFactory([](const ConversationId &conversation) {
+        return std::make_unique<CollabTextAdapter::CollabTextDocument>(conversation, 1);
+    });
+    m_hostStore->setHostDocumentFactory([hostIdentity, loadHostHistory, saveHostHistory](
+                                            const ConversationId &conversation) {
+        return std::make_unique<CollabTextAdapter::CollabTextDocument>(
+            conversation, 1, hostIdentity, loadHostHistory, saveHostHistory);
+    });
     const auto storeFailure = m_hostStore->open();
     QVERIFY2(!storeFailure.has_value(), qPrintable(reasonText(storeFailure)));
 
@@ -248,6 +346,7 @@ void tst_optimistic::cleanupTestCase()
     delete m_users;
     delete m_hostTransport;
     delete m_hostStore;
+    delete m_hostProducerState;
 }
 
 bool tst_optimistic::waitFor(std::function<bool()> predicate, int timeoutMs)
@@ -570,6 +669,9 @@ void tst_optimistic::aRemoteDraftIsVisibleInTwoRealWindowsWithoutAnEvent()
 
     QVERIFY2(waitFor([&] { return m_hostStore->eventsAfter(wave, NoSeq).size() == eventsBefore + 1; }),
              "sam's pause did not append exactly one ordinary durable edit");
+    const Event samCommit = m_hostStore->eventsAfter(wave, NoSeq).last();
+    QVERIFY2(std::holds_alternative<ApplyDelta>(samCommit.operation),
+             "the hosted editor must send a durable block.apply_delta over protocol v2");
     QVERIFY2(waitFor([&] {
                  return clinton.window.conversationPane()->displayedBody(block)
                             == QStringLiteral("Draft from Sam")
@@ -593,6 +695,9 @@ void tst_optimistic::aRemoteDraftIsVisibleInTwoRealWindowsWithoutAnEvent()
     QCOMPARE(m_hostStore->eventsAfter(wave, NoSeq).size(), eventsBefore + 1);
     QVERIFY2(waitFor([&] { return m_hostStore->eventsAfter(wave, NoSeq).size() == eventsBefore + 2; }),
              "clinton's pause did not append exactly one ordinary durable edit");
+    const Event clintonCommit = m_hostStore->eventsAfter(wave, NoSeq).last();
+    QVERIFY2(std::holds_alternative<ApplyDelta>(clintonCommit.operation),
+             "the second hosted editor commit must also be a durable delta");
     QVERIFY2(waitFor([&] {
                  return clinton.window.conversationPane()->displayedBody(block)
                             == QStringLiteral("Final from Clinton")
@@ -644,6 +749,160 @@ void tst_optimistic::aRemoteDraftIsVisibleInTwoRealWindowsWithoutAnEvent()
     QCOMPARE(clinton.window.conversationPane()->body()->editingText(),
              QStringLiteral("unsaved offline words"));
     QCOMPARE(m_hostStore->eventsAfter(wave, NoSeq).size(), eventsBefore + 2);
+}
+
+void tst_optimistic::concurrentTextEditsThroughTwoWindowsSurviveEitherArrivalOrder()
+{
+    const auto exerciseOrder = [this](const QString &title, bool clintonFirst) {
+        const auto made = makeWave(title);
+        QVERIFY2(made.has_value(), "the host could not create the concurrent-edit conversation");
+        const ConversationId wave = *made;
+        admitSam(wave);
+        const auto block = hostWriter()->appendToRoot(wave, QStringLiteral("shared 🧭"));
+        QVERIFY2(block.has_value(), "the host could not seed the shared paragraph");
+
+        Client clinton(QDir(m_dir.path()).filePath(title + QStringLiteral("-client-c")), kClinton,
+                       kClintonPassword, m_port);
+        Client sam(QDir(m_dir.path()).filePath(title + QStringLiteral("-client-s")), kSam,
+                   kSamPassword, m_port);
+        QVERIFY2(clinton.openedCleanly(), qPrintable(clinton.openProblem));
+        QVERIFY2(sam.openedCleanly(), qPrintable(sam.openProblem));
+        QVERIFY2(clinton.comeOnline(), "clinton's real window did not connect");
+        QVERIFY2(sam.comeOnline(), "sam's real window did not connect");
+        clinton.cache.watch(wave);
+        sam.cache.watch(wave);
+        QVERIFY2(waitFor([&] { return clinton.store.committedSeq(wave).value >= 3
+                                      && sam.store.committedSeq(wave).value >= 3; }),
+                 "both real clients did not replay the common edit prefix");
+        clinton.window.openConversationIn(wave);
+        sam.window.openConversationIn(wave);
+        QVERIFY2(waitFor([&] { return clinton.window.conversationPane()->body()->blockCount() == 1
+                                      && sam.window.conversationPane()->body()->blockCount() == 1; }),
+                 "both real windows did not render the shared paragraph");
+
+        auto *clintonPane = clinton.window.conversationPane();
+        auto *samPane = sam.window.conversationPane();
+        const QString clintonText = QStringLiteral("shared 🧭 - clinton contribution");
+        const QString samText = QStringLiteral("shared 🧭 - sam contribution");
+        clintonPane->beginEditing(*block);
+        samPane->beginEditing(*block);
+        auto *clintonEditor = clinton.window.findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
+        auto *samEditor = sam.window.findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
+        QVERIFY2(clintonEditor && samEditor, "both users must be editing the same block in real windows");
+        clintonEditor->selectAll();
+        clintonEditor->setPlainText(clintonText);
+        samEditor->setPlainText(samText);
+        QCOMPARE(clintonEditor->toPlainText(), clintonText);
+        QCOMPARE(samEditor->toPlainText(), samText);
+
+        const qsizetype before = m_hostStore->eventsAfter(wave, NoSeq).size();
+        // Mint both minimal replacement updates against the same verified prefix before either
+        // submission. Pausing after the first host append controls the arrival order without
+        // rebasing the second concurrent update onto it.
+        const auto sharedView = clinton.source.conversation(wave);
+        QVERIFY2(sharedView.has_value(), "clinton's cache lost the shared conversation before editing");
+        const Revision sharedRevision = sharedView->threads.first().blocks.first().revision;
+        const auto clintonUpdate = clinton.cache.createTextReplacementUpdate(
+            wave, *block, sharedRevision, clintonText);
+        const auto samUpdate = sam.cache.createTextReplacementUpdate(
+            wave, *block, sharedRevision, samText);
+        QVERIFY2(clintonUpdate.status == DocumentUpdateStatus::Applied && !clintonUpdate.update.isEmpty(),
+                 qPrintable(clintonUpdate.detail));
+        QVERIFY2(samUpdate.status == DocumentUpdateStatus::Applied && !samUpdate.update.isEmpty(),
+                 qPrintable(samUpdate.detail));
+        clinton.writer.setTextUpdateFactory([clintonUpdate](const ConversationId &, const BlockId &,
+                                                           Revision, const QString &) {
+            return clintonUpdate;
+        });
+        sam.writer.setTextUpdateFactory([samUpdate](const ConversationId &, const BlockId &,
+                                                   Revision, const QString &) {
+            return samUpdate;
+        });
+        if (clintonFirst) {
+            clintonPane->commitEdit(*block, clintonText);
+            QVERIFY2(waitFor([&] { return m_hostStore->eventsAfter(wave, NoSeq).size() == before + 1; }),
+                     "clinton's first concurrent update did not reach the host");
+            samPane->commitEdit(*block, samText);
+        } else {
+            samPane->commitEdit(*block, samText);
+            QVERIFY2(waitFor([&] { return m_hostStore->eventsAfter(wave, NoSeq).size() == before + 1; }),
+                     "sam's first concurrent update did not reach the host");
+            clintonPane->commitEdit(*block, clintonText);
+        }
+        QVERIFY2(waitFor([&] { return m_hostStore->eventsAfter(wave, NoSeq).size() == before + 2; }),
+                 "the host did not durably append both concurrent editor updates");
+        const QList<Event> committed = m_hostStore->eventsAfter(wave, NoSeq);
+        QVERIFY2(std::holds_alternative<ApplyDelta>(committed.at(before).operation)
+                     && std::holds_alternative<ApplyDelta>(committed.at(before + 1).operation),
+                 "the two hosted editor commits must cross the socket as block.apply_delta");
+        QCOMPARE(committed.at(before).actor, clintonFirst ? kClinton : kSam);
+        QCOMPARE(committed.at(before + 1).actor, clintonFirst ? kSam : kClinton);
+
+        QVERIFY2(waitFor([&] {
+                     const QString clintonBody = clintonPane->displayedBody(*block);
+                     const QString samBody = samPane->displayedBody(*block);
+                     const auto containsBoth = [](const QString &text) {
+                         return text.contains(QStringLiteral("clinton contribution"))
+                             && text.contains(QStringLiteral("sam contribution"));
+                     };
+                     return containsBoth(clintonBody) && samBody == clintonBody;
+                 }),
+                 "both real windows did not converge with both concurrent contributions");
+        const QString mergedBody = clintonPane->displayedBody(*block);
+
+        Client fresh(QDir(m_dir.path()).filePath(title + QStringLiteral("-fresh")), kSam,
+                     kSamPassword, m_port);
+        QVERIFY2(fresh.openedCleanly(), qPrintable(fresh.openProblem));
+        QVERIFY2(fresh.comeOnline(), "a fresh client could not negotiate protocol v2");
+        fresh.cache.watch(wave);
+        QVERIFY2(waitFor([&] { return fresh.store.committedSeq(wave) == committed.last().seq; }),
+                 "the fresh client did not replay both accepted concurrent updates");
+        const QList<Event> replayed = fresh.store.eventsAfter(wave, NoSeq);
+        QCOMPARE(replayed.size(), committed.size());
+        for (qsizetype i = 0; i < committed.size(); ++i) {
+            QCOMPARE(Canonical::eventId(replayed.at(i)), committed.at(i).id);
+            QCOMPARE(replayed.at(i).historyHash.bytes(), committed.at(i).historyHash.bytes());
+        }
+        const auto beforeConcurrent = fresh.source.conversation(wave, committed.at(before - 1).seq);
+        QVERIFY2(beforeConcurrent.has_value(), "the fresh source could not replay the pre-edit cut");
+        QCOMPARE(beforeConcurrent->threads.first().blocks.first().body, QStringLiteral("shared 🧭"));
+        fresh.window.openConversationIn(wave);
+        QVERIFY2(waitFor([&] {
+                     return fresh.window.conversationPane()->displayedBody(*block) == mergedBody;
+                 }),
+                 "a fresh replay did not reconstruct both concurrent contributions");
+
+        EventStore restarted(QDir(m_dir.path()).filePath(QStringLiteral("host/wave.db")));
+        restarted.setDocumentFactory([](const ConversationId &conversation) {
+            return std::make_unique<CollabTextAdapter::CollabTextDocument>(conversation, 1);
+        });
+        const auto restartFailure = restarted.open();
+        QVERIFY2(!restartFailure.has_value(), qPrintable(reasonText(restartFailure)));
+        const QList<Event> afterRestart = restarted.eventsAfter(wave, NoSeq);
+        QCOMPARE(afterRestart.size(), committed.size());
+        for (qsizetype i = 0; i < committed.size(); ++i) {
+            QCOMPARE(Canonical::eventId(afterRestart.at(i)), committed.at(i).id);
+            QCOMPARE(afterRestart.at(i).historyHash.bytes(), committed.at(i).historyHash.bytes());
+        }
+        QVERIFY2(!restarted.historyBreakpoint(wave).has_value(),
+                 "the reopened canonical history did not verify after both edits");
+        const QString restartedLocalPath = QDir(m_dir.path()).filePath(title + QStringLiteral("-restart-local"));
+        QVERIFY(QDir().mkpath(restartedLocalPath));
+        LocalStore restartedLocal(restartedLocalPath);
+        const auto localFailure = restartedLocal.open();
+        QVERIFY2(!localFailure.has_value(), qPrintable(reasonText(localFailure)));
+        StoreConversationSource restartedSource(restarted, nullptr, nullptr, restartedLocal);
+        restartedSource.setActor(kSam);
+        const auto restartedView = restartedSource.conversation(wave);
+        QVERIFY2(restartedView.has_value(), "the reopened source could not materialize canonical history");
+        QCOMPARE(restartedView->threads.first().blocks.first().body, mergedBody);
+        const auto restartedCut = restartedSource.conversation(wave, committed.at(before - 1).seq);
+        QVERIFY2(restartedCut.has_value(), "the reopened source could not materialize its historical cut");
+        QCOMPARE(restartedCut->threads.first().blocks.first().body, QStringLiteral("shared 🧭"));
+    };
+
+    exerciseOrder(QStringLiteral("clinton-first"), true);
+    exerciseOrder(QStringLiteral("sam-first"), false);
 }
 
 void tst_optimistic::aClientWithNoCacheCatchesUpFromTheHostOnReconnect()
@@ -921,6 +1180,9 @@ void tst_optimistic::aStaleCacheIsRefusedRatherThanPatchedOver()
         }
 
         EventStore forged(forgedPath);
+        forged.setDocumentFactory([](const ConversationId &conversation) {
+            return std::make_unique<CollabTextAdapter::CollabTextDocument>(conversation, 1);
+        });
         QVERIFY2(!forged.open().has_value(),
                  "the copy would not open, so it is not a log this build produces and the test "
                  "is invalid");

@@ -15,10 +15,8 @@
 #include "wave/LocalTransport.h"
 #include "wave/LogCache.h"
 #include "wave/StoreConversationSource.h"
-#ifdef WAVE_ENABLE_COLLABTEXT_ADAPTER
 #include "wave/collabtext/CollabTextDocument.h"
 #include "wave/collabtext/DurableIdentityAllocator.h"
-#endif
 #include "wave/shell/ShellWindow.h"
 #include "wave/wire/WebSocketTransport.h"
 
@@ -47,7 +45,6 @@ QString componentName()
 #endif
 }
 
-#ifdef WAVE_ENABLE_COLLABTEXT_ADAPTER
 Wave::CollabTextAdapter::WriterIdentityFactory writerIdentityFactory(Wave::LocalStore &localState)
 {
     return [&localState](const Wave::ConversationId &conversation,
@@ -82,7 +79,6 @@ Wave::CollabTextAdapter::WriterIdentityFactory writerIdentityFactory(Wave::Local
         return allocator;
     };
 }
-#endif
 
 QString displayName()
 {
@@ -237,7 +233,6 @@ int main(int argc, char *argv[])
         return 4;
     }
 
-#ifdef WAVE_ENABLE_COLLABTEXT_ADAPTER
     const auto writerIdentity = writerIdentityFactory(localState);
     const Wave::CollabTextAdapter::LocalHistoryLoad loadLocalHistory = [&localState](
         const Wave::ConversationId &conversation, const Wave::BlockId &block, std::uint64_t epoch,
@@ -303,7 +298,6 @@ int main(int argc, char *argv[])
         return std::make_unique<Wave::CollabTextAdapter::CollabTextDocument>(
             conversation, 1, hostWriterIdentity, loadHostHistory, saveHostHistory);
     });
-#endif
     if (const auto failure = store.open()) {
         qCritical().noquote() << i18n("Cannot open the wave database: %1", failure->reason);
         return 3;
@@ -345,14 +339,14 @@ int main(int argc, char *argv[])
     // as — two identities in one client would mean writing as someone you cannot read.
     Wave::ConversationWriter writer(transport.get());
     writer.setActor(Wave::Actor{actorAddress});
-    if (host.isEmpty()) {
-        writer.setTextUpdateFactory([&cache](const Wave::ConversationId &conversation,
-                                             const Wave::BlockId &block,
-                                             Wave::Revision revision,
-                                             const QString &body) {
-            return cache.createTextReplacementUpdate(conversation, block, revision, body);
-        });
-    }
+    // Both hosted and local clients mint document updates through their own verified
+    // cache prefix. The server assigns the canonical sequence and validates each update.
+    writer.setTextUpdateFactory([&cache](const Wave::ConversationId &conversation,
+                                         const Wave::BlockId &block,
+                                         Wave::Revision revision,
+                                         const QString &body) {
+        return cache.createTextReplacementUpdate(conversation, block, revision, body);
+    });
 
     Wave::MainWindow window(&source, &writer);
     window.setAuthorityStatusSource(transport.get(), host.isEmpty()

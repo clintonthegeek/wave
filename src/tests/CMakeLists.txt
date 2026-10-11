@@ -144,6 +144,7 @@ target_link_libraries(tst_optimistic PRIVATE
     Qt6::Test
     Qt6::WebSockets
 )
+target_link_libraries(tst_optimistic PRIVATE Wave::CollabTextAdapter)
 # The pane headers are private to the shell library by design; this test reads what the window
 # *rendered*, so it includes them the same way `tst_shell` does rather than reaching for object
 # names — ONBOARDING trap 11 is a test that counts widgets by name and cannot fail once they are
@@ -155,33 +156,29 @@ target_include_directories(tst_optimistic PRIVATE
 add_test(NAME tst_optimistic COMMAND tst_optimistic)
 set_tests_properties(tst_optimistic PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-# T-408/T-401: opt-in integration evidence and the production adapter against
-# the pinned installed package. The default Wave build remains independent.
-if(WAVE_ENABLE_COLLABTEXT_ADAPTER)
-    add_executable(tst_collabtext_adoption tst_collabtext_adoption.cpp)
-    target_link_libraries(tst_collabtext_adoption PRIVATE
-        Wave::CollabTextAdapter
-        Wave::Store
-        CollabText::Core
-        Qt6::Test
-    )
-    add_test(NAME tst_collabtext_adoption COMMAND tst_collabtext_adoption)
+add_executable(tst_collabtext_adoption tst_collabtext_adoption.cpp)
+target_link_libraries(tst_collabtext_adoption PRIVATE
+    Wave::CollabTextAdapter
+    Wave::Store
+    CollabText::Core
+    Qt6::Test
+)
+add_test(NAME tst_collabtext_adoption COMMAND tst_collabtext_adoption)
 
-    add_executable(tst_collabtext_adapter tst_collabtext_adapter.cpp)
-    target_link_libraries(tst_collabtext_adapter PRIVATE
-        Wave::CollabTextAdapter
-        Wave::Store
-        Qt6::Test
-    )
-    add_test(NAME tst_collabtext_adapter COMMAND tst_collabtext_adapter)
+add_executable(tst_collabtext_adapter tst_collabtext_adapter.cpp)
+target_link_libraries(tst_collabtext_adapter PRIVATE
+    Wave::CollabTextAdapter
+    Wave::Store
+    Qt6::Test
+)
+add_test(NAME tst_collabtext_adapter COMMAND tst_collabtext_adapter)
 
-    add_executable(tst_collabtext_document tst_collabtext_document.cpp)
-    target_link_libraries(tst_collabtext_document PRIVATE
-        Wave::CollabTextAdapter
-        Wave::Store
-        CollabText::Core
-        Qt6::Sql
-        Qt6::Test
-    )
-    add_test(NAME tst_collabtext_document COMMAND tst_collabtext_document)
-endif()
+add_executable(tst_collabtext_document tst_collabtext_document.cpp)
+target_link_libraries(tst_collabtext_document PRIVATE
+    Wave::CollabTextAdapter
+    Wave::Store
+    CollabText::Core
+    Qt6::Sql
+    Qt6::Test
+)
+add_test(NAME tst_collabtext_document COMMAND tst_collabtext_document)

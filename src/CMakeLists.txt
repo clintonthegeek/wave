@@ -11,12 +11,10 @@
 add_subdirectory(core)
 add_subdirectory(store)
 
-if(WAVE_ENABLE_COLLABTEXT_ADAPTER)
-    # The alpha Core enters through this separate adapter target. Neither the
-    # app, Wave::Core nor Wave::Store acquires an engine dependency by default.
-    find_package(collabtext 0.2.0 EXACT CONFIG REQUIRED COMPONENTS core)
-    add_subdirectory(collabtext)
-endif()
+# CollabText is the adopted Stage-4 Document implementation. It stays behind
+# Wave::Document; app/server/test consumers all build against this adapter.
+find_package(collabtext 0.2.0 EXACT CONFIG REQUIRED COMPONENTS core)
+add_subdirectory(collabtext)
 
 add_subdirectory(shell)
 add_subdirectory(wire)

@@ -32,7 +32,4 @@ target_link_libraries(wave
         KF6::IconThemes
 )
 
-if(WAVE_ENABLE_COLLABTEXT_ADAPTER)
-    target_link_libraries(wave PRIVATE Wave::CollabTextAdapter)
-    target_compile_definitions(wave PRIVATE WAVE_ENABLE_COLLABTEXT_ADAPTER=1)
-endif()
+target_link_libraries(wave PRIVATE Wave::CollabTextAdapter)

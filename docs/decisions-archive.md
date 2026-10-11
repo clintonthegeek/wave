@@ -2916,10 +2916,23 @@ T-410 enables the protocol, and T-405 proves the real consumer flow afterward.
 
 ## 2026-10-11 — T-410 ships one protocol and document engine
 
-With no installed users or adopted data, the app and server presets now enable
-the pinned CollabText adapter, and the socket client/server require protocol 2
+With no installed users or adopted data, app and server builds now require the
+pinned CollabText adapter, and the socket client/server require protocol 2
 with `wdlt1` and `wpos2` offered before membership access. The server no longer
 selects v1 or accepts an omitted/incomplete capability offer; reconnect repeats
 the v2 offer. Codec support for decoding old handshake shapes remains useful
 for diagnostics, but those shapes do not establish a session. Real simultaneous
 delta editing and restart convergence remain T-405's gate.
+
+## 2026-10-11 — T-405 proves the protocol-v2 editor path
+
+Hosted clients now generate the smallest UTF-16-safe replacement span from
+their verified cache prefix and submit it through the existing writer seam.
+This preserves unchanged identity when the editor saves a whole visible body,
+so concurrent additions do not become overlapping full-block deletes. The
+real-window fixture uses the required CollabText adapter, durable producer
+identities and local history as production does. It drives two updates minted
+from one prefix in both host arrival orders, verifies both deltas and both
+visible contributions, replays identical event IDs/hashes in a fresh client
+and reopened store, and checks a historical cut. The old default-off build
+branch served only pre-adoption gating and no longer protects an installation.

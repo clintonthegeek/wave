@@ -1,7 +1,7 @@
 # Stage 4 — integrate shared text without changing what a wave is
 
-**Date:** 2026-10-10; revised 2026-10-11. **Status:** T-406 through T-408 complete;
-no durable delta writes are enabled. **Current consumer candidate:**
+**Date:** 2026-10-10; revised 2026-10-11. **Status:** T-406 through T-410 complete;
+T-405 is the remaining Stage-4 consumer gate. **Adopted consumer:**
 `collabtext-wave-core-2026-10-11`, SHA
 `ffe9875ee35a525f422eff3c1aaee2841f55d962` (0.2.0-alpha.3, manifest v15).
 **Binds:** ADRs 0005–0012; Wave protocol §§4–10; evolution path §2; Wave storage
@@ -33,7 +33,7 @@ without updates are reconstructed by a versioned `wave/legacy-body` translator
 from the complete canonical prefix using one `ProjectionAllocator` per stream.
 The system replacement writer uses separate durable allocation authority.
 
-The current candidate's retained CTBO/0002–0003 and CTPT/1–2 readers begin with
+The adopted candidate's retained CTBO/0002–0003 and CTPT/1–2 readers begin with
 this adoption cut, not earlier experimental stores. Wave now has public-API
 marker, literal CTBO/0002 and EventStore replay probes; see
 [`../reference-notes/reports/2026-10-11-collabtext-wave-core-response.md`](../reference-notes/reports/2026-10-11-collabtext-wave-core-response.md).
@@ -90,13 +90,12 @@ engines. A second event combines a CTBO/0003 marker update and
 `reply.action=create`; two consumers replay the full prefix and resolve the
 stored CTPT/2 marker at its expected boundary. Literal CTBO/0003 and CTPT/2
 goldens are checked. The old replacement hash is fixed in both implementations.
-The wire now sends an explicit v1 offer on both `hello` and `auth`; the server
-selects v1, reports only v1 in a typed incompatibility response for a v2-only
-offer, and permits a v1 retry before creating a session. The WebSocket client
-records the selected version and refuses to come online if a server claims an
-unsupported adapter. `tst_wire` and the loopback `tst_socket` exercise these
-paths. The server intentionally does not advertise v2 until it can read all v2
-events. ADR 0011 and protocol §4.9.3 now specify per-device, per-stream
+The wire sends a protocol-v2 offer with `wdlt1` and `wpos2` on both `hello` and
+`auth`; the server selects v2 and `wdlt1`, and rejects missing or incomplete
+offers before announcing membership. The WebSocket client refuses to come
+online unless the server selects that exact protocol and adapter. `tst_wire`
+and loopback `tst_socket` exercise these paths. T-410 made the CollabText
+adapter the app/server preset default. ADR 0011 and protocol §4.9.3 specify per-device, per-stream
 producers, durable counters, host claims and collision handling. ADR 0012
 aligns counter exhaustion with the pinned Core allocator. The local storage v3
 target defines the producer row; T-408's Wave-owned allocator and replay tests
@@ -135,14 +134,14 @@ admission and live editing.
 6. **T-409:** define and implement typed formatting in `Document`, with relative
    identity endpoints, overlap, insertion inheritance, serialization and
    replay. `block_span` offsets do not count as support.
-7. **T-410/T-405:** prove delta-aware fallback before enabling writes, then run
-   two real clients in both delivery orders, restart, playback, old/mixed logs,
-   refusals, crashes, ACL and reply cases.
+7. **T-410:** complete; protocol-v2 consumers and the CollabText adapter are
+   defaulted together. **T-405:** drive same-block updates through two real
+   windows in both host arrival orders, reopen and replay history, and complete
+   the consumer-level ACL, refusal, reply, formatting and historical-cut gate.
 
-The event/version handshake must precede history access. A v1 client may read a
-v1-representable stream only; after a v2 event it must receive either the tested
-v2 fallback projection or a typed incompatibility result. `ReplaceBody` remains
-available to compatible clients and conflicts when its expected revision is
-stale. Stage 4 does not claim an offline outgoing queue or physical collection;
+The event/version handshake precedes history access. All shipped consumers
+select v2 before membership or history (ADR 0014); no v1 fallback projection or
+pre-adoption alpha-store migration is promised. `ReplaceBody` remains a current
+operation and conflicts when its expected revision is stale. Stage 4 does not claim an offline outgoing queue or physical collection;
 Stage 5 owns general crash-safe offline work. Wave never uses
 `DocumentSession` as a second canonical log.

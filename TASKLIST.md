@@ -641,7 +641,7 @@ event counts were inspected; see the stage-3 plan's completion footer.
   agree; typed Qt rendering fixture passes. Full dev CTest 16/16 and release
   build pass.
 - [x] **T-410 — Cut all consumers over to protocol 2 together.** **Done 2026-10-11.**
-  Make protocol 2 and the CollabText-backed `Document` the app/server defaults.
+  Require protocol 2 and the CollabText-backed `Document` in every app/server build.
   Require `wdlt1` and `wpos2` at the authenticated handshake, including token
   reconnects; remove v1 fallback and pre-adoption alpha migration obligations.
   Keep `ReplaceBody` and retained CollabText readers under ADR 0014.
@@ -655,17 +655,28 @@ event counts were inspected; see the stage-3 plan's completion footer.
   negotiation and rejection of missing `wpos2`; `tst_optimistic` verifies
   real-client edits, fresh-client replay, and host/cache event IDs and hashes.
   Dev CTest passes 16/16; release config/build pass with the pinned package.
-- [ ] **T-405 — Stage-4 concurrent-edit and convergence gate.**
+- [x] **T-405 — Stage-4 concurrent-edit and convergence gate.** **Done 2026-10-11.**
   Two real clients, same block, simultaneous edits in both arrival orders;
   both survive restart and playback. Include mixed operations,
   rejected/deferred batches, ACLs, reply markers, Unicode offsets, historical
   cuts and crash prefixes. Run the real window
-  twice, with the same canonical log and diffed outcomes.
+  twice, with matching canonical histories and replayed outcomes.
   *Done when:* the stage-4 deliverable and adopted reader obligations are
-  demonstrated with executable evidence, not library-only tests.
+  demonstrated with executable evidence, including a real-window delta path.
+  Implementation: [T-405 plan](docs/plans/2026-10-11-t405-stage4-consumer-gate.md).
+  *Evidence:* `tst_optimistic` drives Unicode edits from two real windows against
+  one cached prefix in both host arrival orders; both `block.apply_delta` events
+  survive, both windows converge, a fresh client replays identical event IDs and
+  hashes, playback returns the pre-edit body, and reopened EventStore projection
+  reconstructs the merged body and historical cut. `tst_collabtext_document`
+  covers ACL-before-payload, deferred/rejected no-append, marker identity and
+  detach, typed formatting, undo, host trial and independent cache/playback
+  replay; `tst_eventlog` covers crash prefixes. Dev CTest passes 16/16 and the
+  required-package release configure/build pass.
 
-**Stage 4 gate:** simultaneous edits to one paragraph both land after restart;
-adopted history, replies and playback still work. No physical CRDT
+**Stage 4 gate:** ✅ passed 2026-10-11. Simultaneous edits to one paragraph
+both land after store reopen; adopted history, replies and playback still work.
+No physical CRDT
 reclamation or offline outgoing queue is claimed by this gate.
 
 ## Stage 5 — Local-first

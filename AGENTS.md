@@ -6,7 +6,7 @@
 > **State of the world:** see [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md).
 > Stages 0–3 passed their gates. The server owns the canonical log, and
 > the open wave is a document (ADR 0008). A within-block anchor is an identity
-> (ADRs 0009–0015). **Next task: T-405.** New here: read
+> (ADRs 0009–0015). **Next task: T-500.** New here: read
 > [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
 
 ---
@@ -167,7 +167,7 @@ cmake --build --preset dev -j 10        # always -j 10; serial builds are slow
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-Baseline: **13/13 ctest targets pass**; `tst_eventlog` and
+Baseline before the active T-405 edits: **16/16 ctest targets pass**; `tst_eventlog` and
 `tst_foundation` cover conformance plus isolation, restart and failure recovery. `tst_seam_independence` is a CMake script that **fails the
 required test suite** if a seam header reaches another seam or a non-allowlisted Qt header — it is
 a guard, not a test with a tolerance.
@@ -186,6 +186,9 @@ Established by T-005 and T-003. They go here and nowhere else.
   **must not** link `Wave::Store` — if it needs to, the read boundary is wrong.
   The dependency runs one way only, and the header boundary is guarded by
   `tst_seam_independence`.
+- The pinned CollabText Core package is required for app/server and consumer tests.
+  `Wave::CollabTextAdapter` implements `Document`; keep the engine out of
+  `Wave::Core`, `Wave::Store` and `waveshell`.
 - `cmake --build --preset dev -j 10` — always pass `-j 10`; serial builds are slow
 - GUI tests need `QT_QPA_PLATFORM=offscreen`
 - `i18n()` for all user-visible strings; never a bare string literal in UI code
