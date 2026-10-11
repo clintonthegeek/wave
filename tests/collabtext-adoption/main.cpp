@@ -6,7 +6,16 @@
 
 #include <collabtext/Anchor.h>
 #include <collabtext/CrdtEngine.h>
+#include <collabtext/Projection.h>
 #include <collabtext/Serialization.h>
+
+#include <QByteArray>
+#include <QCryptographicHash>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QStringList>
 
 #include <array>
 #include <cstdint>
@@ -64,6 +73,18 @@ std::unique_ptr<CrdtEngine> makeEngine(std::uint8_t actorByte)
     auto result = CrdtEngine::create(allocator, scope);
     if (!result.ok()) {
         std::cerr << "engine creation failed: " << result.error().message() << '\n';
+        return {};
+    }
+    return std::move(result.value());
+}
+
+std::unique_ptr<CrdtEngine> makeEngineForScope(std::uint8_t actorByte,
+                                               const PositionScope &streamScope)
+{
+    auto allocator = std::make_shared<ProbeAllocator>(actorByte);
+    auto result = CrdtEngine::create(allocator, streamScope);
+    if (!result.ok()) {
+        std::cerr << "protocol engine creation failed: " << result.error().message() << '\n';
         return {};
     }
     return std::move(result.value());
@@ -256,6 +277,149 @@ bool checkOperationCodecIsCandidateBoundEvidenceOnly()
                   "candidate codec must round-trip exact bytes; this does not establish a future supported reader");
 }
 
+bool checkIndependentProtocolV2Replay()
+{
+    QFile historyFile(QStringLiteral(WAVE_PROTOCOL_V1_HISTORY_FIXTURE));
+    if (!expect(historyFile.open(QIODevice::ReadOnly), "legacy history fixture must open")) return false;
+    const auto historyJson = QJsonDocument::fromJson(historyFile.readAll());
+    if (!expect(historyJson.isArray() && historyJson.array().size() == 2,
+                "legacy history fixture must contain conversation creation and block insertion")) return false;
+    QByteArray previousHistory(21, '\0');
+    QList<QJsonObject> legacyEvents;
+    for (const QJsonValue &value : historyJson.array()) {
+        if (!expect(value.isObject(), "every legacy history member must be an event object")) return false;
+        const QJsonObject legacyEvent = value.toObject();
+        QJsonObject canonicalLegacyEvent = legacyEvent;
+        canonicalLegacyEvent.remove(QStringLiteral("event_id"));
+        canonicalLegacyEvent.remove(QStringLiteral("prev_hash"));
+        canonicalLegacyEvent.remove(QStringLiteral("history_hash"));
+        const QByteArray legacyCanonical =
+            QJsonDocument(canonicalLegacyEvent).toJson(QJsonDocument::Compact);
+        const QByteArray legacyId = QCryptographicHash::hash(legacyCanonical,
+                                                             QCryptographicHash::Sha256)
+                                        .left(16).toHex();
+        if (!expect(legacyId == legacyEvent.value(QStringLiteral("event_id")).toString().toLatin1(),
+                    "independent consumer must preserve the old event id")) return false;
+        const QJsonValue previousValue = legacyEvent.value(QStringLiteral("prev_hash"));
+        if (legacyEvent.value(QStringLiteral("seq")).toInt() == 1) {
+            if (!expect(previousValue.isNull(), "first legacy event must have a null previous hash")) return false;
+        } else if (!expect(QByteArray::fromHex(previousValue.toString().toLatin1()) == previousHistory,
+                           "legacy event must continue its previous history hash")) return false;
+        previousHistory = QCryptographicHash::hash(previousHistory + legacyCanonical,
+                                                   QCryptographicHash::Sha256).left(21);
+        if (!expect(previousHistory.toHex() ==
+                    legacyEvent.value(QStringLiteral("history_hash")).toString().toLatin1(),
+                    "independent consumer must verify each legacy history hash")) return false;
+        legacyEvents.append(legacyEvent);
+    }
+
+    QFile file(QStringLiteral(WAVE_PROTOCOL_V2_EVENT_FIXTURE));
+    if (!expect(file.open(QIODevice::ReadOnly), "protocol v2 event fixture must open")) return false;
+    const auto parsed = QJsonDocument::fromJson(file.readAll());
+    if (!expect(parsed.isObject(), "protocol v2 event fixture must be one JSON object")) return false;
+    const QJsonObject event = parsed.object();
+    if (!expect(event.keys() == QStringList{QStringLiteral("actor"), QStringLiteral("conversation_id"),
+                                            QStringLiteral("event_id"), QStringLiteral("history_hash"),
+                                            QStringLiteral("occurred_at"), QStringLiteral("origin_host"),
+                                            QStringLiteral("payload"), QStringLiteral("prev_hash"),
+                                            QStringLiteral("recorded_at"), QStringLiteral("seq"),
+                                            QStringLiteral("type")} &&
+                event.value(QStringLiteral("type")).toString() == QStringLiteral("block.apply_delta") &&
+                event.value(QStringLiteral("seq")).toInt() == 3 &&
+                event.value(QStringLiteral("conversation_id")).toString().endsWith(
+                    QLatin1Char('@') + event.value(QStringLiteral("origin_host")).toString()),
+                "fixture must be a third-sequence block.apply_delta event")) return false;
+
+    const QJsonObject payload = event.value(QStringLiteral("payload")).toObject();
+    if (!expect(payload.keys() == QStringList{QStringLiteral("block_id"), QStringLiteral("delta"),
+                                             QStringLiteral("document_epoch"), QStringLiteral("reply")} &&
+                payload.value(QStringLiteral("document_epoch")).toInt() == 1 &&
+                payload.value(QStringLiteral("reply")).isNull() &&
+                payload.value(QStringLiteral("block_id")).toString()
+                    == QStringLiteral("4b1c0000-0000-4000-8000-000000000001"),
+                "delta event payload must match the strict v2 null-reply schema")) return false;
+    if (!expect(QJsonDocument(payload).toJson(QJsonDocument::Compact).size() <= 2 * 1024 * 1024,
+                "canonical delta payload must remain within the protocol size limit")) return false;
+
+    QJsonObject canonicalEvent = event;
+    canonicalEvent.remove(QStringLiteral("event_id"));
+    canonicalEvent.remove(QStringLiteral("prev_hash"));
+    canonicalEvent.remove(QStringLiteral("history_hash"));
+    const QByteArray canonicalBytes = QJsonDocument(canonicalEvent).toJson(QJsonDocument::Compact);
+    const QByteArray eventId = QCryptographicHash::hash(canonicalBytes, QCryptographicHash::Sha256)
+                                   .left(16).toHex();
+    if (!expect(eventId == event.value(QStringLiteral("event_id")).toString().toLatin1(),
+                "independent consumer must verify the canonical event id")) return false;
+    const QByteArray previous = QByteArray::fromHex(
+        event.value(QStringLiteral("prev_hash")).toString().toLatin1());
+    if (!expect(previous == previousHistory,
+                "delta event must continue the verified legacy event history")) return false;
+    const QByteArray history = QCryptographicHash::hash(previous + canonicalBytes,
+                                                        QCryptographicHash::Sha256).left(21).toHex();
+    if (!expect(history == event.value(QStringLiteral("history_hash")).toString().toLatin1(),
+                "independent consumer must verify the chained history hash")) return false;
+
+    const QString wrapped = payload.value(QStringLiteral("delta")).toString();
+    if (!expect(wrapped.startsWith(QStringLiteral("wdlt1:")),
+                "delta wrapper must use the negotiated Wave adapter version")) return false;
+    const QByteArray suffix = wrapped.mid(6).toLatin1();
+    const QByteArray operationBytes = QByteArray::fromBase64(suffix, QByteArray::Base64UrlEncoding);
+    if (!expect(!operationBytes.isEmpty() &&
+                operationBytes.startsWith("CTBO0002:") &&
+                operationBytes.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)
+                    == suffix && operationBytes.size() <= 1024 * 1024,
+                "delta must be canonical unpadded base64url within the protocol bound")) return false;
+    const std::string operationFrame(operationBytes.constData(),
+                                     static_cast<std::size_t>(operationBytes.size()));
+    const auto operation = Crdt::decode_operation(operationFrame);
+    if (!expect(operation.ok(), "installed public consumer must decode the opaque CTBO update")) return false;
+
+    // The accepted fixture's host registration binds this device actor to the
+    // authenticated Wave principal. Production persistence and collision checks
+    // remain a separate Wave-owned gate.
+    const auto registeredProducer = ActorId::parse("05000000000000000000000000000000");
+    if (!expect(registeredProducer.ok() &&
+                Crdt::op_identity(operation.value()).actor == registeredProducer.value() &&
+                event.value(QStringLiteral("actor")).toString() == QStringLiteral("alice@example.net"),
+                "fixture update must use the actor registered to its authenticated event principal")) return false;
+
+    const QJsonObject legacyInsert = legacyEvents.at(1);
+    const QJsonObject legacyInsertPayload = legacyInsert.value(QStringLiteral("payload")).toObject();
+    const PositionScope streamScope{
+        event.value(QStringLiteral("conversation_id")).toString().toStdString(),
+        payload.value(QStringLiteral("block_id")).toString().toStdString(),
+        Primitive::text,
+        static_cast<uint32_t>(payload.value(QStringLiteral("document_epoch")).toInt())};
+    if (!expect(legacyInsert.value(QStringLiteral("type")).toString() == QStringLiteral("block.insert") &&
+                legacyInsertPayload.value(QStringLiteral("body")).toString() == QStringLiteral("café") &&
+                legacyInsertPayload.value(QStringLiteral("block_id")).toString()
+                    == payload.value(QStringLiteral("block_id")).toString(),
+                "delta event must address the body created by the legacy block.insert")) return false;
+    auto firstAllocator = ProjectionAllocator::create(streamScope, "wave/legacy-body", 1);
+    auto secondAllocator = ProjectionAllocator::create(streamScope, "wave/legacy-body", 1);
+    if (!expect(firstAllocator.ok() && secondAllocator.ok(),
+                "two legacy replay allocators must be constructible")) return false;
+    auto first = CrdtEngine::create(firstAllocator.value(), streamScope);
+    auto second = CrdtEngine::create(secondAllocator.value(), streamScope);
+    if (!expect(first.ok() && second.ok(), "two independently scoped v2 consumers must be constructible")) return false;
+    auto firstLegacyInsert = first.value()->try_insert(0, legacyInsertPayload.value(QStringLiteral("body")).toString().toStdString());
+    auto secondLegacyInsert = second.value()->try_insert(0, legacyInsertPayload.value(QStringLiteral("body")).toString().toStdString());
+    if (!expect(firstLegacyInsert.ok() && secondLegacyInsert.ok(),
+                "both consumers must translate the old block.insert event")) return false;
+    const auto firstLegacyBytes = Crdt::encode_operation(firstLegacyInsert.value());
+    const auto secondLegacyBytes = Crdt::encode_operation(secondLegacyInsert.value());
+    if (!expect(firstLegacyBytes.ok() && secondLegacyBytes.ok() &&
+                firstLegacyBytes.value() == secondLegacyBytes.value(),
+                "stable full-prefix translators must produce byte-identical legacy operations")) return false;
+    const auto firstOutcome = first.value()->apply_remote(operation.value());
+    const auto secondOutcome = second.value()->apply_remote(operation.value());
+    return expect(firstOutcome.kind() == ApplyOutcomeKind::applied &&
+                  secondOutcome.kind() == ApplyOutcomeKind::applied &&
+                  first.value()->text() == "café codec probe" &&
+                  second.value()->text() == first.value()->text(),
+                  "both independent consumers must replay the accepted event update to the same document");
+}
+
 bool checkRetainedCtbo0002Archive()
 {
     // Literal archive bytes retained from the upstream consumer contract.
@@ -300,6 +464,7 @@ int main()
     if (!checkUnicodeCoordinatesAndOriginalTokenReplay()) return 1;
     if (!checkOperationCodecIsCandidateBoundEvidenceOnly()) return 1;
     if (!checkRetainedCtbo0002Archive()) return 1;
+    if (!checkIndependentProtocolV2Replay()) return 1;
     std::cout << "Wave consumer probes passed against the installed collabtext candidate.\n";
     return 0;
 }

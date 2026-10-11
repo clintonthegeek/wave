@@ -76,7 +76,10 @@ replacement conversion, legacy identity, reader versions and version
 negotiation. A Python standard-library verifier now independently checks CE-1
 canonical bytes and hashes for a legacy replacement and a delta event envelope
 (`tests/protocol-v2-vectors/`). It checks that the old replacement vector omits
-the event-only update field. It does not interpret or apply document updates.
+the event-only update field. The installed consumer reads the corresponding
+static `block.apply_delta` event, verifies its event and history hashes, decodes
+the opaque update through the public Core API and replays it on two fresh scoped
+engines. The old replacement hash is fixed in both implementations.
 The wire now sends an explicit v1 offer on both `hello` and `auth`; the server
 selects v1, reports only v1 in a typed incompatibility response for a v2-only
 offer, and permits a v1 retry before creating a session. The WebSocket client
@@ -85,13 +88,11 @@ unsupported adapter. `tst_wire` and the loopback `tst_socket` exercise these
 paths. The server intentionally does not advertise v2 until it can read all v2
 events. T-406 still needs:
 
-- an independent protocol implementation or consumer that validates and replays
-  the new event vectors, including unchanged old event hashes;
 - collision/namespace validation and durable producer/system counter design
   exercised in Wave-owned code;
 - cross-version reader fixtures for each format Wave will write, including
   CTBO/0003 and a new build replaying an older package's fixture;
-- production-independent fixtures for marker/thread creation, undo/redo,
+- first-reply marker/thread event projection and compensation fixtures, plus
   `ReplaceBody` conflict and malformed/deferred delta outcomes.
 
 The full protocol and decision are in

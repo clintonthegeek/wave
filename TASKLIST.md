@@ -557,8 +557,13 @@ event counts were inspected; see the stage-3 plan's completion footer.
   incompatibility for a v2-only offer and permits a v1 retry; `tst_socket`
   covers selection, retry, token reauthentication and the WebSocket client's
   explicit v1 selection. The server advertises only v1 until it can read all v2
-  events. Independent document replay remains T-406 work. T-407/T-408 production
-  and upgrade-reader gates remain open. The prior maintainer questions are answered in
+  events. The installed public consumer reads a literal `block.apply_delta`
+  event, validates its event/history hashes, unwraps the CTBO/0002 update and
+  replays it to two fresh scoped replicas; Python independently verifies the same
+  event vector and frozen legacy predecessor. First-reply event projection,
+  producer namespace/counter proof and cross-version marker-reader fixtures
+  remain T-406 work. T-407/T-408 production gates remain open. The prior
+  maintainer questions are answered in
   `docs/handoff/collabtext-integration-feedback.md`.
 - [ ] **T-407 — Put `Document` on the real projection path.**
   `WholeDocumentDocument` currently appears only in tests. Make the server,

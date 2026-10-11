@@ -1,0 +1,41 @@
+[
+  {
+    "actor": "alice@example.net",
+    "conversation_id": "00000000000000000000000000000001@example.net",
+    "occurred_at": 1700000000123,
+    "origin_host": "example.net",
+    "recorded_at": 1700000000456,
+    "payload": {
+      "anchor": null,
+      "conversation_id": "00000000000000000000000000000001@example.net",
+      "host": "example.net",
+      "title": "Fixture"
+    },
+    "seq": 1,
+    "type": "conversation.create",
+    "event_id": "e5c67190abecec86e70fa501c7676fe4",
+    "prev_hash": null,
+    "history_hash": "ff3a6290ec37f87f1f0b8709b77d1a95fea1951db8"
+  },
+  {
+    "actor": "alice@example.net",
+    "conversation_id": "00000000000000000000000000000001@example.net",
+    "occurred_at": 1700000000123,
+    "origin_host": "example.net",
+    "recorded_at": 1700000000456,
+    "payload": {
+      "anchor_block_id": null,
+      "attrs": {"kind": "paragraph"},
+      "block_id": "4b1c0000-0000-4000-8000-000000000001",
+      "body": "café",
+      "body_format": "text/plain",
+      "parent_thread_id": "root",
+      "position": null
+    },
+    "seq": 2,
+    "type": "block.insert",
+    "event_id": "92a616087c0be98ba9aba0c097633485",
+    "prev_hash": "ff3a6290ec37f87f1f0b8709b77d1a95fea1951db8",
+    "history_hash": "8a9961e90efdd4d44581af08ee87b87f20c05ac826"
+  }
+]
