@@ -21,6 +21,7 @@ advice.** If your change contradicts one, stop and follow the
 | [0013](0013-neutral-document-update-surface.md) | Engine-neutral document update surface | accepted |
 | [0014](0014-no-pre-adoption-protocol-compatibility.md) | No pre-adoption protocol compatibility obligation | accepted |
 | [0015](0015-inline-format-span-identities.md) | Inline formatting uses identity-bounded spans | accepted |
+| [0016](0016-offline-queue-and-snapshot-frontier.md) | Offline queue and accepted snapshot frontier | accepted |
 
 ## How to write one
 

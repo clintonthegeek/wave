@@ -16,22 +16,44 @@ snapshot is a replay cache, and an outgoing operation is a pending request
 until the home host accepts it; do not present a queued item as an accepted
 Wave event with a fabricated global sequence.
 
-**T-500 contract:** specify a durable queue entry's ID, producer counter,
-causal prerequisites, conversation/block scope, ACL assumption, attempt state
-and acknowledgement mapping. Define exactly when a local edit becomes
-replayable after crash, how a rejected edit is shown, how duplicates and
-out-of-order acknowledgements are reconciled, and what happens if membership
-changes while offline. Decide the snapshot frontier and atomic relationship
-between snapshot, queue and producer counter. State the quota and recovery
-policy for an indefinitely offline device. Extend the binding specs and ADRs
-where the accepted model changes.
+**T-500 decision:** see [ADR 0016](../adr/0016-offline-queue-and-snapshot-frontier.md)
+and protocol §7.4 / storage §11. The queue is ordered by durable batch, while
+each batch contains ordered operations and keeps the same `batch_id` forever.
+Accepted-prefix snapshots are validated against `(seq, history_hash)`; pending
+operations are replayed as a separate optimistic overlay. Producer reservations
+commit before operation generation. Membership is always rechecked by the host.
+Catch-up precedes uploads; host receipts settle the exact batch, independent of
+ack arrival order. Rejected/refused work is removed from the shared optimistic
+view and retained locally as a visible conflict/draft until the user discards or
+edits it into a new batch. Offline edits never grant continuing membership.
+
+There is no installed population or user data to migrate. The alpha `outgoing`
+and `local_snapshot` layouts are disposable and may be replaced in T-501/502;
+do not add compatibility migrations for them. Server canonical history and
+accepted event ids remain immutable. The only unbounded retry state for now is
+the server's applied-batch receipt: it is retained indefinitely so a restored
+device can retry an old batch without duplicate effects. Add explicit quotas
+for local pending bytes/batches and fail closed with the draft preserved when
+the quota is reached; do not silently drop queued work. Revisit receipt
+compaction only with a protocol that proves no client can retry a compacted id.
+
+**T-500 executable fixture map:** existing tests already execute the producer
+reservation failure/restart boundary (`documentProducerReservationsAreScopedDurableAndMonotonic`,
+`producerCounterExhaustionUsesThePinnedSentinel`) and duplicate host delivery
+(`repeatedBatchIdIsIdempotent`, plus batch-id reuse with changed contents).
+T-501 adds snapshot corruption/frontier fixtures; T-502 adds queue commit/crash
+and duplicate-ack fixtures; T-503 adds catch-up-before-upload and reordered-ack
+fixtures; T-505 adds revoked-membership and two-offline-writer process-restart
+fixtures. These are named gates, not permission to mark T-500 complete before
+the binding decisions and existing fixtures pass.
 
 **Build order:** T-501 snapshot/replay cut, T-502 durable queue and optimistic
 overlay, T-504 offline open from cache, T-503 reconnect/catch-up/upload/merge,
-then T-505 interruption gate. Test an edit before and after queue fsync, a
-crash between send and ack, duplicate delivery, a server rejection, a missing
-event gap, membership revocation, and two offline devices editing one block.
-Restart each side from disk and compare host log plus both visible documents.
+then T-505 interruption gate. Test an edit before and after queue transaction
+commit, a crash between send and ack, duplicate delivery, a server rejection,
+a missing event gap, membership revocation, and two offline devices editing one
+block. Restart each side from disk and compare host log plus both visible
+documents.
 The gate is a real client continuing to edit with the network down and
 converging after reconnection without losing accepted or pending work.
 

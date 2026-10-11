@@ -2936,3 +2936,22 @@ from one prefix in both host arrival orders, verifies both deltas and both
 visible contributions, replays identical event IDs/hashes in a fresh client
 and reopened store, and checks a historical cut. The old default-off build
 branch served only pre-adoption gating and no longer protects an installation.
+
+## 2026-10-11 — T-500: bind offline queue and snapshot recovery
+
+Stage 5 keeps the host event log canonical and treats local state as three
+separate layers: a snapshot of a verified accepted prefix, immutable pending
+batches, and unsaved/conflict drafts. ADR 0016 and protocol §7.5 define queue
+commit as the offline durability boundary, producer reservations before
+operation generation, catch-up before upload, exact batch retry and host receipt
+settlement, current ACL checks, refusal handling, quota behavior, and indefinite
+receipt retention until a safe retry horizon exists. Snapshot frontiers pair
+sequence with history hash; pending work never enters the event log or snapshot.
+
+The caller confirmed there is no existing user or installation base, so the
+alpha `outgoing` and `local_snapshot` tables may be replaced without preserving
+their unused layouts. This removes migration work while preserving canonical
+event history and its immutable identities. Existing producer-reservation and
+duplicate-batch tests are the executable evidence for current primitives;
+snapshot, queue, reconnect and revocation interruption fixtures are assigned
+to T-501–T-505 in the sequencing plan before their implementation gates.

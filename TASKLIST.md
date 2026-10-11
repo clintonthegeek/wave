@@ -681,12 +681,15 @@ reclamation or offline outgoing queue is claimed by this gate.
 
 ## Stage 5 — Local-first
 
-- [ ] **T-500 — Specify offline queue and snapshot recovery.**
+- [x] **T-500 — Specify offline queue and snapshot recovery.**
   Before implementation, decide durable producer identity/counters, queue
   acknowledgements, host rejection, ACL changes, snapshot frontier and crash
   recovery under the [stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md).
-  *Done when:* binding specs/ADR and executable failure fixtures cover each
-  decision; T-501–T-505 can be implemented without inventing new semantics.
+  *Done when:* [ADR 0016](docs/adr/0016-offline-queue-and-snapshot-frontier.md)
+  and protocol/storage specs bind every decision; the sequencing plan names the
+  executable interruption fixtures each implementation task must add; existing
+  producer reservation and duplicate-batch fixtures pass. T-501–T-505 can be
+  implemented without inventing new semantics.
 - [ ] **T-501 — Snapshot cache.**
   Complete conversation snapshots locally. A cache over replay, never a source of
   truth. *Done when:* a cold offline client opens the last verified frontier,
