@@ -5,9 +5,9 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–3 passed; T-406 remains the Stage 4 gate. There is no userbase or install base to preserve, so pre-adoption alpha package and store compatibility is out of scope; the pinned adoption candidate starts the retained-reader contract.
-The installed consumer and independent Python vectors now verify mixed v1/v2 event history and an atomic first-reply event carrying marker update plus reply creation. Host-side projection/pin behavior, producer namespace/counter proof and replacement/deferred outcome fixtures remain before T-406 can close.
-T-407/T-408 production gates remain open. See the [T-406 integration plan](plans/2026-10-10-t406-collabtext-integration.md), [candidate report](reference-notes/reports/2026-10-11-collabtext-wave-core-response.md) and [consumer adoption review](plans/2026-10-11-collabtext-consumer-adoption.md); the full suite passed 13/13 and the installed consumer plus Python vectors pass.
+Stages 0–3 passed; T-406's protocol and compatibility specification gate is complete. There is no userbase or install base to preserve, so pre-adoption alpha store/package compatibility is out of scope; the pinned adoption candidate starts the retained-reader contract.
+The installed consumer and Python vectors verify mixed v1/v2 event history and a first-reply event that carries marker update and reply creation together. T-407 is next: route `Document` through production append, ingest, rebuild and playback; durable producers and host reply pinning follow in T-408/T-401/T-404.
+See the [T-406 integration plan](plans/2026-10-10-t406-collabtext-integration.md), [candidate report](reference-notes/reports/2026-10-11-collabtext-wave-core-response.md) and [consumer adoption review](plans/2026-10-11-collabtext-consumer-adoption.md); the full suite passed 13/13 and the installed consumer plus Python vectors pass.
 
 ## Boundaries that govern the next work
 

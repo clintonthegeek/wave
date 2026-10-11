@@ -6,7 +6,7 @@
 > **State of the world:** see [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md).
 > Stages 0–3 passed their gates. The server owns the canonical log, and
 > the open wave is a document (ADR 0008). A within-block anchor is an identity
-> (ADR 0009). **Next task: T-305.** New here: read
+> (ADRs 0009–0011). **Next task: T-407.** New here: read
 > [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
 
 ---

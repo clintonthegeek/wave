@@ -512,7 +512,8 @@ task is T-406, the stage-4 protocol and compatibility specification.
   Wave-specific evidence. **Evidence:** relocated installed Core consumer,
   1/1 probe passed; see `docs/reference-notes/reports/2026-10-11-collabtext-consumer-probe.md`.
   The synthetic replay, strict-attachment and candidate-codec limits are stated
-  there; T-406/T-407 retain the actual EventStore and marker gates.
+  there; T-407/T-408/T-404 retain production EventStore, durable identity and
+  marker-pin gates.
 
 **Stage 3 gate: PASSED 2026-10-10.** Two real clients watched each other type
 before commit; each pause appended one ordinary durable edit, both caches
@@ -522,7 +523,7 @@ event counts were inspected; see the stage-3 plan's completion footer.
 
 ## Stage 4 — CRDT
 
-- [~] **T-406 — Specify and prove stage-4 compatibility before integration.**
+- [x] **T-406 — Specify and prove stage-4 compatibility before integration.** **Done 2026-10-11.**
   Amend the protocol for `block.apply_delta` with preconditions, host admission,
   effect, explicit invertibility verdict, canonical bytes and replay. Settle
   neutral `Document` edit/session APIs, legacy-event conversion, host-only
@@ -535,39 +536,16 @@ event counts were inspected; see the stage-3 plan's completion footer.
   [integration plan](docs/plans/2026-10-10-t406-collabtext-integration.md).
   *Done when:* two independent implementations could validate and replay the
   amended event, including old logs, without engine types in the protocol; the
-  reader/marker choices have executable fixtures. *Blocks:* all stage-4 code.
-  *Current evidence:* upstream answered the 0.2.0-alpha.2 handoff in candidate
-  `collabtext-wave-core-2026-10-11`, SHA
-  `ffe9875ee35a525f422eff3c1aaee2841f55d962`, package 0.2.0-alpha.3. The public
-  API now has typed zero-width markers, CTBO/0002 and CTPT/1 readers, CTBO/0003
-  and CTPT/2 marker formats, local-history snapshot/restore, and a versioned
-  `ProjectionAllocator`. Wave's relocated installed consumer probe now checks
-  Unicode marker insertion, CTPT round-trip, whole-body text removal, identity
-  detachment and compensating restoration, plus literal CTBO/0002
-  insertion/compensation bytes and unknown-version refusal. Its EventStore replay
-  probe uses a single stable projection actor and deterministic prefix replay,
-  never event IDs as actors. Both focused probes pass. The user confirmed there
-  is no userbase or install base to preserve; pre-adoption alpha stores/packages
-  are outside the compatibility contract. Literal candidate CTBO/0002,
-  CTBO/0003 and CTPT/2 fixtures now pass, including a mixed-history first-reply
-  event replayed on two consumers. Future candidate releases must rerun these
-  fixtures. Durable host reply projection and pinning remain open. ADR 0010 and protocol
-  §§4.9–10.1 now bind delta admission,
-  invertibility, revisions, replacement conversion, identity, reply atomicity
-  and fallback negotiation. Independent protocol fixtures now include a Python
-  CE-1 vector for unchanged legacy replacement bytes and the new delta envelope.
-  Executable hello/auth/welcome negotiation now selects v1, returns typed
-  incompatibility for a v2-only offer and permits a v1 retry; `tst_socket`
-  covers selection, retry, token reauthentication and the WebSocket client's
-  explicit v1 selection. The server advertises only v1 until it can read all v2
-  events. The installed public consumer reads a literal `block.apply_delta`
-  event, validates its event/history hashes, unwraps the CTBO/0002 update and
-  replays it to two fresh scoped replicas; Python independently verifies the same
-  event vector and frozen legacy predecessor. Host-side atomic reply projection
-  and pin registration plus producer namespace/counter proof remain T-406 work.
-  T-407/T-408 production gates remain open. The prior
-  maintainer questions are answered in
-  `docs/handoff/collabtext-integration-feedback.md`.
+  reader/marker choices have executable fixtures.
+  *Completed evidence:* pinned candidate `ffe9875ee35a525f422eff3c1aaee2841f55d962`
+  (0.2.0-alpha.3); ADRs 0010–0011 and protocol §§4.9–10.1 bind the event,
+  reply, identity and version rules. Python and the installed public-API C++
+  consumer verify a mixed v1/v2 event chain; two fresh consumers replay the
+  first-reply CTBO/0003 update and resolve its CTPT/2 token. Literal CTBO/0002,
+  CTBO/0003 and CTPT/2 fixtures pass, as do the v1 negotiation wire tests. The
+  full Wave suite passed 13/13. Pre-adoption alpha stores/packages have no
+  migration contract. Production allocator, admission, projection and pin
+  tests remain in T-407/T-408/T-401/T-404.
 - [ ] **T-407 — Put `Document` on the real projection path.**
   `WholeDocumentDocument` currently appears only in tests. Make the server,
   client cache, rebuild and historical cut apply bodies through the neutral
@@ -767,7 +745,8 @@ reclamation or offline outgoing queue is claimed by this gate.
   lifecycle/undo limits and upstream's actual-consumer merge gate. Record the
   starting pin, ownership, coordinate policy and acceptance route in the
   [adoption review](docs/plans/2026-10-11-collabtext-consumer-adoption.md).
-  Documentation review only: T-305 and every stage-4 product gate remain open.
+  Documentation review only: at review time T-305 and the Stage-4 gates were
+  open. T-406 has since closed; production gates T-407 onward remain.
 
 - [x] **T-906 — Create a conversation from the client.**
   Give a fresh user a visible way to create a named conversation through

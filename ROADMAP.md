@@ -132,10 +132,11 @@ anchors gain an identity inside the block under ADR 0009.
 
 **Order of work:** stage 3 passed on 2026-10-10. T-305 retained the pinned
 collabtext adoption snapshot as the preferred gated candidate after a Wave
-installed-consumer probe; it did not authorize durable delta writes. T-406
-amends the protocol and records the
-compatibility decision **before** a ninth operation or delta reader is coded.
-T-407 puts the existing `Document` seam into the production append, ingest,
+installed-consumer probe; it did not authorize durable delta writes. T-406 is
+complete: the protocol and compatibility decision precede implementation of a
+ninth operation or delta reader. Pre-adoption alpha stores have no migration
+contract; the pinned candidate starts the retained-reader baseline. T-407 puts
+the existing `Document` seam into the production append, ingest,
 rebuild and playback paths; it is currently exercised only by tests. T-408
 proves the installed Core dependency, persistent operation reader, old-log
 conversion and device identity. T-401/T-403 add CRDT text behind the neutral

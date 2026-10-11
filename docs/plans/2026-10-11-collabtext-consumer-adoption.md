@@ -124,7 +124,10 @@ task. T-305 is complete with the limited Wave-specific verdict in
 upstream package smoke still cannot replace EventStore evidence. The prepared
 maintainer feedback at `docs/handoff/collabtext-integration-feedback.md`
 translates the concrete marker, reader and undo gaps into testable API questions.
-T-406 remains active until the protocol and capability decisions are binding.
+T-406 closed after those protocol and capability decisions became binding and
+the mixed-history event/reader fixtures passed. T-407 is next for the production
+`Document` path; the acceptance list below continues to govern later consumer
+tasks.
 
 ## Consumer evidence and upstream coordination
 

@@ -1,11 +1,11 @@
 # Stage 4 — integrate shared text without changing what a wave is
 
-**Date:** 2026-10-10; revised 2026-10-11. **Status:** T-406 remains in
-progress; no durable delta writes are enabled. **Current consumer candidate:**
+**Date:** 2026-10-10; revised 2026-10-11. **Status:** T-406 complete; T-407 is
+next; no durable delta writes are enabled. **Current consumer candidate:**
 `collabtext-wave-core-2026-10-11`, SHA
 `ffe9875ee35a525f422eff3c1aaee2841f55d962` (0.2.0-alpha.3, manifest v15).
-**Binds:** ADRs 0005–0010; Wave protocol §§4–10; evolution path §2; storage
-schema v3. The original T-305 snapshot
+**Binds:** ADRs 0005–0011; Wave protocol §§4–10; evolution path §2; Wave storage
+v3 and local storage v3 target. The original T-305 snapshot
 `0d21670896d02dda3dc44d18d37f9657935333ed` remains historical evidence.
 
 ## Current contract
@@ -72,7 +72,7 @@ After commit, a projection failure invalidates the cache and recovers from the
 canonical log. The shell remains linked to `Wave::Core`, never `Wave::Store` or
 collabtext.
 
-## Remaining T-406 decisions and evidence
+## T-406 decision and evidence
 
 The protocol and ADR now bind payload shape and limits, authorization order,
 revision effects, first-reply atomicity, marker pin derivation, compensation,
@@ -94,26 +94,28 @@ offer, and permits a v1 retry before creating a session. The WebSocket client
 records the selected version and refuses to come online if a server claims an
 unsupported adapter. `tst_wire` and the loopback `tst_socket` exercise these
 paths. The server intentionally does not advertise v2 until it can read all v2
-events. T-406 still needs:
-
-- producer namespace/collision validation and durable per-device/system counter
-  behavior exercised in Wave-owned code;
-- host-side first-reply marker/thread projection, derived pin registration and
-  compensation, plus `ReplaceBody` conflict and malformed/deferred delta outcomes.
+events. ADR 0011 and protocol §4.9.3 now specify per-device, per-stream
+producers, durable counters, host claims and collision handling. The local
+storage v3 target defines the producer row; Wave-owned allocator and registry
+tests belong to T-408. Host admission, `ReplaceBody` conflict,
+malformed/deferred outcomes and reply projection/pins are production gates in
+T-401/T-403/T-404.
 
 Pre-adoption alpha stores and packages need no migration or reader compatibility.
 The installed consumer's literal reader fixtures define the adoption baseline;
 every later candidate must replay those same bytes before Wave moves its pin.
 
-The full protocol and decision are in
+The full protocol and decisions are in
 [`../specs/0001-wave-0.1-protocol.md`](../specs/0001-wave-0.1-protocol.md) and
-[`../adr/0010-stage4-delta-and-inline-reply-atomicity.md`](../adr/0010-stage4-delta-and-inline-reply-atomicity.md).
-Do not add the new operation to C++ types until these binding definitions and
-their canonical byte fixtures agree.
+[`../adr/0010-stage4-delta-and-inline-reply-atomicity.md`](../adr/0010-stage4-delta-and-inline-reply-atomicity.md),
+[`../adr/0011-scoped-document-producers.md`](../adr/0011-scoped-document-producers.md).
+The binding definitions and canonical event/reader fixtures agree. T-407
+routes the neutral `Document` through production before T-401/T-403 add delta
+admission and live editing.
 
 ## Work order and release gates
 
-1. **T-406:** finish protocol amendment, ADR and independent fixtures.
+1. **T-406:** complete. Protocol amendment, ADRs and independent fixtures pass.
 2. **T-407:** route whole-body `Document` through append, ingest, rebuild and
    playback; rerun the existing two-client and two-cut history gates.
 3. **T-408:** pin installed Core behind an adapter, prove literal readers,

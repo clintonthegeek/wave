@@ -37,16 +37,14 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-Stages 0–3 passed and T-305 retained collabtext snapshot
-`0d21670896d02dda3dc44d18d37f9657935333ed` as the preferred gated candidate.
-**T-406 is active:** settle the stage-4 protocol and compatibility contracts.
-T-303 paints drafts in two real windows and T-304 commits on pause or blur.
-Use the short [current state](PROJECT-STATE.md), the [task queue](../TASKLIST.md)
-and the [stage-4 plan](plans/2026-10-10-t406-collabtext-integration.md) for
-the next phase. The [stage-3 plan](plans/2026-10-10-stage3-live-typing.md)
-records the completed gate.
-The [prepared collabtext maintainer handoff](handoff/collabtext-integration-feedback.md)
-contains the current public API gaps and consumer acceptance traces.
+Stages 0–3 passed. T-406 settled the stage-4 event, replay, identity, undo and
+version contracts; **T-407 is next** and routes the existing neutral `Document`
+through production append, ingest, rebuild and playback. The pinned consumer
+candidate and exact gates are indexed in [current state](PROJECT-STATE.md), the
+[task queue](../TASKLIST.md) and the [stage-4 plan](plans/2026-10-10-t406-collabtext-integration.md).
+The [stage-3 plan](plans/2026-10-10-stage3-live-typing.md) records the completed
+gate. The [prepared collabtext maintainer handoff](handoff/collabtext-integration-feedback.md)
+contains the candidate API details and Wave's accepted questions.
 The paragraphs and dated reports elsewhere describe past milestones, not new
 instructions.
 
@@ -308,26 +306,27 @@ a plain `-l` order drops `applyConversationFilter` and fails at link time.
     from the optimistic view without creating a second canonical registry.
     The local editor must preserve unsent text and explain its state.
 
-## The open engine question
+## The pinned engine and integration gate
 
-Stage 4 needs a CRDT. **No engine is chosen.** Begin adoption against the
-[October 11 pinned handoff review](plans/2026-10-11-collabtext-consumer-adoption.md);
-it updates the starting revision and lifecycle/undo limitations. The earlier four-engine comparison
-is historical; the current collabtext appraisal and Wave-side gate are in the
-[dated report](reference-notes/reports/2026-10-10-collabtext-appraisal.md) and
-[T-406 plan](plans/2026-10-10-t406-collabtext-integration.md).
+Stage 4 uses collabtext Core as the pinned, gated candidate. The no-alpha-
+migration scope and exact package SHA are recorded in the
+[consumer adoption review](plans/2026-10-11-collabtext-consumer-adoption.md) and
+[T-406 plan](plans/2026-10-10-t406-collabtext-integration.md). Durable delta
+writes remain disabled until production projection, identity, marker and
+two-client gates pass.
 
 | Engine | Verdict |
 |---|---|
-| collabtext | **Preferred gated candidate.** The adoption snapshot passed Wave's installed consumer probe; marker, archival-reader and production replay gates remain |
+| collabtext | **Pinned gated candidate.** The current adoption package passed Wave's installed public-API consumer probes; production `Document`, host admission, durable producer and reply-pin gates remain |
 | Automerge | Rejected — no affinity; aborts on a wrong-object resolve |
 | yrs | Rejected — deleted referent relocates silently in 400/400 trials |
 | Loro | Rejected — closest call; `abort()`s, and has no C bindings at all |
 
 The 2026-10-04 reports do not decide the current candidate. ADR 0009 already
-settled the anchor relocation policy. T-305's dated verdict is in ADR 0005; its
-synthetic replay does not replace the actual EventStore, void-marker or archival
-reader gates. T-406 owns those binding contracts. The whole-block
+settled the anchor relocation policy. T-305's dated verdict is in ADR 0005;
+T-406's independent event and marker fixtures now cover the binding contract.
+T-407/T-408/T-404 own production projection, durable identity and reply-pin
+gates. The whole-block
 `ReplaceBody` fallback remains viable before delta deployment; after deployment
 it needs a delta-aware reader/export path (ADR 0006 and evolution §2).
 

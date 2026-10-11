@@ -2774,3 +2774,19 @@ compatibility contract therefore starts at the pinned adoption candidate, and
 pre-adoption alpha stores/package versions need no migration. Keep literal reader
 fixtures for formats emitted from this cut and rerun them against each candidate
 before moving the pin; remove old-alpha upgrade tests from the Stage-4 gate.
+
+## 2026-10-11 — T-406: bind scoped producer identity and close the spec gate
+
+ADR 0011 and protocol §4.9.3 now define one random durable producer actor and
+unsigned counter per device/document stream. The host claims producer ids only
+with an accepted event after authorization, binds them to the event principal
+and scope, and refuses source/principal/scope collisions without disclosure.
+The server replacement writer uses separate durable authority; the deterministic
+legacy projector remains replay-only. Storage schema §9 defines the local actor
+and counter row for T-408 to implement.
+
+The protocol, identity model, independent mixed-history event fixtures, retained
+format goldens and version negotiation now meet T-406's acceptance clause. The
+full Wave dev suite passed 13/13, including the loopback wire and optimistic
+integration targets. T-406 is complete; production allocator, host admission,
+Document projection and reply-pin work remains in the ordered Stage-4 tasks.
