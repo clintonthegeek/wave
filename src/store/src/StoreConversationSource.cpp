@@ -365,6 +365,10 @@ bool assembleView(const ProjectionState &state,
         BlockSummary block;
         block.id = BlockId{row.id};
         block.body = row.body;
+        if (const auto typedBody = document.body(block.id); typedBody) {
+            for (const TypedNode &node : typedBody->nodes())
+                block.formattedRuns.append(InlineFormatRun{node.text, node.target, node.bold, node.italic});
+        }
         block.author = Actor{row.author};
         block.revision = row.revision;
         block.deleted = row.deleted;

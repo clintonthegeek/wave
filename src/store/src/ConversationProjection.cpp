@@ -487,10 +487,11 @@ ProjectionState ConversationProjection::applyUnchecked(const Event &event)
     if (const auto *delta = std::get_if<ApplyDelta>(&event.operation)) {
         const auto body = m_document->body(delta->block);
         auto row = m_state.blocks.find(delta->block.value);
-        if (body && row != m_state.blocks.end()) {
+        // Inline spans are event-derived typed runs over the stable body
+        // payload format. `block.apply_delta` does not replace that protocol
+        // field; only insert/replace_body can change body_format.
+        if (body && row != m_state.blocks.end())
             row->body = body->toPlainText();
-            row->bodyFormat = body->format();
-        }
     }
     if (!m_live) {
         return m_state;
@@ -593,6 +594,12 @@ void ConversationProjection::applyDocumentEvent(const ProjectionState &before, c
             if (result != BodyWriteResult::Written)
                 throw std::runtime_error("Document rejected an accepted block.replace_body event");
         } else if constexpr (std::is_same_v<T, ApplyDelta>) {
+            if (payload.format) {
+                const DocumentUpdateResult result = m_document->applyFormatMutation(payload.block, *payload.format);
+                if (result.status != DocumentUpdateStatus::Applied)
+                    throw std::runtime_error("Document rejected an accepted block.apply_delta format mutation");
+                return;
+            }
             const ReplyMutation *reply = payload.reply ? &*payload.reply : nullptr;
             AnchorResolution beforeResolution = AnchorStatus::Stale;
             if (reply) {

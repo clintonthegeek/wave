@@ -129,7 +129,7 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
         }
 
         if (const auto *delta = std::get_if<ApplyDelta>(&operation);
-            delta && !m_store.documentProducerClaimAllowed(batch.conversation, delta->block,
+            delta && !delta->update.isEmpty() && !m_store.documentProducerClaimAllowed(batch.conversation, delta->block,
                                                             delta->documentEpoch, actor, delta->update)) {
             // §4.9/ADR 0011: a producer identity is not authorization. A
             // conflicting prior claim has the same constant refusal as every

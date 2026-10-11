@@ -152,6 +152,7 @@ bool EventStore::documentProducerClaimAllowed(const ConversationId &conversation
 {
     if (!m_open || conversation.isNull() || block.isNull() || epoch == 0 || principal.isNull())
         return false;
+    if (update.isEmpty()) return true; // typed format mutations carry no CRDT producer claim
     auto document = createDocument(conversation);
     const auto identity = document->producerIdentity(update);
     if (!identity || identity->actorId.size() != 16 || identity->counter == 0
@@ -237,6 +238,7 @@ bool EventStore::recordDocumentProducerClaim(QSqlDatabase &db, const Event &even
     QString source;
     QString principal;
     if (const auto *delta = std::get_if<ApplyDelta>(&event.operation)) {
+        if (delta->update.isEmpty()) return true;
         update = &delta->update;
         block = delta->block;
         epoch = delta->documentEpoch;

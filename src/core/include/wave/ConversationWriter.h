@@ -168,6 +168,13 @@ public:
                          const QByteArray &update,
                          std::uint64_t documentEpoch = 1);
 
+    /// Publishes one identity-bounded formatting mutation in the same closed
+    /// block.apply_delta operation used by shared text.
+    bool applyFormatMutation(const ConversationId &conversation,
+                             const BlockId &block,
+                             const FormatMutation &mutation,
+                             std::uint64_t documentEpoch = 1);
+
     /// Ephemeral editor presentation, forwarded through the neutral transport.
     /// The caret is a QString/Qt UTF-16 code-unit offset for drawing only; it is
     /// never an ADR 0009 position. Offline previews are dropped by transport.

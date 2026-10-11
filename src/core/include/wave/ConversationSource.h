@@ -185,6 +185,7 @@ struct BlockSummary
     /// survive it — so the renderer shows it struck through rather than dropping
     /// it, which is Wave's `<blip deleted="true">`.
     bool deleted = false;
+    QList<InlineFormatRun> formattedRuns;
 
     friend bool operator==(const BlockSummary &, const BlockSummary &) = default;
 };

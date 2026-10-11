@@ -550,6 +550,13 @@ void TestWire::applyDeltaUsesCanonicalOpaqueWireBytes()
     QVERIFY2(!Canonical::decodePayload(OperationType::ApplyDelta,
         QByteArrayLiteral("{\"block_id\":\"0000000000000000000000000000000b\",\"delta\":null,\"document_epoch\":1,\"format\":null,\"reply\":null}")).has_value(),
         "an empty apply_delta without a format mutation must be rejected");
+    FormatMutation controlLink = format;
+    controlLink.kind = InlineFormatKind::Link;
+    controlLink.target = QStringLiteral("https://example.net/") + QChar(0x0085);
+    const Operation invalidLink{ApplyDelta{BlockId{QStringLiteral("b").rightJustified(32, QLatin1Char('0'))},
+                                           1, {}, std::nullopt, controlLink}};
+    QVERIFY2(!Canonical::decodePayload(OperationType::ApplyDelta, Canonical::payloadBytes(invalidLink)).has_value(),
+             "URI controls from the full Unicode control category must be rejected");
 
     ReplaceBody converted{BlockId{QStringLiteral("b").rightJustified(32, QLatin1Char('0'))},
                            Revision{4}, QStringLiteral("converted"), BodyFormat::textPlain()};

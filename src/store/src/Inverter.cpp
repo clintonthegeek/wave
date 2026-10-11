@@ -80,6 +80,8 @@ std::variant<ConversationId, Actor, BlockId> objectOf(const Event &event)
             } else if constexpr (std::is_same_v<T, InsertBlock> || std::is_same_v<T, ReplaceBody>
                                  || std::is_same_v<T, MoveBlock> || std::is_same_v<T, SetDeleted>) {
                 return payload.block;
+            } else if constexpr (std::is_same_v<T, ApplyDelta>) {
+                return payload.block;
             } else {
                 return Actor{};
             }
@@ -192,6 +194,19 @@ InversionOutcome Inverter::invert(const Event &event, const ProjectionState &bef
                     outcome.result = InverseResult::Conflict;
                 }
                 outcome.inverse = SetDeleted{payload.block, previous ? previous->deleted : payload.deleted};
+            } else if constexpr (std::is_same_v<T, ApplyDelta>) {
+                if (!payload.format) {
+                    outcome.result = InverseResult::Conflict;
+                    return;
+                }
+                FormatMutation inverse = *payload.format;
+                inverse.action = FormatMutationAction::SetDeleted;
+                inverse.deleted = payload.format->action == FormatMutationAction::Create
+                    ? true : !payload.format->deleted;
+                inverse.startBoundary.clear();
+                inverse.endBoundary.clear();
+                inverse.target.clear();
+                outcome.inverse = ApplyDelta{payload.block, payload.documentEpoch, {}, std::nullopt, inverse};
             }
         },
         event.operation);

@@ -40,6 +40,7 @@ struct RenderedBlock
     /// Nesting depth, 0 for the root thread. A *rendering* of manifest structure: see
     /// the note in `ConversationBody`.
     int depth = 0;
+    QList<InlineFormatRun> formattedRuns;
 
     friend bool operator==(const RenderedBlock &, const RenderedBlock &) = default;
 };

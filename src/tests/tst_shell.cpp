@@ -48,6 +48,8 @@
 #include <QListView>
 #include <QMenu>
 #include <QPlainTextEdit>
+#include <QTextBrowser>
+#include <QTextCursor>
 #include <QPushButton>
 #include <QSplitter>
 #include <QTest>
@@ -638,6 +640,7 @@ private Q_SLOTS:
 
 // --- rendering blocks, T-103 ---
     void rendersEveryBlockInManifestOrder();
+    void rendersTypedInlineFormattingWithoutMarkup();
     void rendersNothingButAnEmptyStateForANewConversation();
     void rendersAReplyIndentedUnderItsAnchor();
     void rendersNestedRepliesAtIncreasingDepth();
@@ -2594,6 +2597,39 @@ void TestShell::aRejectedEditLeavesThePaneShowingWhatTheHostHolds()
 // ---------------------------------------------------------------------------
 // Rendering blocks, T-103
 // ---------------------------------------------------------------------------
+
+void TestShell::rendersTypedInlineFormattingWithoutMarkup()
+{
+    ConversationBody body;
+    ThreadSummary thread;
+    thread.id = ThreadId{QStringLiteral("root")};
+    BlockSummary block;
+    block.id = BlockId{QStringLiteral("00000000-0000-4000-8000-000000000001")};
+    block.body = QStringLiteral("Wave");
+    block.author = Actor{QStringLiteral("ada@example.net")};
+    block.formattedRuns = {
+        InlineFormatRun{QStringLiteral("Wa"), {}, true, false},
+        InlineFormatRun{QStringLiteral("ve"), QStringLiteral("https://example.net/"), false, true},
+    };
+    thread.blocks.append(block);
+    body.renderThreads({thread});
+
+    const auto rendered = body.rendered();
+    QCOMPARE(rendered.size(), 1);
+    QCOMPARE(rendered.first().formattedRuns, block.formattedRuns);
+    auto *text = body.findChild<QTextBrowser *>(QStringLiteral("blockBodyFormatted"));
+    QVERIFY2(text != nullptr, "typed marks must select the structured text renderer");
+    QCOMPARE(text->toPlainText(), QStringLiteral("Wave"));
+    QTextCursor cursor(text->document());
+    cursor.setPosition(0);
+    cursor.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor);
+    QCOMPARE(cursor.charFormat().fontWeight(), int(QFont::Bold));
+    cursor.setPosition(2);
+    cursor.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor);
+    QVERIFY2(cursor.charFormat().fontItalic(), "italic run must render with an italic character format");
+    QVERIFY2(cursor.charFormat().isAnchor(), "link target must remain typed in the Qt document");
+    QCOMPARE(cursor.charFormat().anchorHref(), QStringLiteral("https://example.net/"));
+}
 
 void TestShell::rendersEveryBlockInManifestOrder()
 {

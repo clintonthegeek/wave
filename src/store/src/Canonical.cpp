@@ -951,11 +951,14 @@ std::optional<Operation> decodePayload(OperationType type, const QByteArray &jso
                 else return std::nullopt;
                 const QJsonValue target = formatObject.value(QStringLiteral("target"));
                 if (format.kind == InlineFormatKind::Link) {
-                    if (!target.isString() || target.toString().toUtf8().size() > 2048
-                        || target.toString().contains(QRegularExpression(QStringLiteral("[\\x00-\\x1f\\x7f]")))) return std::nullopt;
-                    const QUrl url(target.toString());
+                    if (!target.isString()) return std::nullopt;
+                    const QString targetText = target.toString();
+                    if (targetText.toUtf8().size() > 2048
+                        || std::any_of(targetText.cbegin(), targetText.cend(),
+                            [](QChar c) { return c.category() == QChar::Other_Control; })) return std::nullopt;
+                    const QUrl url(targetText);
                     if (!url.isValid() || (url.scheme() != QStringLiteral("http") && url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("mailto"))) return std::nullopt;
-                    format.target = target.toString();
+                    format.target = targetText;
                 } else if (!target.isNull()) return std::nullopt;
                 const QString start = fs.str(QByteArrayLiteral("start"));
                 const QString end = fs.str(QByteArrayLiteral("end"));

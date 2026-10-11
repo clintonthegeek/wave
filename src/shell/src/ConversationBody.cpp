@@ -14,6 +14,10 @@
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QTextBrowser>
+#include <QTextCursor>
+#include <QTextCharFormat>
+#include <QTextDocument>
 #include <QPlainTextEdit>
 #include <QTextCursor>
 #include <QPushButton>
@@ -476,6 +480,38 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     // be left to the layout.
     body->setMinimumHeight(body->fontMetrics().height());
 
+    QTextBrowser *formattedBody = nullptr;
+    const bool hasInlineFormatting = std::any_of(block.formattedRuns.cbegin(), block.formattedRuns.cend(),
+        [](const InlineFormatRun &run) { return run.bold || run.italic || !run.linkTarget.isEmpty(); });
+    if (hasInlineFormatting && !block.deleted) {
+        formattedBody = new QTextBrowser(row);
+        formattedBody->setObjectName(QStringLiteral("blockBodyFormatted"));
+        formattedBody->setProperty("blockId", block.id.value);
+        formattedBody->setReadOnly(true);
+        formattedBody->setOpenLinks(false);
+        formattedBody->setOpenExternalLinks(false);
+        formattedBody->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        formattedBody->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        formattedBody->setFrameShape(QFrame::NoFrame);
+        formattedBody->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        formattedBody->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+        formattedBody->document()->setDocumentMargin(0);
+        QTextCursor cursor(formattedBody->document());
+        for (const InlineFormatRun &run : block.formattedRuns) {
+            QTextCharFormat format;
+            format.setFontWeight(run.bold ? QFont::Bold : QFont::Normal);
+            format.setFontItalic(run.italic);
+            if (!run.linkTarget.isEmpty()) {
+                format.setAnchor(true);
+                format.setAnchorHref(run.linkTarget);
+                format.setFontUnderline(true);
+            }
+            cursor.insertText(run.text, format);
+        }
+        body->hide();
+        formattedBody->installEventFilter(this);
+    }
+
     if (block.deleted) {
         // §4.8: the block keeps its identity and its content, and is *marked*
         // deleted. Wave struck these through; the strike is the reason the content is
@@ -494,7 +530,10 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     author->installEventFilter(this);
     body->installEventFilter(this);
     rowLayout->addWidget(author);
-    rowLayout->addWidget(body, 1);
+    if (formattedBody)
+        rowLayout->addWidget(formattedBody, 1);
+    else
+        rowLayout->addWidget(body, 1);
 
     m_layout->addWidget(row);
     // Shown explicitly. A widget constructed with a visible parent starts hidden, and
@@ -571,7 +610,8 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
 
     m_rows.insert(block.id.value, row);
     m_rendered.append(
-        RenderedBlock{block.id, participantLocalPart(block.author.address), block.body, block.deleted, depth});
+        RenderedBlock{block.id, participantLocalPart(block.author.address), block.body, block.deleted, depth,
+                      block.formattedRuns});
     updateDraftLabel(block.id.value);
 }
 

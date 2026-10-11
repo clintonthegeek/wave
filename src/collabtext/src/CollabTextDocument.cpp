@@ -11,9 +11,12 @@
 #include <QDataStream>
 #include <QHash>
 #include <QIODevice>
+#include <QRegularExpression>
 #include <QSet>
+#include <QUrl>
 
 #include <limits>
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -79,6 +82,24 @@ bool validUtf16(const QString &text)
         }
     }
     return true;
+}
+
+QByteArray unwrapBoundary(const QByteArray &token)
+{
+    if (!token.startsWith("wpos1:") || token.size() <= 6) return {};
+    const QByteArray suffix = token.mid(6);
+    const QByteArray bytes = QByteArray::fromBase64(suffix, QByteArray::Base64UrlEncoding | QByteArray::AbortOnBase64DecodingErrors);
+    if (bytes.isEmpty() || bytes.size() > 65536
+        || bytes.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals) != suffix) return {};
+    return bytes;
+}
+
+QByteArray wrapBoundary(const CollabText::TextBoundary &boundary)
+{
+    const auto encoded = CollabText::encode_position(CollabText::PositionToken{boundary});
+    if (!encoded.ok()) return {};
+    const QByteArray bytes(encoded.value().data(), static_cast<qsizetype>(encoded.value().size()));
+    return QByteArrayLiteral("wpos1:") + bytes.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
 }
 
 CollabText::ApplyOutcomeKind applyKind(const CollabText::ApplyOutcome &outcome)
@@ -253,6 +274,7 @@ struct CollabTextDocument::Entry
     std::vector<std::string> history;
     QSet<QByteArray> anchorTokens;
     QHash<QByteArray, std::size_t> markerRemovalAt;
+    QHash<QString, FormatMutation> formats;
 };
 
 CollabTextDocument::CollabTextDocument(ConversationId conversation,
@@ -337,7 +359,140 @@ std::optional<BlockBody> CollabTextDocument::body(const BlockId &block) const
     if (it == m_entries.cend())
         return std::nullopt;
     const std::string text = it.value()->engine->text();
-    return BlockBody::plainText(QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())));
+    const QString plain = QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
+    if (it.value()->formats.isEmpty()) return BlockBody::plainText(plain);
+    struct Span { QString id; InlineFormatKind kind; QString target; quint32 start; quint32 end; };
+    QList<Span> spans;
+    QSet<quint32> edges{0, static_cast<quint32>(text.size())};
+    const auto scope = scopeFor(m_conversation, block, m_epoch);
+    for (const FormatMutation &format : it.value()->formats) {
+        if (format.action != FormatMutationAction::Create || format.deleted) continue;
+        const QByteArray startBytes = unwrapBoundary(format.startBoundary), endBytes = unwrapBoundary(format.endBoundary);
+        auto startBoundary = CollabText::decode_position_as<CollabText::TextBoundary>(
+            std::string_view(startBytes.constData(), static_cast<std::size_t>(startBytes.size())));
+        auto endBoundary = CollabText::decode_position_as<CollabText::TextBoundary>(
+            std::string_view(endBytes.constData(), static_cast<std::size_t>(endBytes.size())));
+        if (!startBoundary.ok() || !endBoundary.ok()
+            || !CollabText::validate_position_scope(std::string_view(startBytes.constData(), static_cast<std::size_t>(startBytes.size())), scope).ok()
+            || !CollabText::validate_position_scope(std::string_view(endBytes.constData(), static_cast<std::size_t>(endBytes.size())), scope).ok()) continue;
+        const auto start = it.value()->engine->resolve(startBoundary.value());
+        const auto end = it.value()->engine->resolve(endBoundary.value());
+        if (!start.ok() || !end.ok() || start.value().collapsed() || end.value().collapsed()
+            || start.value().byte_offset >= end.value().byte_offset) continue;
+        spans.append({format.spanId, format.kind, format.target, start.value().byte_offset, end.value().byte_offset});
+        edges.insert(start.value().byte_offset); edges.insert(end.value().byte_offset);
+    }
+    QList<quint32> sortedEdges = edges.values();
+    std::sort(sortedEdges.begin(), sortedEdges.end());
+    QList<TypedNode> nodes;
+    for (qsizetype i = 1; i < sortedEdges.size(); ++i) {
+        const quint32 left = sortedEdges.at(i - 1), right = sortedEdges.at(i);
+        if (left >= right || right > static_cast<quint32>(text.size())) continue;
+        bool bold = false, italic = false;
+        QString linkId, linkTarget;
+        for (const Span &span : spans) {
+            if (span.start > left || span.end < right) continue;
+            if (span.kind == InlineFormatKind::Bold) bold = true;
+            else if (span.kind == InlineFormatKind::Italic) italic = true;
+            else if (linkId.isEmpty() || span.id < linkId) { linkId = span.id; linkTarget = span.target; }
+        }
+        const QString segment = QString::fromUtf8(text.data() + left, static_cast<qsizetype>(right - left));
+        if (!nodes.isEmpty() && nodes.last().bold == bold && nodes.last().italic == italic
+            && nodes.last().target == linkTarget) nodes.last().text += segment;
+        else nodes.append(TypedNode{TypedNodeKind::Text, segment, linkTarget, bold, italic});
+    }
+    return BlockBody::fromNodes(BodyFormat::waveBlocksJson(), std::move(nodes));
+}
+
+std::optional<FormatMutation> CollabTextDocument::createFormatMutation(const BlockId &block,
+                                                                       qsizetype start,
+                                                                       qsizetype end,
+                                                                       InlineFormatKind kind,
+                                                                       const QString &target,
+                                                                       const QString &spanId)
+{
+    auto it = m_entries.find(block.value);
+    static const QRegularExpression uuid(QStringLiteral("^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"));
+    if (it == m_entries.end() || start < 0 || end <= start || !uuid.match(spanId).hasMatch()) return std::nullopt;
+    const std::string currentText = it.value()->engine->text();
+    const QString text = QString::fromUtf8(currentText.data(), static_cast<qsizetype>(currentText.size()));
+    if (end > text.size() || !validUtf16(text)) return std::nullopt;
+    const QByteArray utf8 = text.toUtf8();
+    const auto byteOffset = [&text, &utf8](qsizetype offset) -> std::optional<uint32_t> {
+        if (offset < 0 || offset > text.size()) return std::nullopt;
+        if (offset > 0 && offset < text.size() && text.at(offset - 1).isHighSurrogate()
+            && text.at(offset).isLowSurrogate()) return std::nullopt;
+        const QByteArray prefix = text.left(offset).toUtf8();
+        return static_cast<uint32_t>(prefix.size());
+    };
+    const auto startOffset = byteOffset(start), endOffset = byteOffset(end);
+    if (!startOffset || !endOffset || *endOffset > static_cast<uint32_t>(utf8.size())) return std::nullopt;
+    const auto startBoundary = it.value()->engine->boundary_at(*startOffset, CollabText::Affinity::left);
+    const auto endBoundary = it.value()->engine->boundary_at(*endOffset, CollabText::Affinity::right);
+    if (!startBoundary.ok() || !endBoundary.ok()) return std::nullopt;
+    FormatMutation mutation;
+    mutation.spanId = spanId; mutation.kind = kind; mutation.target = target;
+    mutation.startBoundary = wrapBoundary(startBoundary.value());
+    mutation.endBoundary = wrapBoundary(endBoundary.value());
+    if (mutation.startBoundary.isEmpty() || mutation.endBoundary.isEmpty()) return std::nullopt;
+    return mutation;
+}
+
+DocumentUpdateResult CollabTextDocument::applyFormatMutation(const BlockId &block,
+                                                             const FormatMutation &mutation)
+{
+    auto it = m_entries.find(block.value);
+    if (it == m_entries.end()) return {DocumentUpdateStatus::BlockMissing, {}, QStringLiteral("format block missing")};
+    auto &formats = it.value()->formats;
+    if (mutation.action != FormatMutationAction::Create
+        && mutation.action != FormatMutationAction::SetDeleted)
+        return {DocumentUpdateStatus::Rejected, {}, QStringLiteral("unknown format action")};
+    if (mutation.kind != InlineFormatKind::Bold && mutation.kind != InlineFormatKind::Italic
+        && mutation.kind != InlineFormatKind::Link)
+        return {DocumentUpdateStatus::Rejected, {}, QStringLiteral("unknown format kind")};
+    if (mutation.action == FormatMutationAction::SetDeleted) {
+        auto existing = formats.find(mutation.spanId);
+        if (existing == formats.end() || existing->deleted == mutation.deleted)
+            return {DocumentUpdateStatus::Rejected, {}, QStringLiteral("format toggle is stale")};
+        existing->deleted = mutation.deleted;
+        return {DocumentUpdateStatus::Applied, {}, {}};
+    }
+    static const QRegularExpression uuid(QStringLiteral("^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"));
+    if (!uuid.match(mutation.spanId).hasMatch())
+        return {DocumentUpdateStatus::Rejected, {}, QStringLiteral("invalid format span id")};
+    if (formats.contains(mutation.spanId))
+        return {DocumentUpdateStatus::Rejected, {}, QStringLiteral("format span id already exists")};
+    if (mutation.kind == InlineFormatKind::Link) {
+        if (mutation.target.toUtf8().size() > 2048
+            || std::any_of(mutation.target.cbegin(), mutation.target.cend(),
+                           [](QChar c) { return c.category() == QChar::Other_Control; }))
+            return {DocumentUpdateStatus::Rejected, {}, QStringLiteral("invalid link target")};
+        const QUrl target(mutation.target);
+        if (!target.isValid() || (target.scheme() != QStringLiteral("http")
+            && target.scheme() != QStringLiteral("https") && target.scheme() != QStringLiteral("mailto")))
+            return {DocumentUpdateStatus::Rejected, {}, QStringLiteral("unsupported link target scheme")};
+    } else if (!mutation.target.isNull() && !mutation.target.isEmpty()) {
+        return {DocumentUpdateStatus::Rejected, {}, QStringLiteral("non-link format cannot have a target")};
+    }
+    const QByteArray startBytes = unwrapBoundary(mutation.startBoundary), endBytes = unwrapBoundary(mutation.endBoundary);
+    const auto scope = scopeFor(m_conversation, block, m_epoch);
+    const std::string_view startView(startBytes.constData(), static_cast<std::size_t>(startBytes.size()));
+    const std::string_view endView(endBytes.constData(), static_cast<std::size_t>(endBytes.size()));
+    if (startBytes.isEmpty() || endBytes.isEmpty()
+        || !CollabText::validate_position_scope(startView, scope).ok()
+        || !CollabText::validate_position_scope(endView, scope).ok())
+        return {DocumentUpdateStatus::Rejected, {}, QStringLiteral("format boundary scope mismatch")};
+    auto start = CollabText::decode_position_as<CollabText::TextBoundary>(startView);
+    auto end = CollabText::decode_position_as<CollabText::TextBoundary>(endView);
+    if (!start.ok() || !end.ok()) return {DocumentUpdateStatus::Rejected, {}, QStringLiteral("invalid format boundary")};
+    const auto order = it.value()->engine->compare(start.value(), end.value());
+    const auto startOffset = it.value()->engine->resolve(start.value());
+    const auto endOffset = it.value()->engine->resolve(end.value());
+    if (!order.ok() || order.value() >= 0 || !startOffset.ok() || !endOffset.ok()
+        || startOffset.value().collapsed() || endOffset.value().collapsed())
+        return {DocumentUpdateStatus::Rejected, {}, QStringLiteral("empty, lost or reversed format range")};
+    formats.insert(mutation.spanId, mutation);
+    return {DocumentUpdateStatus::Applied, {}, {}};
 }
 
 Revision CollabTextDocument::revision(const BlockId &block) const

@@ -56,6 +56,14 @@ public:
                                                                bool restore) override;
     void rememberAnchorPosition(const BlockId &block, const Position &position) override;
     DocumentUpdateResult applyAcceptedUpdate(const BlockId &block, const QByteArray &update) override;
+    DocumentUpdateResult applyFormatMutation(const BlockId &block,
+                                             const FormatMutation &mutation) override;
+    std::optional<FormatMutation> createFormatMutation(const BlockId &block,
+                                                       qsizetype start,
+                                                       qsizetype end,
+                                                       InlineFormatKind kind,
+                                                       const QString &target,
+                                                       const QString &spanId) override;
     std::optional<DocumentUpdateProducer> producerIdentity(const QByteArray &update) const override;
     Position anchorAt(const BlockId &block, qsizetype offset, AnchorAffinity affinity) override;
     AnchorResolution resolveAnchor(const BlockId &block, const Position &position) const override;

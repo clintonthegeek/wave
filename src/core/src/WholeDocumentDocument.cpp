@@ -136,6 +136,23 @@ DocumentUpdateResult WholeDocumentDocument::applyAcceptedUpdate(const BlockId &b
             {}, QStringLiteral("whole-body Document cannot apply shared text updates")};
 }
 
+DocumentUpdateResult WholeDocumentDocument::applyFormatMutation(const BlockId &block, const FormatMutation &mutation)
+{
+    Q_UNUSED(mutation)
+    return {contains(block) ? DocumentUpdateStatus::Unsupported : DocumentUpdateStatus::BlockMissing,
+            {}, QStringLiteral("whole-document adapter cannot represent identity-bounded formatting")};
+}
+
+std::optional<FormatMutation> WholeDocumentDocument::createFormatMutation(const BlockId &block,
+                                                                          qsizetype start, qsizetype end,
+                                                                          InlineFormatKind kind,
+                                                                          const QString &target,
+                                                                          const QString &spanId)
+{
+    Q_UNUSED(start) Q_UNUSED(end) Q_UNUSED(kind) Q_UNUSED(target) Q_UNUSED(spanId)
+    return std::nullopt;
+}
+
 std::optional<DocumentUpdateProducer> WholeDocumentDocument::producerIdentity(const QByteArray &update) const
 {
     Q_UNUSED(update)

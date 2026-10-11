@@ -2893,3 +2893,14 @@ use a UUID tie-break, so independent spans are retained and normalized
 independently of delivery order. Creation/deletion are compensated by toggling
 the same span id. ADR 0015 and protocol §4.9 bind the event shape before the
 adapter changes.
+
+## 2026-10-11 — T-409 projections suppress spans after referent loss
+
+The first executable affinity check found that resolving two deleted endpoints
+after a later insertion could make left/right affinity appear to enclose new
+text. The adapter now honors CollabText's lost-referent resolution flags and
+suppresses that span until compensation restores the referenced identities.
+This preserves identity semantics without rewriting endpoint bytes or falling
+back to offsets. Tests also exercise edge/interior insertion, Unicode
+boundaries, overlap arbitration, format tombstone/restore, host replay,
+restart, source delivery and structured rendering.

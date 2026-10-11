@@ -312,6 +312,17 @@ struct BlockAttrs
     friend bool operator==(const BlockAttrs &, const BlockAttrs &) = default;
 };
 
+/// A presentation run reconstructed from the typed block body. Text and link
+/// data remain separate; consumers never need to parse markup.
+struct InlineFormatRun
+{
+    QString text;
+    QString linkTarget;
+    bool bold = false;
+    bool italic = false;
+    friend bool operator==(const InlineFormatRun &, const InlineFormatRun &) = default;
+};
+
 QString blockKindId(BlockAttrs::Kind kind);
 
 // ---------------------------------------------------------------------------

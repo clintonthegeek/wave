@@ -175,6 +175,16 @@ public:
     {
         return {DocumentUpdateStatus::Unsupported, {}, QStringLiteral("mock has no text engine")};
     }
+    DocumentUpdateResult applyFormatMutation(const BlockId &, const FormatMutation &) override
+    {
+        return {DocumentUpdateStatus::Unsupported, {}, QStringLiteral("mock has no format engine")};
+    }
+    std::optional<FormatMutation> createFormatMutation(const BlockId &, qsizetype, qsizetype,
+                                                       InlineFormatKind, const QString &,
+                                                       const QString &) override
+    {
+        return std::nullopt;
+    }
     std::optional<DocumentUpdateProducer> producerIdentity(const QByteArray &) const override
     {
         return std::nullopt;

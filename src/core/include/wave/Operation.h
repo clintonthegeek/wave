@@ -217,9 +217,9 @@ struct FormatMutation
     bool deleted = false;
 };
 
-/// `block.apply_delta` document update. `reply`, when present, changes the
-/// marker and reply structure in the same canonical event. `update` is retained
-/// byte-for-byte in the log.
+/// `block.apply_delta` document mutation. `reply` pairs marker/thread structure
+/// with a text update; `format` is mutually exclusive with both. `update` is
+/// retained byte-for-byte in the log, and is empty for a format-only event.
 struct ApplyDelta
 {
     BlockId block;

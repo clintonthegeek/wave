@@ -34,9 +34,10 @@ winning span is deleted. This rule is independent of event delivery order.
 
 An endpoint that no longer resolves is never replaced by a numeric fallback.
 The span contributes formatting only while its resolved end is greater than
-its resolved start. Equal or reversed boundaries render no span. If a text
-compensation restores the referenced identities, the same span can become
-visible again without another format event.
+its resolved start. Equal or reversed boundaries, or boundaries whose engine
+resolution reports a lost referent, render no span. If a text compensation
+restores the referenced identities, the same span can become visible again
+without another format event.
 
 `format.action=create` introduces one span id and immutable kind/target/endpoints.
 The id must be unused in the block. `format.action=set_deleted` toggles the

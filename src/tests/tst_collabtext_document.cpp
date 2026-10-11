@@ -6,6 +6,7 @@
 #include "wave/LocalStore.h"
 #include "wave/LocalTransport.h"
 #include "wave/HostValidator.h"
+#include "wave/Inverter.h"
 #include "wave/StoreConversationSource.h"
 
 #include <collabtext/Anchor.h>
@@ -54,6 +55,7 @@ private Q_SLOTS:
     void adjacentCharacterDeletionPreservesMarkerIdentity();
     void insertionBeforeMarkerPreservesIdentityAndScope();
     void markerUndoStateRestoresAfterDocumentRestart();
+    void formattingSpansNormalizeTypedRunsByIdentity();
     void legacyReplacementRemainsRevisionChecked();
     void storeCacheAndPlaybackUseTheInjectedDocument();
     void hostTrialsDeltaBeforeAppendAndReplaysExactBytes();
@@ -204,6 +206,147 @@ void TestCollabTextDocument::markerUpdateCarriesScopedIdentityAndReplays()
 
     const auto invalidOffset = document.createMarkerUpdate(kBlock, 2, AnchorAffinity::Left);
     QCOMPARE(invalidOffset.status, DocumentUpdateStatus::Rejected);
+}
+
+void TestCollabTextDocument::formattingSpansNormalizeTypedRunsByIdentity()
+{
+    CollabTextDocument document(kConversation, 1, testWriter());
+    document.createBlock(kBlock, BlockBody::plainText(QStringLiteral("abcdef")), FirstRevision);
+    auto bold = document.createFormatMutation(kBlock, 1, 4, InlineFormatKind::Bold, {},
+        QStringLiteral("00000000-0000-4000-8000-000000000001"));
+    auto italic = document.createFormatMutation(kBlock, 3, 5, InlineFormatKind::Italic, {},
+        QStringLiteral("00000000-0000-4000-8000-000000000002"));
+    auto link = document.createFormatMutation(kBlock, 2, 3, InlineFormatKind::Link, QStringLiteral("https://example.net/"),
+        QStringLiteral("00000000-0000-4000-8000-000000000003"));
+    QVERIFY2(bold && italic && link, "format endpoints must be minted from valid UTF-16 editor ranges");
+    QCOMPARE(document.applyFormatMutation(kBlock, *bold).status, DocumentUpdateStatus::Applied);
+    QCOMPARE(document.applyFormatMutation(kBlock, *italic).status, DocumentUpdateStatus::Applied);
+    QCOMPARE(document.applyFormatMutation(kBlock, *link).status, DocumentUpdateStatus::Applied);
+    auto earlierLink = document.createFormatMutation(kBlock, 2, 3, InlineFormatKind::Link,
+        QStringLiteral("https://winner.example/"), QStringLiteral("00000000-0000-4000-8000-000000000000"));
+    QVERIFY2(earlierLink.has_value(), "overlapping link span must be mintable");
+    QCOMPARE(document.applyFormatMutation(kBlock, *earlierLink).status, DocumentUpdateStatus::Applied);
+    const auto body = document.body(kBlock);
+    QVERIFY2(body.has_value(), "formatted document must return a body");
+    QCOMPARE(body->toPlainText(), QStringLiteral("abcdef"));
+    QCOMPARE(body->format(), BodyFormat::waveBlocksJson());
+    QCOMPARE(body->nodes().size(), 6);
+    QCOMPARE(body->nodes().at(1).text, QStringLiteral("b"));
+    QCOMPARE(body->nodes().at(1).bold, true);
+    QVERIFY2(body->nodes().at(1).target.isEmpty(), "non-link segment must not carry a target");
+    QCOMPARE(body->nodes().at(2).text, QStringLiteral("c"));
+    QCOMPARE(body->nodes().at(2).bold, true);
+    QCOMPARE(body->nodes().at(2).target, QStringLiteral("https://winner.example/"));
+    QCOMPARE(body->nodes().at(3).text, QStringLiteral("d"));
+    QCOMPARE(body->nodes().at(3).bold, true);
+    QCOMPARE(body->nodes().at(3).italic, true);
+
+    FormatMutation removeWinner = *earlierLink;
+    removeWinner.action = FormatMutationAction::SetDeleted;
+    removeWinner.deleted = true;
+    QCOMPARE(document.applyFormatMutation(kBlock, removeWinner).status, DocumentUpdateStatus::Applied);
+    const auto fallbackLink = document.body(kBlock);
+    QVERIFY2(fallbackLink.has_value(), "deleting the winning link must leave a typed body");
+    QCOMPARE(fallbackLink->nodes().at(2).target, QStringLiteral("https://example.net/"));
+
+    FormatMutation remove = *bold;
+    remove.action = FormatMutationAction::SetDeleted;
+    remove.startBoundary.clear(); remove.endBoundary.clear(); remove.target.clear(); remove.deleted = true;
+    QCOMPARE(document.applyFormatMutation(kBlock, remove).status, DocumentUpdateStatus::Applied);
+    QCOMPARE(document.applyFormatMutation(kBlock, remove).status, DocumentUpdateStatus::Rejected);
+    const auto afterDelete = document.body(kBlock);
+    QVERIFY2(afterDelete.has_value(), "tombstoning a span must keep the block readable");
+    QCOMPARE(afterDelete->toPlainText(), QStringLiteral("abcdef"));
+    QVERIFY2(!afterDelete->nodes().at(1).bold, "tombstoning one span must remove only that span's mark");
+    QVERIFY2(afterDelete->nodes().at(2).italic, "removing bold must preserve overlapping italic formatting");
+    remove.deleted = false;
+    QCOMPARE(document.applyFormatMutation(kBlock, remove).status, DocumentUpdateStatus::Applied);
+    const auto restored = document.body(kBlock);
+    QVERIFY2(restored.has_value(), "restoring a span must keep the block readable");
+    QVERIFY2(std::any_of(restored->nodes().cbegin(), restored->nodes().cend(),
+                [](const TypedNode &node) { return node.bold && node.text.contains(QLatin1Char('b')); }),
+             "restoring the same span identity must restore its original formatting");
+
+    CollabTextDocument unicode(kConversation, 1, testWriter("wave/format-unicode"));
+    unicode.createBlock(kBlock, BlockBody::plainText(QStringLiteral("A🙂B")), FirstRevision);
+    QVERIFY2(!unicode.createFormatMutation(kBlock, 2, 3, InlineFormatKind::Bold, {},
+                QStringLiteral("00000000-0000-4000-8000-000000000004")),
+             "a formatting endpoint may not split a UTF-16 surrogate pair");
+    const auto emoji = unicode.createFormatMutation(kBlock, 1, 3, InlineFormatKind::Bold, {},
+        QStringLiteral("00000000-0000-4000-8000-000000000005"));
+    QVERIFY2(emoji.has_value(), "a complete surrogate pair is a valid format range");
+    QCOMPARE(unicode.applyFormatMutation(kBlock, *emoji).status, DocumentUpdateStatus::Applied);
+    const auto unicodeBody = unicode.body(kBlock);
+    QVERIFY2(unicodeBody.has_value(), "Unicode formatted body must remain readable");
+    QCOMPARE(unicodeBody->toPlainText(), QStringLiteral("A🙂B"));
+    QVERIFY2(unicodeBody->nodes().at(1).bold, "the complete emoji scalar must retain its mark");
+
+    CollabTextDocument moving(kConversation, 1, testWriter("wave/format-affinity"));
+    moving.createBlock(kBlock, BlockBody::plainText(QStringLiteral("abcdef")), FirstRevision);
+    const auto bounded = moving.createFormatMutation(kBlock, 1, 4, InlineFormatKind::Bold, {},
+        QStringLiteral("00000000-0000-4000-8000-000000000006"));
+    QVERIFY2(bounded.has_value(), "text span endpoints must be mintable before edits");
+    QCOMPARE(moving.applyFormatMutation(kBlock, *bounded).status, DocumentUpdateStatus::Applied);
+    const auto insertAtStart = moving.createTextUpdate(kBlock, 1, 0, QStringLiteral("X"));
+    QCOMPARE(insertAtStart.status, DocumentUpdateStatus::Applied);
+    QCOMPARE(moving.applyAcceptedUpdate(kBlock, insertAtStart.update).status, DocumentUpdateStatus::Duplicate);
+    const auto movedBody = moving.body(kBlock);
+    QVERIFY2(movedBody.has_value(), "text insertion must retain a typed body");
+    QCOMPARE(movedBody->toPlainText(), QStringLiteral("aXbcdef"));
+    QVERIFY2(std::any_of(movedBody->nodes().cbegin(), movedBody->nodes().cend(),
+                [](const TypedNode &node) { return node.bold && node.text.contains(QLatin1Char('X')); }),
+             "left-affinity start must include insertion at the span's starting edge");
+    const auto insertAtEnd = moving.createTextUpdate(kBlock, 5, 0, QStringLiteral("Y"));
+    QCOMPARE(insertAtEnd.status, DocumentUpdateStatus::Applied);
+    const auto endBody = moving.body(kBlock);
+    QVERIFY2(endBody.has_value(), "end-edge insertion must retain a typed body");
+    QVERIFY2(std::any_of(endBody->nodes().cbegin(), endBody->nodes().cend(),
+                [](const TypedNode &node) { return node.bold && node.text.contains(QLatin1Char('Y')); }),
+             "right-affinity end must include insertion at the span's ending edge");
+    const auto insertInside = moving.createTextUpdate(kBlock, 3, 0, QStringLiteral("Z"));
+    QCOMPARE(insertInside.status, DocumentUpdateStatus::Applied);
+    const auto interiorBody = moving.body(kBlock);
+    QVERIFY2(interiorBody.has_value(), "interior insertion must retain a typed body");
+    QVERIFY2(std::any_of(interiorBody->nodes().cbegin(), interiorBody->nodes().cend(),
+                [](const TypedNode &node) { return node.bold && node.text.contains(QLatin1Char('Z')); }),
+             "identity-bounded spans must include interior insertions");
+
+    CollabTextDocument textThenFormat(kConversation, 1, testWriter("wave/format-order-a"));
+    CollabTextDocument formatThenText(kConversation, 1, testWriter("wave/format-order-b"));
+    textThenFormat.createBlock(kBlock, BlockBody::plainText(QStringLiteral("abcdef")), FirstRevision);
+    formatThenText.createBlock(kBlock, BlockBody::plainText(QStringLiteral("abcdef")), FirstRevision);
+    const auto concurrentSpan = textThenFormat.createFormatMutation(kBlock, 1, 5, InlineFormatKind::Italic, {},
+        QStringLiteral("00000000-0000-4000-8000-000000000007"));
+    QVERIFY2(concurrentSpan.has_value(), "format span must be minted from the common prefix");
+    const auto concurrentText = textThenFormat.createTextUpdate(kBlock, 3, 0, QStringLiteral("Q"));
+    QCOMPARE(concurrentText.status, DocumentUpdateStatus::Applied);
+    QCOMPARE(textThenFormat.applyFormatMutation(kBlock, *concurrentSpan).status, DocumentUpdateStatus::Applied);
+    QCOMPARE(formatThenText.applyFormatMutation(kBlock, *concurrentSpan).status, DocumentUpdateStatus::Applied);
+    const auto otherText = formatThenText.createTextUpdate(kBlock, 3, 0, QStringLiteral("Q"));
+    QCOMPARE(otherText.status, DocumentUpdateStatus::Applied);
+    const auto orderedA = textThenFormat.body(kBlock);
+    const auto orderedB = formatThenText.body(kBlock);
+    QVERIFY2(orderedA.has_value() && orderedB.has_value(), "both event orderings must produce typed bodies");
+    QCOMPARE(orderedA->toPlainText(), orderedB->toPlainText());
+    QCOMPARE(orderedA->nodes(), orderedB->nodes());
+
+    CollabTextDocument collapsed(kConversation, 1, testWriter("wave/format-collapse"));
+    collapsed.createBlock(kBlock, BlockBody::plainText(QStringLiteral("old")), FirstRevision);
+    const auto oldSpan = collapsed.createFormatMutation(kBlock, 0, 3, InlineFormatKind::Bold, {},
+        QStringLiteral("00000000-0000-4000-8000-000000000008"));
+    QVERIFY2(oldSpan.has_value(), "deletion test span must be created");
+    QCOMPARE(collapsed.applyFormatMutation(kBlock, *oldSpan).status, DocumentUpdateStatus::Applied);
+    QCOMPARE(collapsed.createTextUpdate(kBlock, 0, 3, {}).status, DocumentUpdateStatus::Applied);
+    const auto emptyBody = collapsed.body(kBlock);
+    QVERIFY2(emptyBody.has_value(), "a deleted text range must leave a valid empty block projection");
+    QCOMPARE(emptyBody->toPlainText(), QString());
+    QCOMPARE(collapsed.createTextUpdate(kBlock, 0, 0, QStringLiteral("new")).status, DocumentUpdateStatus::Applied);
+    const auto replacementText = collapsed.body(kBlock);
+    QVERIFY2(replacementText.has_value(), "replacement text must remain in a typed body");
+    QCOMPARE(replacementText->toPlainText(), QStringLiteral("new"));
+    QVERIFY2(std::none_of(replacementText->nodes().cbegin(), replacementText->nodes().cend(),
+                [](const TypedNode &node) { return node.bold; }),
+             "new text must not inherit a span whose endpoint identities were removed");
 }
 
 void TestCollabTextDocument::markerUndoStateRestoresAfterDocumentRestart()
@@ -538,6 +681,43 @@ void TestCollabTextDocument::hostTrialsDeltaBeforeAppendAndReplaysExactBytes()
     QCOMPARE(store.lastSeq(kConversation), beforeRejected);
 
     auto &clientDocument = transport.cache().projectionFor(kConversation).document();
+    const auto bold = clientDocument.createFormatMutation(kBlock, 0, 2, InlineFormatKind::Bold, {},
+        QStringLiteral("00000000-0000-4000-8000-000000000010"));
+    QVERIFY2(bold.has_value(), "client must mint an identity-bounded format span from its editor range");
+    transport.submit(OperationBatch::create(kConversation, {
+        Operation{ApplyDelta{kBlock, 1, {}, std::nullopt, *bold}},
+    }));
+    QVERIFY2(lastOutcomes.size() == 1 && std::holds_alternative<Applied>(lastOutcomes.first()),
+             "host must trial-apply and append a valid format-only event without a CRDT producer claim");
+    const auto formatted = transport.projectionFor(kConversation).document().body(kBlock);
+    QVERIFY2(formatted.has_value(), "accepted format event must change the projected typed body");
+    QVERIFY2(!formatted->nodes().isEmpty() && formatted->nodes().first().bold
+                 && !formatted->nodes().last().bold,
+             "bold coverage must survive transport and host replay without formatting adjacent text");
+    auto acceptedFormatHistory = store.eventsAfter(kConversation, NoSeq);
+    const Seq formatSequence = store.lastSeq(kConversation);
+    const InversionOutcome undoFormat = Inverter::invert(acceptedFormatHistory.last(), store);
+    QVERIFY2(undoFormat.result == InverseResult::Applied,
+             "a newly created format span must have an identity-preserving inverse");
+    const auto *undoDelta = std::get_if<ApplyDelta>(&undoFormat.inverse);
+    QVERIFY2(undoDelta && undoDelta->format
+                 && undoDelta->format->action == FormatMutationAction::SetDeleted
+                 && undoDelta->format->deleted,
+             "undo of span creation must tombstone that same span id");
+    transport.submit(OperationBatch::create(kConversation, {undoFormat.inverse}));
+    QVERIFY2(std::holds_alternative<Applied>(lastOutcomes.first()), "format span undo must enter the canonical log");
+    acceptedFormatHistory = store.eventsAfter(kConversation, NoSeq);
+    const InversionOutcome redoFormat = Inverter::invert(acceptedFormatHistory.last(), store);
+    const auto *redoDelta = std::get_if<ApplyDelta>(&redoFormat.inverse);
+    QVERIFY2(redoDelta && redoDelta->format && !redoDelta->format->deleted,
+             "undoing a span tombstone must restore the same identity");
+    transport.submit(OperationBatch::create(kConversation, {redoFormat.inverse}));
+    QVERIFY2(std::holds_alternative<Applied>(lastOutcomes.first()), "format span restoration must be accepted");
+    LogCache secondClientCache(store);
+    const auto secondClientBody = secondClientCache.projectionFor(kConversation).document().body(kBlock);
+    const auto firstClientBody = transport.projectionFor(kConversation).document().body(kBlock);
+    QVERIFY2(secondClientBody && firstClientBody, "both client projections must reconstruct the accepted block");
+    QCOMPARE(secondClientBody->nodes(), firstClientBody->nodes());
     const auto marker = clientDocument.createMarkerUpdate(kBlock, 4, AnchorAffinity::Right);
     QCOMPARE(marker.status, DocumentUpdateStatus::Applied);
     QVERIFY2(!marker.position.isNull(), "reply submission needs a scoped marker identity");
@@ -569,6 +749,20 @@ void TestCollabTextDocument::hostTrialsDeltaBeforeAppendAndReplaysExactBytes()
     source.setActor(actor);
     const auto view = source.conversation(kConversation);
     QVERIFY2(view.has_value(), "conversation source must expose the accepted inline reply");
+    const auto sourceBlock = std::find_if(view->threads.cbegin(), view->threads.cend(),
+        [](const ThreadSummary &thread) { return !thread.blocks.isEmpty() && thread.blocks.first().id == kBlock; });
+    QVERIFY2(sourceBlock != view->threads.cend(), "source must include the formatted block");
+    QVERIFY2(!sourceBlock->blocks.first().formattedRuns.isEmpty()
+                 && sourceBlock->blocks.first().formattedRuns.first().bold,
+             "ConversationSource must expose typed formatting runs to consumers");
+    const auto historicalFormatView = source.conversation(kConversation, formatSequence);
+    QVERIFY2(historicalFormatView.has_value(), "historical source cut must replay the format event");
+    const auto historicalFormatThread = std::find_if(historicalFormatView->threads.cbegin(), historicalFormatView->threads.cend(),
+        [](const ThreadSummary &thread) { return !thread.blocks.isEmpty() && thread.blocks.first().id == kBlock; });
+    QVERIFY2(historicalFormatThread != historicalFormatView->threads.cend()
+                 && !historicalFormatThread->blocks.first().formattedRuns.isEmpty()
+                 && historicalFormatThread->blocks.first().formattedRuns.first().bold,
+             "historical playback must expose the same typed format state at its canonical cut");
     const auto sourceThread = std::find_if(view->threads.cbegin(), view->threads.cend(),
         [&inlineThread](const ThreadSummary &thread) { return thread.id == inlineThread; });
     QVERIFY2(sourceThread != view->threads.cend(), "inline reply thread must survive the source projection");
@@ -622,6 +816,9 @@ void TestCollabTextDocument::hostTrialsDeltaBeforeAppendAndReplaysExactBytes()
              "SQL projection recovery must retain the exact inline thread position");
     const auto reopenedAnchor = reopenedProjection.document().resolveAnchor(kBlock, replyThread->anchorPosition);
     QCOMPARE(reopenedAnchor, AnchorResolution{AnchorStatus::Detached});
+    const auto reopenedBody = reopenedProjection.document().body(kBlock);
+    QVERIFY2(reopenedBody && !reopenedBody->nodes().isEmpty() && reopenedBody->nodes().first().bold,
+             "format span state must be reconstructed from canonical events after store restart");
     const Actor ada{QStringLiteral("ada@example.net")};
     const Actor bob{QStringLiteral("bob@example.net")};
     QVERIFY2(reopened.documentProducerClaimAllowed(kConversation, kBlock, 1, ada,

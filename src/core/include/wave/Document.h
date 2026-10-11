@@ -2,6 +2,7 @@
 #pragma once
 
 #include "wave/Position.h"
+#include "wave/Operation.h"
 #include "wave/Types.h"
 
 #include <QList>
@@ -38,6 +39,8 @@ struct TypedNode
     /// Link target, for `Link` only. Kept beside the text rather than inside it
     /// so that no markup is ever smuggled through as a string.
     QString target;
+    bool bold = false;
+    bool italic = false;
 
     friend bool operator==(const TypedNode &, const TypedNode &) = default;
 };
@@ -224,8 +227,8 @@ public:
     virtual BodyWriteResult setBody(const BlockId &block, Revision expectedRevision, const BlockBody &body) = 0;
 
     /// Applies a local UTF-16 text edit immediately and returns the exact
-    /// versioned Wave update that must be published. Formatting is a separate
-    /// typed capability and remains T-409.
+    /// versioned Wave update that must be published. Identity-bounded
+    /// formatting uses the separate typed capability below.
     virtual DocumentUpdateResult createTextUpdate(const BlockId &block,
                                                   qsizetype start,
                                                   qsizetype removeLength,
@@ -252,6 +255,18 @@ public:
     /// are opaque above this seam and must be retained exactly by the caller.
     virtual DocumentUpdateResult applyAcceptedUpdate(const BlockId &block,
                                                      const QByteArray &update) = 0;
+
+    /// Applies or creates an identity-bounded formatting mutation. The
+    /// boundary bytes are versioned CTPT/1 tokens; engine types stay behind
+    /// this seam.
+    virtual DocumentUpdateResult applyFormatMutation(const BlockId &block,
+                                                     const FormatMutation &mutation) = 0;
+    virtual std::optional<FormatMutation> createFormatMutation(const BlockId &block,
+                                                               qsizetype start,
+                                                               qsizetype end,
+                                                               InlineFormatKind kind,
+                                                               const QString &target,
+                                                               const QString &spanId) = 0;
 
     /// Inspects the producer identity carried by a well-formed opaque update.
     /// It does not mutate document state. Unsupported whole-document adapters

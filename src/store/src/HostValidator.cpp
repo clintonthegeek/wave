@@ -4,6 +4,8 @@
 #include "wave/Canonical.h"
 
 #include <algorithm>
+#include <QRegularExpression>
+#include <QUrl>
 
 namespace Wave
 {
@@ -449,8 +451,34 @@ OperationOutcome HostValidator::validate(const Operation &operation,
                     const auto *row = state.block(payload.block);
                     if (row == nullptr) return rejectedOutcome(Rejected::Reason::BlockMissing, payload.block.value);
                     if (row->deleted) return rejectedOutcome(Rejected::Reason::BlockDeleted, payload.block.value);
-                    if (payload.documentEpoch != 1 || !deltaEnvelopeWellFormed(payload.update))
+                    if (payload.documentEpoch != 1)
                         return rejectedOutcome(Rejected::Reason::MalformedPayload, QStringLiteral("invalid document update envelope"));
+                    if (payload.format) {
+                        if (!payload.update.isEmpty() || payload.reply)
+                            return rejectedOutcome(Rejected::Reason::MalformedPayload, QStringLiteral("format mutation must be format-only"));
+                        const FormatMutation &format = *payload.format;
+                        static const QRegularExpression uuid(QStringLiteral("^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"));
+                        const bool knownAction = format.action == FormatMutationAction::Create
+                            || format.action == FormatMutationAction::SetDeleted;
+                        const bool knownKind = format.kind == InlineFormatKind::Bold
+                            || format.kind == InlineFormatKind::Italic || format.kind == InlineFormatKind::Link;
+                        if (!knownAction || !knownKind || !uuid.match(format.spanId).hasMatch())
+                            return rejectedOutcome(Rejected::Reason::MalformedPayload, QStringLiteral("invalid format span id"));
+                        if (format.action == FormatMutationAction::Create) {
+                            const auto targetValid = [&format]() {
+                                if (format.kind != InlineFormatKind::Link) return format.target.isNull() || format.target.isEmpty();
+                                if (format.target.toUtf8().size() > 2048
+                                    || std::any_of(format.target.cbegin(), format.target.cend(),
+                                        [](QChar c) { return c.category() == QChar::Other_Control; })) return false;
+                                const QUrl url(format.target);
+                                return url.isValid() && (url.scheme() == QStringLiteral("http") || url.scheme() == QStringLiteral("https") || url.scheme() == QStringLiteral("mailto"));
+                            };
+                            if (!targetValid() || !format.startBoundary.startsWith("wpos1:") || !format.endBoundary.startsWith("wpos1:"))
+                                return rejectedOutcome(Rejected::Reason::MalformedPayload, QStringLiteral("invalid format span fields"));
+                        }
+                    } else if (!deltaEnvelopeWellFormed(payload.update)) {
+                        return rejectedOutcome(Rejected::Reason::MalformedPayload, QStringLiteral("invalid document update envelope"));
+                    }
                     if (payload.reply) {
                         const ReplyMutation &reply = *payload.reply;
                         const ThreadId threadId = ProjectionState::threadIdFor(std::nullopt, payload.block);

@@ -369,6 +369,19 @@ bool ConversationWriter::applyTextUpdate(const ConversationId &conversation,
     return submitOne(conversation, ApplyDelta{block, documentEpoch, update}) != Submission::Refused;
 }
 
+bool ConversationWriter::applyFormatMutation(const ConversationId &conversation,
+                                              const BlockId &block,
+                                              const FormatMutation &mutation,
+                                              std::uint64_t documentEpoch)
+{
+    if (documentEpoch != 1 || mutation.spanId.isEmpty()) {
+        m_error = QStringLiteral("invalid or unsupported format mutation");
+        m_lastSubmission = Submission::Refused;
+        return false;
+    }
+    return submitOne(conversation, ApplyDelta{block, documentEpoch, {}, std::nullopt, mutation}) != Submission::Refused;
+}
+
 bool ConversationWriter::rename(const ConversationId &conversation, const QString &title)
 {
     RenameConversation payload;
