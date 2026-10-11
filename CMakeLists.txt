@@ -11,6 +11,8 @@ option(WAVE_DEV_BUILD "Build with dev identity (isolated config/data, [Dev] suff
 # also declares option(BUILD_TESTING). We want the release preset to be able to
 # turn tests off without leaving stale ctest registrations behind.
 option(BUILD_TESTING "Build the wave test suite" ON)
+option(WAVE_ENABLE_COLLABTEXT_ADOPTION_PROBES
+    "Build Wave's optional consumer integration probes against installed collabtext Core" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

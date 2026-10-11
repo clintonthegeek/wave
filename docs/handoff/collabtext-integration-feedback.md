@@ -25,16 +25,23 @@ resolves after replay; and deleting a strict attachment's selected character
 returns `detached`. The probe does not claim an EventStore migration, a durable
 operation reader, or an invisible marker.
 
-We strengthened the old-body experiment by having two independent translators
-generate the operation for the same initial-body event, then replay that prefix
-and independently generate the same whole-body replacement. With a fixed
-deterministic producer identity per event, the candidate produced identical
-operation bytes, and two additional fresh consumers replayed the result. This
-suggests Wave can reconstruct legacy `block.insert` and `block.replace_body`
-projection transitions from canonical event IDs without rewriting those event
-rows or storing collabtext operations inside old Wave events. The probe used
-synthetic event identities and did not yet exercise Wave's actual canonical
-event codec or ID-to-actor derivation.
+We then added a Wave-linked fixture that appends `block.insert` and
+`block.replace_body` events to EventStore, closes and reopens it, and confirms
+the event IDs and history hashes are unchanged. The test uses each stored
+128-bit event ID as a deterministic projection actor, and two independent
+translators generate each operation. The resulting bytes match; two fresh
+engines replay them to the same body. This suggests Wave can reconstruct legacy
+body projection transitions from canonical event IDs without rewriting old
+event rows or storing collabtext operations inside them.
+
+The test does not exercise the production projection. Using the raw event ID
+as an operation actor also leaves a namespace collision policy and cross-version
+position stability decision. Does this composition fit Core's identity and
+allocator model? Are deterministic per-event identities suitable for projection
+operations independently generated on each replica and never published as new
+authored operations? What invariants should a consumer preserve around stream
+scope, counters and collision handling? If this is unsupported, what public API
+should a consumer use for deterministic whole-body replacement translation?
 
 ## Questions and requests
 
@@ -111,28 +118,7 @@ requiring them to contain CTBO bytes. It does not cover new `block.apply_delta`
 events: those carry opaque engine operations and still need a reader promise or
 a Wave-retained compatibility reader.
 
-### 3. Is deterministic projection identity a supported Core composition?
-
-Our strengthened probe generated each legacy body transition independently on
-two engines. Each translator used the same deterministic synthetic producer
-identity for that Wave event, replayed the prior event operations, and produced
-the same CTBO bytes for the replacement. This suggests a migration path where
-Wave derives a projection-only producer identity from each canonical event ID
-and applies the generated transition in the disposable document projection.
-Existing `block.insert`/`block.replace_body` event rows would remain byte-for-byte
-unchanged, and those historical events would not need to embed collabtext bytes.
-The production event-ID derivation, collision/domain separation, concurrency
-rules, and cross-version position stability are not tested yet.
-
-Does this composition fit Core's identity and allocator model? In particular,
-are deterministic per-event producer identities suitable for operations that
-are generated independently during replay and never published as new authored
-operations? If so, what invariants should a consumer preserve around stream
-scope, counter ranges and identity collision handling? If not, what public API
-should a consumer use to deterministically translate an accepted whole-body
-replacement?
-
-### 4. Is there a supported Core API for persistent local undo history?
+### 3. Is there a supported Core API for persistent local undo history?
 
 The Core `CrdtEngine` exposes checked undo/redo operations, but its operation
 stream alone does not restore local undo grouping/cursor after reopen, and the

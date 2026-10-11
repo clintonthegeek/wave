@@ -16,12 +16,23 @@ cmake --build /tmp/wave-collabtext-adoption-0d21670 -j 10
 ctest --test-dir /tmp/wave-collabtext-adoption-0d21670 --output-on-failure
 ```
 
-Result: installed consumer configured and linked, 1/1 CTest passed. After the
-first run, the legacy conversion case was strengthened to have two independent
-translators mint the same operation bytes from a shared deterministic per-event
-identity, then replay them into two fresh consumers. The target uses only
-`find_package(collabtext CONFIG REQUIRED COMPONENTS core)` and
-`CollabText::Core`; no collabtext source/build include paths are present.
+Result: the standalone installed consumer configured and linked, 1/1 CTest
+passed. A second opt-in Wave-linked test now exercises the actual
+`Canonical::eventId` implementation against installed Core:
+
+```sh
+cmake -S . -B /tmp/wave-t406-eventid -DWAVE_DEV_BUILD=ON -DBUILD_TESTING=ON \
+  -DWAVE_ENABLE_COLLABTEXT_ADOPTION_PROBES=ON \
+  -DCMAKE_PREFIX_PATH=/tmp/collabtext-adoption-tag-live-20261011/prefix-b \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build /tmp/wave-t406-eventid --target tst_collabtext_adoption -j 10
+QT_QPA_PLATFORM=offscreen ctest --test-dir /tmp/wave-t406-eventid \
+  -R '^tst_collabtext_adoption$' --output-on-failure
+```
+
+Result: 1/1 Wave-linked CTest passed. The optional target links `Wave::Store`
+and the installed `CollabText::Core`; the standalone consumer remains free of
+Wave and collabtext source/build include paths.
 
 ## What the probe established
 
@@ -31,6 +42,12 @@ identity, then replay them into two fresh consumers. The target uses only
   different deterministic event identity, and independently generated an
   identical whole-body replacement operation. Two additional fresh consumers
   applied the prefix and replacement and rendered `replacement body`.
+- The Wave-linked test appends a conversation and actual `block.insert` and
+  `block.replace_body` events to `EventStore`, then closes/reopens the store and
+  confirms event IDs and history hashes are unchanged. It uses the stored
+  events' canonical 128-bit IDs as projection actors; independent translators
+  generate identical operation bytes, and fresh engines replay both operations
+  to the same visible body. Production projection remains unimplemented.
 - `A😀é` has length 4 in the engine's UTF-16 edit units. UTF-8 byte offset 5,
   after the emoji, minted a scoped boundary which resolved to byte offset 5
   after a fresh engine replayed the same operation. The original token decoded
@@ -44,14 +61,13 @@ identity, then replay them into two fresh consumers. The target uses only
 
 ## Limits and verdict
 
-The initial/replacement sequence is a small synthetic Wave-shaped event history,
-not a fixture read through Wave's EventStore. The per-event actor identities
-stand in for a domain-separated identity derived from each canonical Wave event
-ID; the real mapping and transaction path remain unimplemented. It demonstrates
-that independently generated conversion operations can match at this candidate
-and replay consistently; it does not establish behavior across engine upgrades
-or exact old event hash preservation. T-406 and T-407 own those contracts and
-the production path. The marker probe confirms the
+The initial/replacement sequence is read back from a reopened EventStore, but
+does not pass through the production projection. The test uses the 128-bit
+event ID directly as its projection actor; namespace collision policy and
+cross-version stability still need a decision. It demonstrates that
+independently generated conversion operations match at this candidate and
+replay consistently; it does not establish behavior across engine upgrades.
+T-406/T-407 own those contracts and the production path. The marker probe confirms the
 public strict-attachment behavior; the installed Core API exposes text and
 positions, not a typed void-node editing operation. ADR 0009's marker remains an
 integration blocker until Wave proves a public representation that survives

@@ -154,3 +154,18 @@ target_include_directories(tst_optimistic PRIVATE
 )
 add_test(NAME tst_optimistic COMMAND tst_optimistic)
 set_tests_properties(tst_optimistic PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# T-406: opt-in integration evidence against an installed collabtext package.
+# The default Wave build remains independent of this alpha dependency. This
+# target links only the public installed Core target and Wave's public Store
+# target; it exercises event-ID-derived legacy projection identities.
+if(WAVE_ENABLE_COLLABTEXT_ADOPTION_PROBES)
+    find_package(collabtext CONFIG REQUIRED COMPONENTS core)
+    add_executable(tst_collabtext_adoption tst_collabtext_adoption.cpp)
+    target_link_libraries(tst_collabtext_adoption PRIVATE
+        Wave::Store
+        CollabText::Core
+        Qt6::Test
+    )
+    add_test(NAME tst_collabtext_adoption COMMAND tst_collabtext_adoption)
+endif()

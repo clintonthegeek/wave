@@ -90,13 +90,13 @@ or collabtext. Engine types live in one adapter target behind neutral headers.
    one replayable engine transition. Keep its `expected_revision` precondition;
    say which concurrent deltas make replacement a conflict. Independently
    converting the same string on each replica is not a convergence test.
-   The T-305 probe now demonstrates the key construction experimentally:
-   independent translators given the same deterministic per-event actor
-   identity and replay prefix generated identical operation bytes for both an
-   initial body and a replacement. A candidate Wave mapping derives a
-   projection-only actor from the canonical Wave event ID; its collision,
-   stream-scope and cross-version position rules still need a binding decision
-   and a real EventStore fixture. This may keep legacy events free of collabtext
+   An opt-in Wave-linked T-406 test appends `block.insert` and
+   `block.replace_body` to EventStore, closes/reopens it, verifies event IDs and
+   history hashes, then uses `Canonical::eventId` as projection actors.
+   Independent translators generate identical operation bytes, and fresh
+   engines replay them to identical bodies. The fixture does not use the
+   production fold; actor collision policy and cross-version position stability
+   still need binding decisions. This may keep legacy events free of collabtext
    bytes, but does not remove the retained-reader obligation for new delta rows.
 4. **Device and stream identity.** Keep Wave's authenticated user distinct from
    a persistent collabtext producer actor. Bind each text stream to conversation

@@ -2589,3 +2589,19 @@ rules, production transaction and cross-version position stability remain
 untested. The prepared collabtext maintainer handoff now asks whether this fits
 Core's identity model. No event format or binding protocol decision is made yet;
 new durable delta events still need an archival reader.
+
+## 2026-10-11 — T-406: exercise legacy projection from a reopened EventStore
+
+Extended the Wave-linked collabtext adoption probe to append a fixture
+conversation, `block.insert`, and `block.replace_body` to EventStore, destroy the
+store object, reopen the database, and verify the event IDs and history hashes
+are unchanged. Two independent Core translators then derive their projection
+actors from the actual stored event IDs, generate identical operation bytes,
+and fresh engines replay the operations to the same body. The focused test
+passes against the relocated installed candidate.
+
+This now proves deterministic conversion from a durable old-log fixture, but
+does not route production projection through `Document`. The actor derivation
+still needs collision/domain rules and a cross-version stability contract; the
+candidate still lacks the typed void marker and a durable CTBO reader promise.
+T-406 remains active and no delta event is authorized by this experiment.
