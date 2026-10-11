@@ -13,6 +13,7 @@
 #include "wave/Inverter.h"
 #include "wave/LocalTransport.h"
 #include "wave/Schema.h"
+#include "wave/WholeDocumentDocument.h"
 
 // T-006 covers the original conformance cases. T-008's restart, isolation,
 // inversion variants and failure-injection regressions live in tst_foundation.
@@ -30,6 +31,27 @@ using namespace Wave;
 
 namespace
 {
+
+class CountingDocument final : public WholeDocumentDocument
+{
+public:
+    using WholeDocumentDocument::WholeDocumentDocument;
+
+    void createBlock(const BlockId &block, const BlockBody &body, Revision revision) override
+    {
+        ++creates;
+        WholeDocumentDocument::createBlock(block, body, revision);
+    }
+
+    BodyWriteResult setBody(const BlockId &block, Revision revision, const BlockBody &body) override
+    {
+        ++replacements;
+        return WholeDocumentDocument::setBody(block, revision, body);
+    }
+
+    int creates = 0;
+    int replacements = 0;
+};
 
 /// A conversation id in §1.1's shape, derived from a counter so a failing test
 /// names the conversation it failed on.
@@ -299,6 +321,7 @@ private slots:
     void replayIsDeterministic();
     void replayToleratesGapsInSeq();
     void playbackDoesNotMutateLiveProjection();
+    void acceptedBodiesPassThroughDocument();
 
     // Ordering (§1.2, §1.2a)
     void insertAfterPlacesImmediatelyAfter();
@@ -765,6 +788,34 @@ void tst_eventlog::replayIsDeterministic()
     QCOMPARE(a.blocks.size(), b.blocks.size());
     QCOMPARE(a.threads.size(), b.threads.size());
     QCOMPARE(a.participants.size(), b.participants.size());
+}
+
+void tst_eventlog::acceptedBodiesPassThroughDocument()
+{
+    auto document = std::make_unique<CountingDocument>();
+    CountingDocument *observed = document.get();
+    ConversationProjection projection(QSqlDatabase{}, ProjectionState{}, std::move(document));
+
+    const BlockId block = blockFor(1);
+    const Event inserted = makeEvent(m_conversation, m_alice, Seq{1},
+                                     Operation{insertPayload(block, ThreadId{QStringLiteral("root")},
+                                                             std::nullopt, QStringLiteral("first"))});
+    projection.apply(inserted);
+    QCOMPARE(observed->creates, 1);
+    const auto insertedBody = observed->body(block);
+    QVERIFY2(insertedBody.has_value(), "the Document did not receive the accepted insert");
+    QCOMPARE(insertedBody->toPlainText(), QStringLiteral("first"));
+
+    ReplaceBody replacement;
+    replacement.block = block;
+    replacement.expectedRevision = Revision{1};
+    replacement.body = QStringLiteral("replaced");
+    const Event replaced = makeEvent(m_conversation, m_alice, Seq{2}, Operation{replacement});
+    projection.apply(replaced);
+    QCOMPARE(observed->replacements, 1);
+    const auto body = projection.document().body(block);
+    QVERIFY2(body.has_value(), "the projected Document lost the accepted block");
+    QCOMPARE(body->toPlainText(), QStringLiteral("replaced"));
 }
 
 void tst_eventlog::replayToleratesGapsInSeq()

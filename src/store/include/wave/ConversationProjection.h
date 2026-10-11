@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "wave/Document.h"
 #include "wave/Event.h"
 #include "wave/EventStore.h"
 #include "wave/Operation.h"
@@ -12,6 +13,7 @@
 #include <QSqlDatabase>
 #include <QString>
 
+#include <memory>
 #include <optional>
 
 /// §5's read model, as a value, and the reducer that builds it.
@@ -42,16 +44,17 @@
 /// ## Total, not defensive
 ///
 /// `ConversationProjection` is the mutable carrier: it holds a `ProjectionState`,
-/// optionally owns a connection to materialise into, and knows its own applied
-/// frontier. It is constructible in two forms, and the *only* difference between
-/// them is whether the result is written to disk:
+/// owns a `Document` for body materialization, optionally owns a connection to
+/// materialise the read cache into, and knows its own applied frontier. It is
+/// constructible in two forms, and the difference is whether the structural
+/// result is written to disk:
 ///
 ///   * **live** — folds in place over the real projection tables and keeps
 ///     `appliedSeq()`.
-///   * **throwaway** — folds in place over nothing at all. `StoreConversationSource`
-///     builds one per playback read (T-117), and it is why §9.2's "playback MUST NOT
-///     mutate the live projection" is a property of construction rather than of a
-///     flag somebody has to remember to set.
+///   * **throwaway** — folds and applies bodies to its private `Document`, but
+///     writes no SQL. `StoreConversationSource` builds one per playback read
+///     (T-117), so §9.2's "playback MUST NOT mutate the live projection" is a
+///     property of construction rather than a flag somebody has to remember.
 ///
 ///     It used to say `LocalTransport`, and it was true then: playback arrived at
 ///     the shell as a transport operation, so the transport built the throwaway.
@@ -232,7 +235,9 @@ class ConversationProjection
 public:
     /// A projection that materialises into the projection tables of `database`.
     /// `database` must already have the schema applied.
-    ConversationProjection(QSqlDatabase database, ProjectionState state);
+    ConversationProjection(QSqlDatabase database,
+                           ProjectionState state,
+                           std::unique_ptr<Document> document = {});
 
     ConversationProjection(const ConversationProjection &) = delete;
     ConversationProjection &operator=(const ConversationProjection &) = delete;
@@ -260,6 +265,9 @@ public:
     QString lastError() const { return m_error; }
 
     const ProjectionState &state() const { return m_state; }
+    /// Body content is projected through the neutral document seam. Structure
+    /// remains in `state()` and the SQL manifest tables.
+    const Document &document() const { return *m_document; }
     Seq appliedSeq() const { return m_state.seqHighWater; }
     bool isLive() const { return m_live; }
 
@@ -273,6 +281,8 @@ public:
 
 private:
     ProjectionState applyUnchecked(const Event &event);
+    void applyDocumentEvent(const ProjectionState &before, const Event &event);
+    void rebuildDocument(const ProjectionState &state);
     QString m_error;
     /// Upserts `conversation_state`. One row, whole-row replace, because the fold
     /// owns all three of its columns and a partial update would be a second writer.
@@ -281,6 +291,7 @@ private:
     QSqlDatabase m_database;
     bool m_live = false;
     ProjectionState m_state;
+    std::unique_ptr<Document> m_document;
 };
 
 } // namespace Wave

@@ -314,6 +314,7 @@ private Q_SLOTS:
 
     // --- the properties the boundary promises ---
     void readsProjectionsNotRawEvents();
+    void conversationBodiesComeFromDocumentProjection();
     void producesNoSortKeysAnywhere();
     void unreadComesFromLocalDbNotTheLog();
     void survivesAProjectionRebuild();
@@ -1482,6 +1483,30 @@ void tst_store_source::readsProjectionsNotRawEvents()
     QVERIFY2(view.has_value(), "a conversation is unreadable after its projection was rebuilt");
     QCOMPARE(view->title, QStringLiteral("Roadmap"));
     QCOMPARE(view->threads.first().blocks.size(), 2);
+}
+
+void tst_store_source::conversationBodiesComeFromDocumentProjection()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    QVERIFY(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Roadmap"), 1));
+    const ConversationId id = conversationId(QStringLiteral("a"));
+    const auto initial = fixture.conversationSource().conversation(id);
+    QVERIFY(initial.has_value());
+    QCOMPARE(initial->threads.first().blocks.first().body, QStringLiteral("block 1 of Roadmap"));
+
+    // Corrupt only the redundant SQL body cache while leaving manifest rows and
+    // the canonical log alone. The published body must still come from Document.
+    QSqlQuery corrupt(fixture.localTransport().connection());
+    corrupt.prepare(QStringLiteral("UPDATE block SET body = ? WHERE conversation_id = ? AND block_id = ?"));
+    corrupt.addBindValue(QStringLiteral("bypassed Document"));
+    corrupt.addBindValue(id.value);
+    corrupt.addBindValue(blockId(QStringLiteral("a0")).value);
+    QVERIFY2(corrupt.exec(), qPrintable(corrupt.lastError().text()));
+
+    const auto read = fixture.conversationSource().conversation(id);
+    QVERIFY(read.has_value());
+    QCOMPARE(read->threads.first().blocks.first().body, QStringLiteral("block 1 of Roadmap"));
 }
 
 void tst_store_source::producesNoSortKeysAnywhere()

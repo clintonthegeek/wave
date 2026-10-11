@@ -2790,3 +2790,26 @@ format goldens and version negotiation now meet T-406's acceptance clause. The
 full Wave dev suite passed 13/13, including the loopback wire and optimistic
 integration targets. T-406 is complete; production allocator, host admission,
 Document projection and reply-pin work remains in the ordered Stage-4 tasks.
+
+## 2026-10-11 — T-407 puts `Document` on the production projection path
+
+The neutral `Document` was a test-only seam even though it is the intended
+boundary for replacing whole-body storage with shared text. T-407 made that
+boundary real in the server's projection, client cache ingestion, replay rebuild
+and historical cuts. `ConversationProjection` owns a document implementation;
+accepted inserts call `createBlock`, accepted body replacements call
+`setBody` against the prior projected revision, and a throwaway projection owns
+its own document. This keeps playback isolated by construction.
+
+The structural fold stays pure and retains its existing body fields for current
+SQL cache and conformance comparisons. Those fields are now transitional
+materialization: `StoreConversationSource` reads structural metadata from SQL
+but obtains displayed body text from `Document`. A test corrupts only the SQL
+body cache and proves a read still returns the document body, so a future return
+to direct SQL content reads will fail visibly. SQL failure recovery rebuilds
+the document from the prior state along with restoring the fold.
+
+The existing old-log replay and rebuild checks, two historical playback cuts,
+server/client socket and optimistic tests, and all 13 CTest targets passed.
+This completes T-407 and lets T-408 pin the installed engine and prove reader
+compatibility before any durable delta write is considered.

@@ -46,15 +46,14 @@ const QByteArray kParticipantsQuery = QByteArrayLiteral(
     "WHERE left_seq IS NULL AND conversation_id IN (%1)\n"
     "ORDER BY conversation_id, joined_seq, actor COLLATE BINARY ASC");
 
-/// Blocks for one conversation, in manifest order.
+/// Manifest metadata for blocks of one conversation, in manifest order. Body
+/// content comes from the neutral `Document` projection.
 ///
-/// Schema §3.2's `thread_order` view plus `body`, which the view does not carry —
-/// the view was specified as an ordering device, not a content one. The ordering
-/// is spelled out here rather than taken from the view so the ORDER BY that
+/// The ordering is spelled out here rather than taken from the view so the ORDER BY that
 /// §1.2 calls a total order is visible at the call site, and so there is no
 /// question of which index SQLite chose.
 const QByteArray kBlocksQuery = QByteArrayLiteral(
-    "SELECT block_id, thread_id, body, author, revision, deleted, created_seq, last_changed_seq\n"
+    "SELECT block_id, thread_id, author, revision, deleted, created_seq, last_changed_seq\n"
     "FROM block WHERE conversation_id = ?1\n"
     "ORDER BY thread_id, sort_key, block_id COLLATE BINARY ASC");
 
@@ -249,16 +248,18 @@ struct BlockRow
     bool deleted = false;
 };
 
-/// The ordered thread and block rows for one conversation, read from the live projection tables.
+/// The ordered thread and block metadata for one conversation, read from the live
+/// structural projection tables. Body text comes from `document`.
 ///
 /// SQL rather than the in-memory `ProjectionState`, on purpose. `AGENTS.md`'s "every table here
 /// is a cache over replay" and `tst_store_source`'s `readsProjectionsNotRawEvents` both insist
-/// the read side answers *from the projection*, and reading the state would make the fast path
+/// the read side answers from projections, and reading the state would make the fast path
 /// and the shipped path the same path by accident. T-117's playback folds in memory for a
 /// different reason — it is asking about a moment no projection row describes — and says so
 /// where it does it.
 bool readProjectionRows(QSqlDatabase &db,
                         const ConversationId &id,
+                        const Document &document,
                         QList<ThreadRow> &threads,
                         QList<BlockRow> &blocks,
                         QString &error)
@@ -293,10 +294,16 @@ bool readProjectionRows(QSqlDatabase &db,
         BlockRow block;
         block.id = blockQuery.value(0).toString();
         block.threadId = blockQuery.value(1).toString();
-        block.body = blockQuery.value(2).toString();
-        block.author = blockQuery.value(3).toString();
-        block.revision = Revision{blockQuery.value(4).toLongLong()};
-        block.deleted = blockQuery.value(5).toInt() != 0;
+        const auto projectedBody = document.body(BlockId{block.id});
+        if (!projectedBody.has_value()) {
+            error = QStringLiteral("document projection is missing block %1 in conversation %2")
+                        .arg(block.id, id.value);
+            return false;
+        }
+        block.body = projectedBody->toPlainText();
+        block.author = blockQuery.value(2).toString();
+        block.revision = Revision{blockQuery.value(3).toLongLong()};
+        block.deleted = blockQuery.value(4).toInt() != 0;
 
         if (!threadIndex.contains(block.threadId)) {
             // A block naming a thread row that does not exist. §1.4's foreign keys should make
@@ -777,7 +784,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
 
     QList<ThreadRow> threadRows;
     QList<BlockRow> blockRows;
-    if (!readProjectionRows(db, id, threadRows, blockRows, m_error))
+    if (!readProjectionRows(db, id, projection.document(), threadRows, blockRows, m_error))
         return std::nullopt;
 
     if (!assembleView(state, threadRows, blockRows, view, m_error))
@@ -908,7 +915,13 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
             BlockRow row;
             row.id = blockId.value;
             row.threadId = thread.id;
-            row.body = block->body;
+            const auto body = replayed.document().body(blockId);
+            if (!body.has_value()) {
+                m_error = QStringLiteral("document playback is missing block %1 in conversation %2")
+                              .arg(blockId.value, id.value);
+                return std::nullopt;
+            }
+            row.body = body->toPlainText();
             row.author = block->author.address;
             row.revision = block->revision;
             row.deleted = block->deleted;

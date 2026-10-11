@@ -5,9 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–3 passed; T-406's protocol and compatibility specification gate is complete. There is no userbase or install base to preserve, so pre-adoption alpha store/package compatibility is out of scope; the pinned adoption candidate starts the retained-reader contract.
-The installed consumer and Python vectors verify mixed v1/v2 event history and a first-reply event that carries marker update and reply creation together. T-407 is next: route `Document` through production append, ingest, rebuild and playback; durable producers and host reply pinning follow in T-408/T-401/T-404.
-See the [T-406 integration plan](plans/2026-10-10-t406-collabtext-integration.md), [candidate report](reference-notes/reports/2026-10-11-collabtext-wave-core-response.md) and [consumer adoption review](plans/2026-10-11-collabtext-consumer-adoption.md); the full suite passed 13/13 and the installed consumer plus Python vectors pass.
+Stages 0–3 passed and T-406's protocol gate is complete; pre-adoption alpha compatibility is out of scope because there is no install base. T-407 now routes live, cached, rebuilt and historical body projections through `Document`, while manifest structure remains in the pure fold; the full 13-target CTest suite passes. **Next: T-408**, to pin the installed engine package and prove its retained readers and durable identity contract; see the [T-407 plan](plans/2026-10-11-t407-document-projection.md).
 
 ## Boundaries that govern the next work
 

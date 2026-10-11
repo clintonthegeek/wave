@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "wave/Bind.h"
 #include "wave/ConversationProjection.h"
+#include "wave/WholeDocumentDocument.h"
 
 #include "wave/Canonical.h"
 #include "wave/OrderKeys.h"
@@ -399,11 +400,15 @@ QList<QByteArray> ConversationProjection::projectionTables()
             QByteArrayLiteral("participant")};
 }
 
-ConversationProjection::ConversationProjection(QSqlDatabase database, ProjectionState state)
+ConversationProjection::ConversationProjection(QSqlDatabase database,
+                                             ProjectionState state,
+                                             std::unique_ptr<Document> document)
     : m_database(std::move(database))
     , m_live(m_database.isValid())
     , m_state(std::move(state))
+    , m_document(document ? std::move(document) : std::make_unique<WholeDocumentDocument>())
 {
+    rebuildDocument(m_state);
 }
 
 ConversationProjection ConversationProjection::throwaway(ProjectionState state)
@@ -434,6 +439,7 @@ ProjectionState ConversationProjection::applyUnchecked(const Event &event)
     const ProjectionState before = m_state;
     m_state = fold(before, event);
     if (!m_live) {
+        applyDocumentEvent(before, event);
         return m_state;
     }
 
@@ -495,7 +501,49 @@ ProjectionState ConversationProjection::applyUnchecked(const Event &event)
              });
 
     writeConversationState();
+    applyDocumentEvent(before, event);
     return m_state;
+}
+
+void ConversationProjection::applyDocumentEvent(const ProjectionState &before, const Event &event)
+{
+    std::visit([this, &before](const auto &payload) {
+        using T = std::decay_t<decltype(payload)>;
+        if constexpr (std::is_same_v<T, InsertBlock>) {
+            m_document->createBlock(payload.block,
+                                    BlockBody::fromNodes(payload.bodyFormat,
+                                        payload.body.isEmpty()
+                                            ? QList<TypedNode>{}
+                                            : QList<TypedNode>{TypedNode{TypedNodeKind::Text,
+                                                                          payload.body,
+                                                                          QString()}}),
+                                    FirstRevision);
+        } else if constexpr (std::is_same_v<T, ReplaceBody>) {
+            const BlockProjection *previous = before.block(payload.block);
+            if (!previous)
+                return;
+            const auto body = BlockBody::fromNodes(payload.bodyFormat,
+                payload.body.isEmpty()
+                    ? QList<TypedNode>{}
+                    : QList<TypedNode>{TypedNode{TypedNodeKind::Text, payload.body, QString()}});
+            const BodyWriteResult result = m_document->setBody(payload.block, previous->revision, body);
+            if (result != BodyWriteResult::Written)
+                throw std::runtime_error("Document rejected an accepted block.replace_body event");
+        }
+    }, event.operation);
+}
+
+void ConversationProjection::rebuildDocument(const ProjectionState &state)
+{
+    m_document->clear();
+    for (auto it = state.blocks.cbegin(); it != state.blocks.cend(); ++it) {
+        const BlockProjection &block = it.value();
+        const auto body = BlockBody::fromNodes(block.bodyFormat,
+            block.body.isEmpty()
+                ? QList<TypedNode>{}
+                : QList<TypedNode>{TypedNode{TypedNodeKind::Text, block.body, QString()}});
+        m_document->createBlock(block.id, body, block.revision);
+    }
 }
 
 ProjectionState ConversationProjection::apply(const Event &event)
@@ -523,6 +571,7 @@ ProjectionState ConversationProjection::applyAll(const QList<Event> &events)
             m_database.rollback();
         }
         m_state = before;
+        rebuildDocument(before);
         m_error = QString::fromUtf8(error.what());
     }
     return m_state;
@@ -562,6 +611,7 @@ bool ConversationProjection::rebuild(const EventStore &store, const Conversation
             checkedExec(query);
         }
         m_state = ProjectionState();
+        m_document->clear();
         for (const auto &event : store.eventsAfter(conversation, NoSeq)) {
             applyUnchecked(event);
         }
@@ -571,6 +621,7 @@ bool ConversationProjection::rebuild(const EventStore &store, const Conversation
     } catch (const std::exception &error) {
         m_database.rollback();
         m_state = before;
+        rebuildDocument(before);
         m_error = QString::fromUtf8(error.what());
         return false;
     }

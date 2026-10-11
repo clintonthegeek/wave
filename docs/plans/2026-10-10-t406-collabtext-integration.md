@@ -1,7 +1,7 @@
 # Stage 4 — integrate shared text without changing what a wave is
 
-**Date:** 2026-10-10; revised 2026-10-11. **Status:** T-406 complete; T-407 is
-next; no durable delta writes are enabled. **Current consumer candidate:**
+**Date:** 2026-10-10; revised 2026-10-11. **Status:** T-406 and T-407 complete;
+T-408 is next; no durable delta writes are enabled. **Current consumer candidate:**
 `collabtext-wave-core-2026-10-11`, SHA
 `ffe9875ee35a525f422eff3c1aaee2841f55d962` (0.2.0-alpha.3, manifest v15).
 **Binds:** ADRs 0005–0011; Wave protocol §§4–10; evolution path §2; Wave storage
@@ -46,13 +46,15 @@ pin moves.
 
 ## Production boundary
 
-Today production `ConversationProjection::fold` writes block bodies as
-`QString`s and `StoreConversationSource` reads them. `WholeDocumentDocument`
-appears only in tests. T-407 must make document application part of server
-admission, client cache ingestion, startup rebuild and historical playback
-before a CRDT adapter is introduced. The structural fold remains pure; the
-document projector is a separate disposable projection. A read is published
-only after both reach the same accepted Wave sequence.
+At the start of T-407, production `ConversationProjection::fold` wrote block
+bodies as `QString`s and `StoreConversationSource` read them;
+`WholeDocumentDocument` appeared only in tests. T-407 now gives each live or
+throwaway `ConversationProjection` an owned neutral `Document`. Accepted insert
+and replacement events update it alongside the still-pure fold; rebuild clears
+and replays it, and historical reads use a private disposable instance. The
+conversation source reads structure from the manifest projection and body text
+from `Document`. SQL body fields remain derived compatibility cache data until
+the engine-adoption task removes that transitional duplication.
 
 ```text
 local editor -> neutral Document edit -> optimistic overlay -> WaveTransport
@@ -116,8 +118,9 @@ admission and live editing.
 ## Work order and release gates
 
 1. **T-406:** complete. Protocol amendment, ADRs and independent fixtures pass.
-2. **T-407:** route whole-body `Document` through append, ingest, rebuild and
-   playback; rerun the existing two-client and two-cut history gates.
+2. **T-407:** complete. Production append, ingest, rebuild and playback route
+   whole-body content through `Document`; old-log, two-cut history and two-client
+   gates pass.
 3. **T-408:** pin installed Core behind an adapter, prove literal readers,
    operation versions, old-log conversion, producer scope/counters and two
    independent consumers.

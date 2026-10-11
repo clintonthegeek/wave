@@ -199,11 +199,17 @@ class Foundation : public QObject
         QVERIFY2(projection.lastError().contains(QStringLiteral("injected cache failure")),
                  "failure must carry SQL diagnosis");
         QCOMPARE(projection.state(), before);
+        const auto rolledBackBody = projection.document().body(block(1));
+        QVERIFY2(rolledBackBody.has_value(), "SQL rollback lost the projected document block");
+        QCOMPARE(rolledBackBody->toPlainText(), before.block(block(1))->body);
         QCOMPARE(count(QStringLiteral("block")), 3);
         sql(QStringLiteral("DROP TRIGGER reject_projection"));
         const auto &recovered = transport->projectionFor(conversation(1));
         QVERIFY2(recovered.lastError().isEmpty(), qPrintable(recovered.lastError()));
         QCOMPARE(recovered.state(), before);
+        const auto recoveredBody = recovered.document().body(block(1));
+        QVERIFY2(recoveredBody.has_value(), "rebuild lost the projected document block");
+        QCOMPARE(recoveredBody->toPlainText(), before.block(block(1))->body);
     }
     void committedWriteSurvivesProjectionFailure()
     {
@@ -221,6 +227,9 @@ class Foundation : public QObject
         auto &projection = transport->projectionFor(conversation(1));
         QVERIFY2(projection.lastError().isEmpty(), qPrintable(projection.lastError()));
         QCOMPARE(projection.state().block(block(1))->body, QStringLiteral("durable"));
+        const auto projectedBody = projection.document().body(block(1));
+        QVERIFY2(projectedBody.has_value(), "recovered cache lost the document body");
+        QCOMPARE(projectedBody->toPlainText(), QStringLiteral("durable"));
     }
     void receiptSqlFailureDoesNotCommitAndRemainsRetryable()
     {

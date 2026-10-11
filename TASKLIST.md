@@ -546,7 +546,7 @@ event counts were inspected; see the stage-3 plan's completion footer.
   full Wave suite passed 13/13. Pre-adoption alpha stores/packages have no
   migration contract. Production allocator, admission, projection and pin
   tests remain in T-407/T-408/T-401/T-404.
-- [ ] **T-407 — Put `Document` on the real projection path.**
+- [x] **T-407 — Put `Document` on the real projection path.**
   `WholeDocumentDocument` currently appears only in tests. Make the server,
   client cache, rebuild and historical cut apply bodies through the neutral
   `Document` path while retaining the pure structural fold and disposable read
@@ -554,6 +554,11 @@ event counts were inspected; see the stage-3 plan's completion footer.
   *Done when:* the existing stage-2 two-client gate, old-log replay and two
   playback cuts behave identically, and a test fails if the production path
   bypasses `Document`. *Blocks:* T-401.
+  Implementation: [T-407 plan](docs/plans/2026-10-11-t407-document-projection.md).
+  Evidence: accepted insert/replacement events use the owned document projector;
+  source reads obtain body text from it; SQL rollback restores it; old-log rebuild,
+  two historical cuts, the two-client socket/optimistic gates and all 13 CTest
+  targets pass.
 - [ ] **T-408 — Pin the engine package and archival reader.**
   Use installed `CollabText::Core` behind an adapter target, with no private
   headers. Prove a retained reader or supported translation for every operation
