@@ -6,7 +6,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 ## Current focus
 
 Stages 0–3 passed; T-406 remains the Stage 4 gate. The current collabtext candidate’s marker and stable legacy-projection probes pass; ADR 0010 and the protocol amendment specify delta envelopes, atomic inline-reply creation, revision effects, replacement conversion and version boundaries, with independent event-envelope consumers and v1-only wire negotiation passing.
-First-reply event projection, producer namespace/counter proof and cross-version marker-reader fixtures remain before T-406 can close; T-407/T-408 production gates remain open. See the [T-406 integration plan](plans/2026-10-10-t406-collabtext-integration.md), [candidate report](reference-notes/reports/2026-10-11-collabtext-wave-core-response.md) and [consumer adoption review](plans/2026-10-11-collabtext-consumer-adoption.md); the full suite passed 13/13 and the installed protocol consumer plus Python vectors pass.
+First-reply event projection, producer namespace/counter proof and an older-package/newer-reader matrix remain before T-406 can close; literal CTBO/0003 and CTPT/2 candidate goldens now pass. T-407/T-408 production gates remain open. See the [T-406 integration plan](plans/2026-10-10-t406-collabtext-integration.md), [candidate report](reference-notes/reports/2026-10-11-collabtext-wave-core-response.md) and [consumer adoption review](plans/2026-10-11-collabtext-consumer-adoption.md); the full suite passed 13/13 and the installed protocol consumer plus Python vectors pass.
 
 ## Boundaries that govern the next work
 

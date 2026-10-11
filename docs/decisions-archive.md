@@ -2746,5 +2746,13 @@ delta without a Wave engine type.
 
 The fixture does not model `reply.action=create`, so it does not prove marker
 and thread atomicity, host admission, producer persistence, or a cross-version
-CTBO/0003 reader. Those T-406 checks remain open; no durable Wave delta write is
-enabled.
+reader. Those T-406 checks remain open; no durable Wave delta write is enabled.
+
+## 2026-10-11 — T-406: freeze marker and position wire bytes
+
+The installed public consumer now checks literal CTBO/0003 marker-operation
+bytes and a literal CTPT/2 token against the current candidate, then decodes the
+frozen CTBO frame and applies it to a second replica. This complements the
+existing CTBO/0002 archive fixture and makes the exact marker writer output
+reviewable. It is candidate-bound evidence: an older-package/newer-reader test
+is still required before claiming the retained-reader matrix.

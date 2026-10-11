@@ -22,9 +22,11 @@ v15. Exact commands and the companion EventStore probe are in
 [`../../docs/reference-notes/reports/2026-10-11-collabtext-wave-core-response.md`](../../docs/reference-notes/reports/2026-10-11-collabtext-wave-core-response.md).
 
 The installed consumer checks marker insertion/removal/compensation, Unicode
-coordinates, CTPT round-trip, literal CTBO/0002 reader bytes, and a literal
-`block.apply_delta` event: it validates the envelope/hash chain and replays its
-opaque update to two fresh scoped consumers. The Wave-linked probe checks two
-stable legacy translators against a reopened EventStore and unchanged event
-IDs/history hashes. These remain test consumers, not production `Document`
-integration, first-reply atomicity, or cross-version upgrade evidence.
+coordinates, a literal CTPT/2 golden, CTBO/0003 marker and CTBO/0002 archive
+bytes, and a literal `block.apply_delta` event: it validates the envelope/hash
+chain and replays its opaque update to two fresh scoped consumers. The Wave-linked
+probe checks two stable legacy translators against a reopened EventStore and
+unchanged event IDs/history hashes. The delta fixture follows a frozen two-event
+v1 conversation and block-insert prefix. These remain test consumers, not
+production `Document` integration, first-reply atomicity, or an older-package/
+newer-reader matrix.

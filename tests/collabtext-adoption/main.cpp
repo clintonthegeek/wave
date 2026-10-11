@@ -190,9 +190,17 @@ bool checkTypedMarkerSurvivesTextReplacementAndDetachesByIdentity()
         ? decode_position_as<TextMarker>(encodedToken.value())
         : Result<TextMarker>(encodedToken.error());
     if (!expect(markerToken.ok(), "typed marker token must survive its binary codec")) return false;
+    constexpr std::string_view markerPositionHex =
+        "43545054000205000016776176652d743330352d636f6e766572736174696f6e000f776176652d743330352d626c6f636b00000000000000010800000000000000000000000000000000000000000000050001080000000000000000000000000000000000000000000006";
+    if (!expect(QByteArray::fromStdString(encodedToken.value()).toHex().toStdString() == markerPositionHex,
+                "Wave's literal CTPT/2 archive fixture must remain byte-stable")) return false;
     auto markerOperation = Crdt::encode_operation(inserted.value().operation);
+    constexpr std::string_view markerOperationFixture =
+        "CTBO0003:{\"t\":\"e\",\"ts\":[\"08000000000000000000000000000000\",\"0000000000000006\"],\"v\":{\"08000000000000000000000000000000\":\"0000000000000004\"},\"a\":[\"0000000000000005\",\"0000000000000002\"],\"marker\":\"0000000000000001\",\"did\":[\"08000000000000000000000000000000\",\"0000000000000006\"],\"r\":[],\"nt\":[],\"if\":[{\"o\":[\"08000000000000000000000000000000\",\"0000000000000005\"],\"k\":{\"p\":[\"08000000000000000000000000000000\",\"0000000000000003\"],\"s\":\"0000000000000000\",\"r\":[\"08000000000000000000000000000000\",\"0000000000000003\"]},\"c\":\"\",\"n\":\"0000000000000001\",\"m\":\"0000000000000001\"}],\"dr\":[]}";
+    if (!expect(markerOperation.ok() && markerOperation.value() == markerOperationFixture,
+                "Wave's literal CTBO/0003 marker fixture must remain byte-stable")) return false;
     auto decodedMarkerOperation = markerOperation.ok()
-        ? Crdt::decode_operation(markerOperation.value())
+        ? Crdt::decode_operation(std::string(markerOperationFixture))
         : Result<Crdt::Operation>(markerOperation.error());
     if (!expect(decodedMarkerOperation.ok(), "typed marker operation must round-trip CTBO")) return false;
     if (!expect(peer->apply_remote(decodedMarkerOperation.value()).kind() == ApplyOutcomeKind::applied,

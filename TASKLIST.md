@@ -548,7 +548,9 @@ event counts were inspected; see the stage-3 plan's completion footer.
   probe uses a single stable projection actor and deterministic prefix replay,
   never event IDs as actors. Both focused probes pass. This does not yet exercise the
   production `Document` projection, first-reply marker/thread transaction,
-  CTBO/0002 upgrade-reader path across package versions. ADR 0010 and protocol
+  CTBO/0002 upgrade-reader path across package versions. Literal CTBO/0003
+  marker-operation and CTPT/2 token goldens now pass in the installed consumer;
+  a cross-version package matrix remains open. ADR 0010 and protocol
   §§4.9–10.1 now bind delta admission,
   invertibility, revisions, replacement conversion, identity, reply atomicity
   and fallback negotiation. Independent protocol fixtures now include a Python
