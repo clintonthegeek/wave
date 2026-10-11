@@ -11,6 +11,7 @@
 #include <QSqlQuery>
 
 #include <atomic>
+#include <stdexcept>
 #include <algorithm>
 
 namespace Wave
@@ -96,6 +97,23 @@ EventStore::EventStore(QString databasePath)
     : m_path(std::move(databasePath))
     , m_connectionName(uniqueConnectionName())
 {
+}
+
+void EventStore::setDocumentFactory(DocumentFactory factory)
+{
+    if (m_open)
+        throw std::logic_error("Document factory must be set before EventStore::open");
+    m_documentFactory = std::move(factory);
+}
+
+std::unique_ptr<Document> EventStore::createDocument(const ConversationId &conversation) const
+{
+    if (!m_documentFactory)
+        return {};
+    auto document = m_documentFactory(conversation);
+    if (!document)
+        throw std::logic_error("configured Document factory returned no implementation");
+    return document;
 }
 
 EventStore::~EventStore()
@@ -197,7 +215,7 @@ std::optional<Failed> EventStore::open()
     m_open = true;
     // Startup recovery is independent of whatever caches survived a crash.
     for (const auto &conversation : conversations()) {
-        ConversationProjection projection(db, {});
+        ConversationProjection projection(db, {}, createDocument(conversation));
         if (!projection.rebuild(*this, conversation)) {
             m_open = false;
             return Failed{QStringLiteral("cannot recover projection: %1").arg(projection.lastError()), false};

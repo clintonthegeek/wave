@@ -135,7 +135,7 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
         // stamps its own into `recorded_at` at append.
         event.seq = Seq{working.seqHighWater.value + 1};
         staged.append(event);
-        working = ConversationProjection::throwaway(working).apply(event);
+        working = ConversationProjection::throwaway(working, m_store.createDocument(batch.conversation)).apply(event);
     }
 
     // §7.1: commit all-or-nothing. Anything short of every-operation-applied

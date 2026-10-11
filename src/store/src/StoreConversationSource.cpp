@@ -851,7 +851,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
     // a third branch is added later.
     const Seq cut = upTo.value < visible->value ? upTo : *visible;
 
-    ConversationProjection replayed(QSqlDatabase{}, ProjectionState{});
+    ConversationProjection replayed(QSqlDatabase{}, ProjectionState{}, m_store.createDocument(id));
     replayed.applyAll(m_store.eventsUpTo(id, cut));
 
     const ProjectionState &state = replayed.state();

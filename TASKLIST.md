@@ -574,21 +574,31 @@ event counts were inspected; see the stage-3 plan's completion footer.
   translation survives EventStore reopen; SQLite producer scope, restart,
   concurrency and exhaustion tests pass; opt-in 15/15 and default-off 13/13
   CTest suites pass.
-- [ ] **T-401 — `Document` backed by `collabtext`.**
+- [x] **T-401 — `Document` backed by `collabtext`.** **Done 2026-10-11.**
   One public text-engine facade per block, inside a Wave-owned adapter. Keep
   block order and threading in the manifest. The adapter materializes bodies
   for `ConversationSource`, runs in a disposable playback projection, maps
-  typed apply outcomes, and performs the T-406 host-defined conversion of
-  accepted `ReplaceBody` events.
-  *Done when:* old logs and mixed old/new event prefixes give identical visible
-  bodies on server, client cache and playback, with unchanged old event hashes.
+  typed apply outcomes, and retains deterministic conversion for old
+  `ReplaceBody` history. T-403 converts new accepted replacements once and
+  records their exact update bytes.
+  *Done when:* reopened Wave 0.1 logs retain event ids/hashes and produce the
+  same visible bodies in server projection, client cache and playback; local
+  UTF-16 edits return opaque updates and accepted update results are typed
+  through `Document`. *Blocks:* T-403.
+  Evidence: EventStore restart, cache head, ConversationSource head/playback and
+  disposable cuts use separate CollabText documents with unchanged event ids and
+  hashes. Local UTF-16 edits, applied/duplicate/deferred/rejected/unsupported
+  outcomes, malformed wrappers and stable legacy replacements pass; opt-in 16/16,
+  default-off 13/13, release build and offscreen application smoke pass.
 - [-] **T-402 — Block order as `IdList`.** Cancelled by ADR 0006: the manifest
   owns order; concurrent body editing does not require a structural CRDT.
 - [ ] **T-403 — Admit and render block text deltas.**
   Implement the neutral local edit path, optimistic overlay, host ACL and trial
   apply, canonical append, wire relay, cache fold and typed failure handling.
-  Use collabtext's public `CrdtEngine`, not private `Buffer` headers. A deferred
-  or rejected engine operation is never acknowledged as an accepted Wave event.
+  Convert an accepted `ReplaceBody` into one durable update and store its exact
+  bytes in the canonical event. Use collabtext's public `CrdtEngine`, not
+  private `Buffer` headers. A deferred or rejected engine operation is never
+  acknowledged as an accepted Wave event.
   *Done when:* two online clients edit one block through the real window, each
   sees their own edit immediately, and the host and both caches converge.
 - [ ] **T-404 — Put reply marker identities inside blocks.**

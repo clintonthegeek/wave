@@ -12,6 +12,9 @@
 #include "wave/server/ConversationRegistry.h"
 #include "wave/server/SocketServer.h"
 #include "wave/server/UserStore.h"
+#ifdef WAVE_ENABLE_COLLABTEXT_ADAPTER
+#include "wave/collabtext/CollabTextDocument.h"
+#endif
 
 #include <QCoreApplication>
 #include <QDir>
@@ -85,6 +88,11 @@ int main(int argc, char **argv)
     // owns it from here: this is the process whose writes are canonical, and the client's
     // copy becomes a cache.
     Wave::EventStore store(QDir(path).filePath(QStringLiteral("wave.db")));
+#ifdef WAVE_ENABLE_COLLABTEXT_ADAPTER
+    store.setDocumentFactory([](const Wave::ConversationId &conversation) {
+        return std::make_unique<Wave::CollabTextAdapter::CollabTextDocument>(conversation, 1);
+    });
+#endif
     if (const auto failure = store.open()) {
         out << "cannot open the log: " << failure->reason << "\n";
         return 1;

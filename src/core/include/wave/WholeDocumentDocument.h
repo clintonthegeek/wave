@@ -40,6 +40,12 @@ public:
     BodyWriteResult setBody(const BlockId &block,
                                   Revision expectedRevision,
                                   const BlockBody &body) override;
+    DocumentUpdateResult createTextUpdate(const BlockId &block,
+                                          qsizetype start,
+                                          qsizetype removeLength,
+                                          const QString &insertText) override;
+    DocumentUpdateResult applyAcceptedUpdate(const BlockId &block,
+                                             const QByteArray &update) override;
 
     Position anchorAt(const BlockId &block, qsizetype offset, AnchorAffinity affinity) override;
     AnchorResolution resolveAnchor(const BlockId &block, const Position &position) const override;

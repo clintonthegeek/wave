@@ -158,6 +158,14 @@ public:
     {
         return BodyWriteResult::BlockMissing;
     }
+    DocumentUpdateResult createTextUpdate(const BlockId &, qsizetype, qsizetype, const QString &) override
+    {
+        return {DocumentUpdateStatus::Unsupported, {}, QStringLiteral("mock has no text engine")};
+    }
+    DocumentUpdateResult applyAcceptedUpdate(const BlockId &, const QByteArray &) override
+    {
+        return {DocumentUpdateStatus::Unsupported, {}, QStringLiteral("mock has no text engine")};
+    }
     Position anchorAt(const BlockId &, qsizetype, AnchorAffinity) override { return Position::null(); }
     AnchorResolution resolveAnchor(const BlockId &, const Position &) const override { return ResolvedOffset{0}; }
 };

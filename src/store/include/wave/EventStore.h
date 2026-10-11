@@ -2,6 +2,7 @@
 #pragma once
 
 #include "wave/Canonical.h"
+#include "wave/Document.h"
 #include "wave/Event.h"
 #include "wave/Operation.h"
 #include "wave/Refusal.h"
@@ -11,6 +12,8 @@
 #include <QSqlDatabase>
 #include <QString>
 
+#include <functional>
+#include <memory>
 #include <optional>
 
 namespace Wave
@@ -110,6 +113,8 @@ struct BatchAppend
 class EventStore
 {
 public:
+    using DocumentFactory = std::function<std::unique_ptr<Document>(const ConversationId &)>;
+
     explicit EventStore(QString databasePath);
     ~EventStore();
 
@@ -119,6 +124,11 @@ public:
     /// Opens/upgrades wave.db and recovers all disposable projections from verified
     /// history. Existing canonical bytes are preserved. Empty on success.
     std::optional<Failed> open();
+
+    /// Construction policy for body projections. Set before `open`; the store
+    /// owns only the factory, while every projection owns its fresh Document.
+    void setDocumentFactory(DocumentFactory factory);
+    std::unique_ptr<Document> createDocument(const ConversationId &conversation) const;
 
     bool isOpen() const;
     QString path() const { return m_path; }
@@ -282,6 +292,7 @@ private:
 
     QString m_path;
     QString m_connectionName;
+    DocumentFactory m_documentFactory;
     bool m_open = false;
 };
 

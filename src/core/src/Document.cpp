@@ -68,6 +68,8 @@ QString bodyWriteResultId(BodyWriteResult result)
         return QStringLiteral("block-missing");
     case BodyWriteResult::BlockDeleted:
         return QStringLiteral("block-deleted");
+    case BodyWriteResult::UnsupportedFormat:
+        return QStringLiteral("unsupported-format");
     }
     return QStringLiteral("written");
 }

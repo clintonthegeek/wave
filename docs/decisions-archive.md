@@ -2836,3 +2836,27 @@ targets, including socket and optimistic loopback gates; a separate default-off
 build passed all 13 standard targets. T-408 is complete. T-401 now replaces the
 production whole-body `Document` implementation behind the same seam; durable
 delta admission remains gated by T-403.
+
+## 2026-10-11 — T-401 puts the pinned engine behind `Document`
+
+ADR 0013 binds the missing Wave-only local-edit and accepted-update methods
+before the adapter uses them. `Document` returns only Wave statuses and complete
+`wdlt1` bytes; the baseline whole-body implementation reports `Unsupported`.
+CollabText operation, allocator and engine types remain in the opt-in adapter.
+
+`CollabTextDocument` maintains a deterministic per-block projection for replay
+and rebuild. Local writes reconstruct an isolated writer from the accepted
+prefix using Wave's durable per-stream allocator, apply the edit optimistically
+to the document, and return the encoded update. Accepted updates retain
+canonical order; causal deferral is typed, retained and resolved when its
+prerequisite arrives. Existing whole-body history continues through the
+versioned deterministic projector.
+
+EventStore recovery, live cache projection, LocalTransport trial construction
+and ConversationSource playback can receive separate Documents from one
+factory. The application uses that factory only in the opt-in adapter build;
+the normal build does not find CollabText. Event ids and history hashes survived
+restart. The opt-in suite passed 16/16, the clean default-off suite 13/13, the
+release preset built, and the real opt-in app passed its offscreen startup smoke.
+T-401 is complete; canonical delta admission, transport relay and two-client
+convergence remain T-403/T-405.

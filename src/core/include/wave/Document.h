@@ -6,6 +6,7 @@
 
 #include <QList>
 #include <QObject>
+#include <QByteArray>
 #include <QString>
 
 #include <optional>
@@ -94,6 +95,27 @@ enum class BodyWriteResult : std::uint8_t {
     RevisionMismatch, // §4.6: `expected_revision` is no longer current
     BlockMissing,
     BlockDeleted,
+    UnsupportedFormat,
+};
+
+/// Engine-neutral result for local and accepted shared-text operations (ADR 0013).
+enum class DocumentUpdateStatus : std::uint8_t {
+    Applied,
+    Duplicate,
+    Deferred,
+    Rejected,
+    ResourceLimited,
+    Unsupported,
+    BlockMissing,
+};
+
+struct DocumentUpdateResult
+{
+    DocumentUpdateStatus status;
+    /// Complete Wave `wdlt1:` wrapper, present only when a local update was
+    /// applied and must be published or when a caller is relaying accepted bytes.
+    QByteArray update;
+    QString detail;
 };
 
 QString bodyWriteResultId(BodyWriteResult result);
@@ -179,8 +201,21 @@ public:
     /// Deliberately whole-body even after the CRDT arrives: §10 keeps
     /// `block.replace_body` forever as a compatibility operation, so this method
     /// does not become a delta entry point. Stage-4 edits require an
-    /// engine-neutral capability amendment under T-406; never bypass this seam.
+    /// engine-neutral capability defined by ADR 0013; never bypass this seam.
     virtual BodyWriteResult setBody(const BlockId &block, Revision expectedRevision, const BlockBody &body) = 0;
+
+    /// Applies a local UTF-16 text edit immediately and returns the exact
+    /// versioned Wave update that must be published. Formatting is a separate
+    /// typed capability and remains T-409.
+    virtual DocumentUpdateResult createTextUpdate(const BlockId &block,
+                                                  qsizetype start,
+                                                  qsizetype removeLength,
+                                                  const QString &insertText) = 0;
+
+    /// Applies one accepted Wave update to this projection. The input bytes
+    /// are opaque above this seam and must be retained exactly by the caller.
+    virtual DocumentUpdateResult applyAcceptedUpdate(const BlockId &block,
+                                                     const QByteArray &update) = 0;
 
     /// Takes an editor offset in `block` and returns a stable address for it.
     ///

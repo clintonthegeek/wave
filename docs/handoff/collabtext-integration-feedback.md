@@ -118,7 +118,7 @@ cmake --build /tmp/wave-ct-probe -j 10
 ctest --test-dir /tmp/wave-ct-probe --output-on-failure
 
 cmake -S . -B /tmp/wave-t406-probe -DWAVE_DEV_BUILD=ON -DBUILD_TESTING=ON \
-  -DWAVE_ENABLE_COLLABTEXT_ADOPTION_PROBES=ON \
+  -DWAVE_ENABLE_COLLABTEXT_ADAPTER=ON \
   -DCMAKE_PREFIX_PATH="$CT_PREFIX" -DCMAKE_BUILD_TYPE=Release
 cmake --build /tmp/wave-t406-probe --target tst_collabtext_adoption -j 10
 ctest --test-dir /tmp/wave-t406-probe -R '^tst_collabtext_adoption$' --output-on-failure

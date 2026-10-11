@@ -243,7 +243,8 @@ public:
     ConversationProjection &operator=(const ConversationProjection &) = delete;
 
     /// A throwaway over `state`: folds, and never writes. This is §9.2's playback.
-    static ConversationProjection throwaway(ProjectionState state = {});
+    static ConversationProjection throwaway(ProjectionState state = {},
+                                             std::unique_ptr<Document> document = {});
 
     /// Builds a throwaway by folding the log of `conversation` in `store` up to and
     /// including `toSeq`. Never touches `store`'s tables and never touches any

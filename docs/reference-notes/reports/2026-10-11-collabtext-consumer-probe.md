@@ -22,7 +22,7 @@ passed. A second opt-in Wave-linked test now exercises the actual
 
 ```sh
 cmake -S . -B /tmp/wave-t406-eventid -DWAVE_DEV_BUILD=ON -DBUILD_TESTING=ON \
-  -DWAVE_ENABLE_COLLABTEXT_ADOPTION_PROBES=ON \
+  -DWAVE_ENABLE_COLLABTEXT_ADAPTER=ON \
   -DCMAKE_PREFIX_PATH=/tmp/collabtext-adoption-tag-live-20261011/prefix-b \
   -DCMAKE_BUILD_TYPE=Release
 cmake --build /tmp/wave-t406-eventid --target tst_collabtext_adoption -j 10

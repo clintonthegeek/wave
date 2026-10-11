@@ -15,6 +15,10 @@
 #include "wave/LocalTransport.h"
 #include "wave/LogCache.h"
 #include "wave/StoreConversationSource.h"
+#ifdef WAVE_ENABLE_COLLABTEXT_ADAPTER
+#include "wave/collabtext/CollabTextDocument.h"
+#include "wave/collabtext/DurableIdentityAllocator.h"
+#endif
 #include "wave/shell/ShellWindow.h"
 #include "wave/wire/WebSocketTransport.h"
 
@@ -42,6 +46,43 @@ QString componentName()
     return QStringLiteral("wave");
 #endif
 }
+
+#ifdef WAVE_ENABLE_COLLABTEXT_ADAPTER
+Wave::CollabTextAdapter::WriterIdentityFactory writerIdentityFactory(Wave::LocalStore &localState)
+{
+    return [&localState](const Wave::ConversationId &conversation,
+                         const Wave::BlockId &block,
+                         std::uint64_t epoch) -> CollabText::Crdt::SharedIdentityAllocator {
+        const Wave::DocumentStream stream{conversation, block, Wave::DocumentPrimitive::Text,
+                                          static_cast<qint64>(epoch)};
+        auto identityResult = localState.documentProducerIdentity(stream);
+        const auto *identity = std::get_if<Wave::DocumentProducerIdentity>(&identityResult);
+        if (!identity)
+            return {};
+        const QByteArray actorId = identity->actorId;
+        const auto nextCounter = identity->nextCounter;
+        auto reserve = [&localState, stream, actorId](std::uint64_t count)
+            -> Wave::CollabTextAdapter::DurableReserveResult {
+            auto result = localState.reserveDocumentProducer(stream, count);
+            if (const auto *range = std::get_if<Wave::ProducerReservation>(&result))
+                return Wave::CollabTextAdapter::DurableCounterRange{range->actorId,
+                                                                    range->firstCounter,
+                                                                    range->count};
+            return Wave::CollabTextAdapter::DurableAllocatorFailure{
+                std::get<Wave::Failed>(result).reason};
+        };
+        auto observe = [&localState, stream, actorId](std::uint64_t counter) -> std::optional<QString> {
+            if (const auto failure = localState.observeDocumentProducerCounter(stream, actorId, counter))
+                return failure->reason;
+            return std::nullopt;
+        };
+        QString error;
+        auto allocator = Wave::CollabTextAdapter::DurableIdentityAllocator::create(
+            actorId, nextCounter, std::move(reserve), std::move(observe), error);
+        return allocator;
+    };
+}
+#endif
 
 QString displayName()
 {
@@ -186,11 +227,6 @@ int main(int argc, char *argv[])
     const QString dataPath = dataDirectory();
 
     Wave::EventStore store(QDir(dataPath).filePath(QStringLiteral("wave.db")));
-    if (const auto failure = store.open()) {
-        qCritical().noquote() << i18n("Cannot open the wave database: %1", failure->reason);
-        return 3;
-    }
-
     // `local.db` is read state and the snapshot cache. It is a separate file because
     // §6 says read state is strictly local and never in the log — and it takes the
     // *directory* rather than a path so it cannot be paired with another
@@ -199,6 +235,17 @@ int main(int argc, char *argv[])
     if (const auto failure = localState.open()) {
         qCritical().noquote() << i18n("Cannot open local state: %1", failure->reason);
         return 4;
+    }
+
+#ifdef WAVE_ENABLE_COLLABTEXT_ADAPTER
+    const auto writerIdentity = writerIdentityFactory(localState);
+    store.setDocumentFactory([writerIdentity](const Wave::ConversationId &conversation) {
+        return std::make_unique<Wave::CollabTextAdapter::CollabTextDocument>(conversation, 1, writerIdentity);
+    });
+#endif
+    if (const auto failure = store.open()) {
+        qCritical().noquote() << i18n("Cannot open the wave database: %1", failure->reason);
+        return 3;
     }
 
     // T-204: **the transport is a choice, and the choice lives here.** Everything below this

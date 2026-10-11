@@ -411,9 +411,10 @@ ConversationProjection::ConversationProjection(QSqlDatabase database,
     rebuildDocument(m_state);
 }
 
-ConversationProjection ConversationProjection::throwaway(ProjectionState state)
+ConversationProjection ConversationProjection::throwaway(ProjectionState state,
+                                                           std::unique_ptr<Document> document)
 {
-    return ConversationProjection(QSqlDatabase(), std::move(state));
+    return ConversationProjection(QSqlDatabase(), std::move(state), std::move(document));
 }
 
 ProjectionState ConversationProjection::replayTo(const EventStore &store,

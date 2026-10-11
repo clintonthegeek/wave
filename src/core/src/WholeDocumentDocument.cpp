@@ -90,6 +90,26 @@ BodyWriteResult WholeDocumentDocument::setBody(const BlockId &block, Revision ex
     return BodyWriteResult::Written;
 }
 
+DocumentUpdateResult WholeDocumentDocument::createTextUpdate(const BlockId &block,
+                                                              qsizetype start,
+                                                              qsizetype removeLength,
+                                                              const QString &insertText)
+{
+    Q_UNUSED(start)
+    Q_UNUSED(removeLength)
+    Q_UNUSED(insertText)
+    return {contains(block) ? DocumentUpdateStatus::Unsupported : DocumentUpdateStatus::BlockMissing,
+            {}, QStringLiteral("whole-body Document does not support shared text updates")};
+}
+
+DocumentUpdateResult WholeDocumentDocument::applyAcceptedUpdate(const BlockId &block,
+                                                                const QByteArray &update)
+{
+    Q_UNUSED(update)
+    return {contains(block) ? DocumentUpdateStatus::Unsupported : DocumentUpdateStatus::BlockMissing,
+            {}, QStringLiteral("whole-body Document cannot apply shared text updates")};
+}
+
 Position WholeDocumentDocument::anchorAt(const BlockId &block, qsizetype offset, AnchorAffinity affinity)
 {
     Q_UNUSED(block)

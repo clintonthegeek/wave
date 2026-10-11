@@ -3,8 +3,10 @@
 add_library(wavecollabtextadapter STATIC
     include/wave/collabtext/DurableIdentityAllocator.h
     include/wave/collabtext/LegacyBodyTranslator.h
+    include/wave/collabtext/CollabTextDocument.h
     src/DurableIdentityAllocator.cpp
     src/LegacyBodyTranslator.cpp
+    src/CollabTextDocument.cpp
 )
 add_library(Wave::CollabTextAdapter ALIAS wavecollabtextadapter)
 

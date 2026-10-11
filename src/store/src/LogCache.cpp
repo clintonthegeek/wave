@@ -77,7 +77,9 @@ ConversationProjection &LogCache::projectionFor(const ConversationId &conversati
 {
     auto it = m_projections.find(conversation.value);
     if (it == m_projections.end()) {
-        auto projection = std::make_unique<ConversationProjection>(connection(), ProjectionState{});
+        auto projection = std::make_unique<ConversationProjection>(connection(),
+                                                                    ProjectionState{},
+                                                                    m_store.createDocument(conversation));
         // Materialise from **this cache's own** verified history, never from the host. At stage
         // 2 that history arrived over a socket and was written through `ingestDelivered`; at
         // stage 1 it was committed locally. The rebuild does not care, which is the point: it

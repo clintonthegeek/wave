@@ -139,8 +139,9 @@ contract; the pinned candidate starts the retained-reader baseline. T-407 is
 complete: production append, ingest, rebuild and playback now apply bodies
 through the existing `Document` seam. T-408
 proves the installed Core dependency, persistent operation reader, old-log
-conversion and device identity. T-401/T-403 add CRDT text behind the neutral
-seam and through the existing host log and transport. T-404 adds ADR 0009's
+conversion and device identity. T-401 backs production projections with CRDT
+text behind the neutral seam; T-403 admits updates through the host log and
+transport. T-404 adds ADR 0009's
 within-block void marker, position projection and pin lifecycle. T-409 owns
 typed formatting. T-410 provides the post-delta fallback reader; T-405 runs
 the real-client convergence and compatibility gate. The dependencies and

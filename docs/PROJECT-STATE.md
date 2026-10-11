@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–3 passed and T-406's protocol gate is complete; pre-adoption alpha compatibility is out of scope because there is no install base. T-407 routes production body projections through `Document`, and T-408 pins the installed Core reader and durable producer allocator; opt-in CTest passes 15/15 and the default-off build passes 13/13. **Current: T-401**, to back the production `Document` with CollabText behind the Wave adapter; see the [T-406 integration plan](plans/2026-10-10-t406-collabtext-integration.md).
+Stages 0–3 passed; T-406 through T-408 are complete, and pre-adoption alpha compatibility is out of scope because there is no install base. T-401 now backs EventStore recovery, cache and playback with the opt-in CollabText adapter behind an engine-neutral `Document`; 16/16 opt-in and 13/13 default-off tests pass, and the release build succeeds. **Current: T-403**, to admit durable text deltas through host authorization, canonical append, relay and cache replay; see the [Stage-4 integration plan](plans/2026-10-10-t406-collabtext-integration.md).
 
 ## Boundaries that govern the next work
 

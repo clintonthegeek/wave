@@ -11,7 +11,7 @@
 add_subdirectory(core)
 add_subdirectory(store)
 
-if(WAVE_ENABLE_COLLABTEXT_ADOPTION_PROBES)
+if(WAVE_ENABLE_COLLABTEXT_ADAPTER)
     # The alpha Core enters through this separate adapter target. Neither the
     # app, Wave::Core nor Wave::Store acquires an engine dependency by default.
     find_package(collabtext 0.2.0 EXACT CONFIG REQUIRED COMPONENTS core)

@@ -44,7 +44,7 @@ cmake --build /tmp/wave-ct-wave-core-probe-ffe9875 -j10
 ctest --test-dir /tmp/wave-ct-wave-core-probe-ffe9875 --output-on-failure --no-tests=error
 
 cmake -S . -B /tmp/wave-t406-wave-core-probe-ffe9875 -DWAVE_DEV_BUILD=ON \
-  -DBUILD_TESTING=ON -DWAVE_ENABLE_COLLABTEXT_ADOPTION_PROBES=ON \
+  -DBUILD_TESTING=ON -DWAVE_ENABLE_COLLABTEXT_ADAPTER=ON \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH=/tmp/ct-wave-release-live-e1ff945/prefix-b
 cmake --build /tmp/wave-t406-wave-core-probe-ffe9875 --target tst_collabtext_adoption -j10

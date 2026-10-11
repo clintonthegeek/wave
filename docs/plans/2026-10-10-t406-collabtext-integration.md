@@ -127,7 +127,7 @@ admission and live editing.
 3. **T-408 (complete):** pin installed Core behind an adapter, prove literal readers,
    operation versions, old-log conversion, producer scope/counters and two
    independent consumers.
-4. **T-401/T-403:** implement the production adapter and neutral edit path, including
+4. **T-401:** complete. **T-403:** implement the neutral edit path, including
    optimistic UI, host trial-apply, authorization, event append, relay, cache
    replay and typed outcomes.
 5. **T-404:** persist `wpos2` thread positions and pin projection; test adjacent

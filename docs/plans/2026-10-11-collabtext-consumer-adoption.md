@@ -128,7 +128,8 @@ T-406 closed after those protocol and capability decisions became binding and
 the mixed-history event/reader fixtures passed. T-407 now routes production body
 projection through `Document`. T-408 completed the installed package, retained
 reader and durable identity evidence; the acceptance list below now governs
-production Document, admission, playback and GUI integration in T-401/T-403/T-404.
+host admission, reply markers and real-client cutover in T-403/T-404/T-405.
+T-401 has since wired the installed adapter through EventStore, cache and playback.
 
 ## Consumer evidence and upstream coordination
 

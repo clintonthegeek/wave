@@ -42,7 +42,9 @@ version contracts; **T-407 is complete** and routes the existing neutral `Docume
 through production append, ingest, rebuild and playback. **T-408 is complete:**
 the installed engine is pinned behind an opt-in adapter; retained readers,
 deterministic legacy conversion and durable scoped identity pass their gates.
-**Next is T-401:** back the production `Document` with CollabText. The pinned consumer
+**T-401 is complete:** the optional app, host, cache and playback paths now use
+the Wave-owned CollabText `Document`; default builds remain package-independent.
+**Next is T-403:** admit and render durable deltas. The pinned consumer
 candidate and exact gates are indexed in [current state](PROJECT-STATE.md), the
 [task queue](../TASKLIST.md) and the [stage-4 plan](plans/2026-10-10-t406-collabtext-integration.md).
 The [stage-3 plan](plans/2026-10-10-stage3-live-typing.md) records the completed
@@ -320,7 +322,7 @@ two-client gates pass.
 
 | Engine | Verdict |
 |---|---|
-| collabtext | **Pinned gated candidate.** The current adoption package passed Wave's installed public-API consumer probes; production `Document`, host admission, durable producer and reply-pin gates remain |
+| collabtext | **Pinned gated candidate.** T-401 adds an opt-in Wave-owned `Document` adapter; the default build stays independent. T-403 host admission and T-404 reply pins still gate durable writes. |
 | Automerge | Rejected — no affinity; aborts on a wrong-object resolve |
 | yrs | Rejected — deleted referent relocates silently in 400/400 trials |
 | Loro | Rejected — closest call; `abort()`s, and has no C bindings at all |
