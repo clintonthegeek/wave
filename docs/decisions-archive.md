@@ -2635,6 +2635,17 @@ socket integration case verifies disconnect, reconnecting, reconnected, and a
 fresh client session. All 13 CTest targets pass. T-907 is complete; T-406 still
 blocks Stage 4 implementation.
 
+## 2026-10-11 — T-406: make the maintainer questions actionable
+
+Refined the prepared collabtext feedback into explicit response choices
+(supported by this candidate, planned with a target, or unsupported), prioritized
+the marker and archival-reader gates, and added relocated-package reproduction
+commands. The legacy actor experiment is explicitly non-normative, with a
+domain-separated Wave projection identity posed as a concrete design question.
+Separated operation compensation/invertibility from local undo-stack recovery
+so an optional Core snapshot API does not accidentally become a stage-4 gate.
+The draft remains internal and unsent pending user authorization.
+
 ## 2026-10-11 — T-902: dogfood the two-client application before the CRDT switch
 
 Used an isolated Wave server and two real GUI clients to collaborate on the

@@ -5,6 +5,20 @@
 `0d21670896d02dda3dc44d18d37f9657935333ed` (`0.2.0-alpha.2`, capability
 manifest v14). This is a ready-to-send technical handoff; it has not been sent.
 
+## Decisions requested
+
+Please answer each item as **supported by this candidate**, **planned** (with an
+issue/branch and target candidate), or **not supported**. For a supported or
+planned API, please name the installed public entry point and the test or
+compatibility promise consumers may rely on. A short “not supported; use this
+consumer-owned route” is useful too.
+
+The reply-marker and archival-reader decisions block Wave's T-406 protocol
+approval and stage-4 cutover. The identity question is part of the protocol
+decision. Persistent undo-stack recovery is a separate consumer capability; it
+should not be conflated with operation invertibility or block the initial
+stage-4 switch if Wave can own that metadata.
+
 ## Consumer context
 
 Wave is a Qt/C++ shared conversation with an append-only canonical event log.
@@ -34,14 +48,49 @@ engines replay them to the same body. This suggests Wave can reconstruct legacy
 body projection transitions from canonical event IDs without rewriting old
 event rows or storing collabtext operations inside them.
 
-The test does not exercise the production projection. Using the raw event ID
-as an operation actor also leaves a namespace collision policy and cross-version
-position stability decision. Does this composition fit Core's identity and
-allocator model? Are deterministic per-event identities suitable for projection
-operations independently generated on each replica and never published as new
-authored operations? What invariants should a consumer preserve around stream
-scope, counters and collision handling? If this is unsupported, what public API
-should a consumer use for deterministic whole-body replacement translation?
+The test does not exercise the production projection. It directly reuses the
+raw event ID as a Core operation actor, which is a probe technique, not a
+proposed identity contract: it leaves the actor namespace, counter reservation,
+and cross-version behavior unsettled. Wave's intended shape is a deterministic,
+versioned, domain-separated projection identity derived from the conversation
+and canonical event ID, mapped into Core's public actor identity and checked
+for collisions. These operations would exist only in disposable replayable
+projections; they would never be published as user-authored Wave operations.
+
+Can the public Core API support independently generating identical projection
+operations from this kind of derived identity without a durable device allocator?
+If so, what actor/counter and stream-scope invariants must Wave preserve? If not,
+what public API or supported conversion should Wave use to replay accepted
+whole-body replacements deterministically? Must Wave version and retain this
+legacy projection adapter per engine format, or can Core state a cross-version
+determinism/reader contract for these derived operations?
+
+## Reproduction in the Wave checkout
+
+Use an installation built from the exact candidate SHA above, relocated away
+from its build tree so no source or build tree can satisfy includes or links.
+Set `CT_PREFIX` to that relocated installation:
+
+```sh
+CT_PREFIX=/path/to/relocated/collabtext-prefix
+cmake -S tests/collabtext-adoption -B /tmp/wave-ct-probe \
+  -DCMAKE_PREFIX_PATH="$CT_PREFIX" -DCMAKE_BUILD_TYPE=Release
+cmake --build /tmp/wave-ct-probe -j 10
+ctest --test-dir /tmp/wave-ct-probe --output-on-failure
+
+cmake -S . -B /tmp/wave-t406-probe -DWAVE_DEV_BUILD=ON -DBUILD_TESTING=ON \
+  -DWAVE_ENABLE_COLLABTEXT_ADOPTION_PROBES=ON \
+  -DCMAKE_PREFIX_PATH="$CT_PREFIX" -DCMAKE_BUILD_TYPE=Release
+cmake --build /tmp/wave-t406-probe --target tst_collabtext_adoption -j 10
+ctest --test-dir /tmp/wave-t406-probe -R '^tst_collabtext_adoption$' --output-on-failure
+```
+
+The Wave-linked test is
+`CollabTextAdoptionTest::canonicalEventIdsDriveDeterministicLegacyProjection`;
+it verifies reopened EventStore IDs/hashes and independent deterministic legacy
+translation. It does not cover the production projection, marker semantics, or
+cross-version CTBO reading. The exact prefix and prior results are in the
+consumer probe report linked above.
 
 ## Questions and requests
 
@@ -60,7 +109,9 @@ existing character, and the consumer probe confirmed removing that character
 detaches the token. We found no public typed-item insertion/removal operation in
 the v14 installed headers.
 
-Would you consider a public typed inline-item capability with these properties?
+Does this candidate support the required semantics through any public API? If
+not, would you accept an additive typed inline-item capability with these
+properties as a consumer requirement for a future candidate?
 
 - A local operation inserts a marker at a text boundary and returns both the
   opaque marker identity and the operation to publish. The marker is part of the
@@ -77,11 +128,13 @@ Would you consider a public typed inline-item capability with these properties?
   tree layout.
 
 The Wave acceptance trace is: insert text `ab`; insert a marker between `a` and
-`b`; backspace and forward-delete beside it while it remains resolved; insert
-text before it on a peer and observe the same marker at its shifted offset;
-delete the marker's identity and observe `detached`; persist the original token,
-reopen by replaying operations, and resolve or detach according to the replayed
-prefix. Include two delivery orders and Unicode text around the marker.
+`b`; remove the adjacent text ranges on either side while the marker remains
+resolved; insert text before it on a peer and observe the same marker at its
+shifted offset; delete the marker's identity and observe `detached`; persist the
+original token, reopen by replaying operations, and resolve or detach according
+to the replayed prefix. Include two delivery orders and Unicode text around the
+marker. The adjacent-range checks specify Core sequence semantics; Wave's editor
+maps Backspace and forward-delete to those operations.
 
 This is the largest integration blocker because ADR 0009 requires the marker and
 the first reply's manifest thread placement to become visible atomically in one
@@ -96,11 +149,13 @@ checked alpha interchange without the same storage promise. Wave's canonical
 events must remain readable after library upgrades, and old event bytes and
 history hashes cannot be rewritten.
 
-Can collabtext either commit to reading CTBO/0002 indefinitely (including
-goldens and an installed old-format reader test), or expose a versioned reader
-registry/migration interface that lets a consumer retain old readers while
-writing a newer format? We do not need operation payload access. We need a
-supported way to decode a recorded operation into the opaque public operation
+The handoff says there is no such promise today, so Wave will not assume one.
+Can collabtext commit to reading CTBO/0002 for as long as consumers may retain
+those durable bytes, with retained goldens and an installed old-format reader
+test? If not, can it expose a versioned reader/migration interface that lets a
+consumer retain old readers while writing a newer format, with a deprecation
+window long enough to migrate? We do not need operation payload access. We need
+a supported way to decode a recorded operation into the opaque public operation
 value accepted by `apply_remote`/`apply_ops` after the producer library changes.
 
 The consumer acceptance trace is: record literal CTBO/0002 bytes and expected
@@ -109,8 +164,9 @@ engine; verify exact visible output and unchanged Wave event IDs/history hashes.
 Unknown versions must fail with a typed unsupported-version result while
 preserving the original bytes for diagnosis/recovery.
 
-If this promise stays consumer-owned, we will retain and test a Wave compatibility
-reader per written operation version before enabling durable deltas. Pinning a
+If this remains consumer-owned, Wave will retain and test a compatibility reader
+for every operation version before enabling durable deltas. Please confirm
+whether the public API supports that route across a package upgrade; pinning a
 library SHA alone is not a long-term archive reader.
 
 The synthetic legacy-conversion result may keep old Wave events readable without
@@ -118,7 +174,7 @@ requiring them to contain CTBO bytes. It does not cover new `block.apply_delta`
 events: those carry opaque engine operations and still need a reader promise or
 a Wave-retained compatibility reader.
 
-### 3. Is there a supported Core API for persistent local undo history?
+### 3. What is the supported composition for undo?
 
 The Core `CrdtEngine` exposes checked undo/redo operations, but its operation
 stream alone does not restore local undo grouping/cursor after reopen, and the
@@ -127,14 +183,26 @@ has recovery and persistent undo, but it also owns a file-backed stream; using i
 as Wave's second canonical log would violate Wave's ownership model. Wave can
 persist its own local metadata if the engine gives it a stable public contract.
 
-Would you consider a versioned Core history snapshot/restore surface (or another
-public way to persist and restore the bounded local undo state) that remains
-separate from shared operation replay? The desired test is local edit, save
-consumer-owned state, close, reconstruct shared history in a fresh engine,
-restore undo state, undo/redo, publish each resulting operation once, then
-reopen again and verify no operation identity is reused. If the intended route is
-different, guidance on composing Core with consumer-owned persistence would be
-helpful.
+For stage 4, Wave needs accepted text operations to have a specified
+invertibility/compensation behavior and needs to publish each undo/redo result
+once as an ordinary new operation. Wave can own the local undo grouping and its
+durable metadata; it does not require Core to own a second persistent history
+log. Is that composition supported using the current public API? Please identify
+the APIs and invariants for producing and applying compensating operations, or
+the missing primitive if it is not possible.
+
+Separately, the installed text facade has no public undo-history snapshot API.
+Would a future Core snapshot/restore API be useful and supportable, or should
+consumers always persist bounded undo metadata themselves? This affects
+cross-restart local undo recovery, not the shared operation replay contract; Wave
+will keep that recovery separate from stage-4 acceptance unless Core semantics
+make consumer-owned metadata impossible.
+
+The acceptance trace for the shared contract is: make a local edit, publish its
+operation once, produce and publish its compensating operation once, then replay
+both operations on fresh replicas to the same visible result. If a consumer-owned
+undo record is restored across restart, repeating undo/redo must not reuse an
+operation identity.
 
 ## Integration boundaries Wave will keep
 
@@ -155,3 +223,9 @@ These questions are about capabilities the consumer needs to integrate safely;
 they are not requests for a broad performance rewrite. We can share exact
 reproductions and run any proposed additive API against the Wave-owned consumer
 probe before changing the adoption pin.
+
+For a proposed API change, please include the candidate commit/package and the
+smallest public-header test Wave should add. Wave will then rerun the existing
+installed consumer and EventStore probes against that exact candidate; it will
+not move the current adoption tag or treat an upstream-shaped fixture as
+consumer acceptance.

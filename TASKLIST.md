@@ -541,7 +541,10 @@ event counts were inspected; see the stage-3 plan's completion footer.
   from actual `Canonical::eventId` values. It still does not exercise the
   production document projection. A maintainer handoff with
   concrete acceptance traces is prepared at
-  `docs/handoff/collabtext-integration-feedback.md`; no message has been sent.
+  `docs/handoff/collabtext-integration-feedback.md`; its questions now request
+  explicit support status and separate the stage-4 compensation contract from
+  cross-restart local undo metadata. It remains an internal draft; no message
+  has been sent.
 - [ ] **T-407 — Put `Document` on the real projection path.**
   `WholeDocumentDocument` currently appears only in tests. Make the server,
   client cache, rebuild and historical cut apply bodies through the neutral
