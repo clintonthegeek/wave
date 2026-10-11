@@ -9,16 +9,32 @@
 #include <QDateTime>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QtEndian>
 
 #include <atomic>
 #include <stdexcept>
 #include <algorithm>
+#include <limits>
 
 namespace Wave
 {
 
 namespace
 {
+
+QByteArray counterBytes(std::uint64_t value)
+{
+    QByteArray bytes(8, '\0');
+    qToBigEndian<quint64>(value, reinterpret_cast<uchar *>(bytes.data()));
+    return bytes;
+}
+
+std::uint64_t counterValue(const QByteArray &bytes)
+{
+    return bytes.size() == 8
+        ? qFromBigEndian<quint64>(reinterpret_cast<const uchar *>(bytes.constData()))
+        : std::numeric_limits<std::uint64_t>::max();
+}
 
 QByteArray encodeOutcomes(const QList<OperationOutcome> &outcomes)
 {
@@ -106,6 +122,13 @@ void EventStore::setDocumentFactory(DocumentFactory factory)
     m_documentFactory = std::move(factory);
 }
 
+void EventStore::setHostDocumentFactory(DocumentFactory factory)
+{
+    if (m_open)
+        throw std::logic_error("Host Document factory must be set before EventStore::open");
+    m_hostDocumentFactory = std::move(factory);
+}
+
 std::unique_ptr<Document> EventStore::createDocument(const ConversationId &conversation) const
 {
     if (!m_documentFactory)
@@ -114,6 +137,189 @@ std::unique_ptr<Document> EventStore::createDocument(const ConversationId &conve
     if (!document)
         throw std::logic_error("configured Document factory returned no implementation");
     return document;
+}
+
+std::unique_ptr<Document> EventStore::createHostDocument(const ConversationId &conversation) const
+{
+    return m_hostDocumentFactory ? m_hostDocumentFactory(conversation) : createDocument(conversation);
+}
+
+bool EventStore::documentProducerClaimAllowed(const ConversationId &conversation,
+                                             const BlockId &block,
+                                             std::uint64_t epoch,
+                                             const Actor &principal,
+                                             const QByteArray &update) const
+{
+    if (!m_open || conversation.isNull() || block.isNull() || epoch == 0 || principal.isNull())
+        return false;
+    auto document = createDocument(conversation);
+    const auto identity = document->producerIdentity(update);
+    if (!identity || identity->actorId.size() != 16 || identity->counter == 0
+        || identity->counter == std::numeric_limits<std::uint64_t>::max())
+        return false;
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral("SELECT source, principal, conversation_id, block_id, document_epoch, last_counter "
+                                 "FROM document_producer WHERE actor_id = ?"));
+    query.addBindValue(identity->actorId);
+    if (!query.exec())
+        return false;
+    if (!query.next())
+        return true;
+    return query.value(0).toString() == QStringLiteral("device")
+        && query.value(1).toString() == principal.address
+        && query.value(2).toString() == conversation.value
+        && query.value(3).toString() == block.value
+        && query.value(4).toULongLong() == epoch
+        && identity->counter > counterValue(query.value(5).toByteArray());
+}
+
+bool EventStore::hasRetainedAnchorPin(const ConversationId &conversation, const ThreadId &thread) const
+{
+    if (!m_open || conversation.isNull() || thread.isNull())
+        return false;
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral("SELECT 1 FROM anchor_pin WHERE conversation_id = ? AND thread_id = ?"));
+    query.addBindValue(conversation.value);
+    query.addBindValue(thread.value);
+    return query.exec() && query.next();
+}
+
+bool EventStore::recordAnchorPin(QSqlDatabase &db, const Event &event, QString *failure) const
+{
+    const auto *delta = std::get_if<ApplyDelta>(&event.operation);
+    if (!delta || !delta->reply || delta->reply->action != ReplyMutationAction::Create)
+        return true;
+    const ThreadId thread = ProjectionState::threadIdFor(std::nullopt, delta->block);
+    QSqlQuery query(db);
+    query.prepare(QStringLiteral("INSERT INTO anchor_pin "
+        "(conversation_id, thread_id, block_id, document_epoch, position, created_seq, event_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)"));
+    query.addBindValue(event.conversation.value);
+    query.addBindValue(thread.value);
+    query.addBindValue(delta->block.value);
+    query.addBindValue(static_cast<qulonglong>(delta->documentEpoch));
+    query.addBindValue(QString::fromLatin1(delta->reply->anchorPosition.token()));
+    query.addBindValue(static_cast<qlonglong>(event.seq.value));
+    query.addBindValue(event.id.value);
+    if (!query.exec()) {
+        if (failure) *failure = query.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+bool EventStore::rebuildAnchorPins()
+{
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.transaction()) return false;
+    QSqlQuery clear(db);
+    if (!clear.exec(QStringLiteral("DELETE FROM anchor_pin"))) {
+        db.rollback();
+        return false;
+    }
+    for (const ConversationId &conversation : conversations()) {
+        for (const Event &event : eventsAfter(conversation, NoSeq)) {
+            QString failure;
+            if (!recordAnchorPin(db, event, &failure)) {
+                db.rollback();
+                return false;
+            }
+        }
+    }
+    return db.commit();
+}
+
+bool EventStore::recordDocumentProducerClaim(QSqlDatabase &db, const Event &event, QString *failure) const
+{
+    const QByteArray *update = nullptr;
+    BlockId block;
+    std::uint64_t epoch = 1;
+    QString source;
+    QString principal;
+    if (const auto *delta = std::get_if<ApplyDelta>(&event.operation)) {
+        update = &delta->update;
+        block = delta->block;
+        epoch = delta->documentEpoch;
+        source = QStringLiteral("device");
+        principal = event.actor.address;
+    } else if (const auto *replacement = std::get_if<ReplaceBody>(&event.operation);
+               replacement && replacement->documentUpdate) {
+        update = &*replacement->documentUpdate;
+        block = replacement->block;
+        source = QStringLiteral("server");
+        principal = QStringLiteral("@server");
+    } else {
+        return true;
+    }
+    auto document = createDocument(event.conversation);
+    const auto identity = document->producerIdentity(*update);
+    if (!identity || identity->actorId.size() != 16 || identity->counter == 0
+        || identity->counter == std::numeric_limits<std::uint64_t>::max()) {
+        if (failure) *failure = QStringLiteral("delta has no valid producer identity");
+        return false;
+    }
+
+    QSqlQuery query(db);
+    query.prepare(QStringLiteral("SELECT source, principal, conversation_id, block_id, document_epoch, last_counter "
+                                 "FROM document_producer WHERE actor_id = ?"));
+    query.addBindValue(identity->actorId);
+    if (!query.exec()) {
+        if (failure) *failure = query.lastError().text();
+        return false;
+    }
+    const bool exists = query.next();
+    if (exists) {
+        const bool bindingMatches = query.value(0).toString() == source
+            && query.value(1).toString() == principal
+            && query.value(2).toString() == event.conversation.value
+            && query.value(3).toString() == block.value
+            && query.value(4).toULongLong() == epoch;
+        if (!bindingMatches || identity->counter <= counterValue(query.value(5).toByteArray())) {
+            if (failure) *failure = QStringLiteral("document producer binding conflict");
+            return false;
+        }
+        query.prepare(QStringLiteral("UPDATE document_producer SET last_counter = ? WHERE actor_id = ?"));
+        query.addBindValue(counterBytes(identity->counter));
+        query.addBindValue(identity->actorId);
+    } else {
+        query.prepare(QStringLiteral("INSERT INTO document_producer "
+                                     "(actor_id, source, principal, conversation_id, block_id, document_epoch, last_counter) "
+                                     "VALUES (?, ?, ?, ?, ?, ?, ?)"));
+        query.addBindValue(identity->actorId);
+        query.addBindValue(source);
+        query.addBindValue(principal);
+        query.addBindValue(event.conversation.value);
+        query.addBindValue(block.value);
+        query.addBindValue(static_cast<qulonglong>(epoch));
+        query.addBindValue(counterBytes(identity->counter));
+    }
+    if (!query.exec()) {
+        if (failure) *failure = query.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+bool EventStore::rebuildDocumentProducerClaims()
+{
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.transaction())
+        return false;
+    QSqlQuery query(db);
+    if (!query.exec(QStringLiteral("DELETE FROM document_producer"))) {
+        db.rollback();
+        return false;
+    }
+    for (const ConversationId &conversation : conversations()) {
+        for (const Event &event : eventsAfter(conversation, NoSeq)) {
+            QString failure;
+            if (!recordDocumentProducerClaim(db, event, &failure)) {
+                db.rollback();
+                return false;
+            }
+        }
+    }
+    return db.commit();
 }
 
 EventStore::~EventStore()
@@ -213,6 +419,14 @@ std::optional<Failed> EventStore::open()
         return Failed{QStringLiteral("cannot commit schema upgrade: %1").arg(db.lastError().text()), true};
     }
     m_open = true;
+    if (!rebuildDocumentProducerClaims()) {
+        m_open = false;
+        return Failed{QStringLiteral("cannot rebuild document producer registry"), false};
+    }
+    if (!rebuildAnchorPins()) {
+        m_open = false;
+        return Failed{QStringLiteral("cannot rebuild retained anchor pins"), false};
+    }
     // Startup recovery is independent of whatever caches survived a crash.
     for (const auto &conversation : conversations()) {
         ConversationProjection projection(db, {}, createDocument(conversation));
@@ -441,6 +655,12 @@ StoreResult EventStore::append(Event event)
         return Failed{QStringLiteral("cannot append event: %1").arg(detail), true};
     }
 
+    QString pinFailure;
+    if (!recordAnchorPin(db, event, &pinFailure)) {
+        db.rollback();
+        return Failed{QStringLiteral("cannot retain reply marker pin: %1").arg(pinFailure), true};
+    }
+
     QSqlQuery frontier(db);
     // `conversation_state` is a projection table, but `committed_seq` is the one
     // column in it that describes durability rather than derived state, and the
@@ -524,6 +744,13 @@ BatchAppend EventStore::appendBatch(const QString &batchId,
         }
         event.id = Canonical::eventId(event);
 
+        QString producerFailure;
+        if (!recordDocumentProducerClaim(db, event, &producerFailure)) {
+            db.rollback();
+            result.failure = QStringLiteral("cannot claim document producer: %1").arg(producerFailure);
+            return result;
+        }
+
         if (std::holds_alternative<CreateConversation>(event.operation)) {
             if (!ensureIdentity(query, event)) {
                 const QString why = query.lastError().text();
@@ -563,6 +790,14 @@ BatchAppend EventStore::appendBatch(const QString &batchId,
                 QStringLiteral("event insert failed at seq %1 (event_id %2): %3")
                     .arg(seq.value)
                     .arg(event.id.value, why);
+            return result;
+        }
+        QString pinFailure;
+        if (!recordAnchorPin(db, event, &pinFailure)) {
+            db.rollback();
+            result.assignments.clear();
+            result.committed.clear();
+            result.failure = QStringLiteral("cannot retain reply marker pin: %1").arg(pinFailure);
             return result;
         }
         result.assignments.append(Applied{seq});

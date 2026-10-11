@@ -45,6 +45,20 @@ CREATE TABLE IF NOT EXISTS event (
 CREATE UNIQUE INDEX IF NOT EXISTS event_by_id   ON event(event_id);
 CREATE INDEX        IF NOT EXISTS event_by_type ON event(conversation_id, type, seq);
 
+-- ADR 0011: rebuildable binding of CRDT producer actors to authenticated
+-- principals and one document stream. The canonical event remains the source;
+-- this registry only prevents actor reuse across users or scopes.
+CREATE TABLE IF NOT EXISTS document_producer (
+    actor_id         BLOB    NOT NULL PRIMARY KEY CHECK(length(actor_id) = 16),
+    source           TEXT    NOT NULL CHECK(source IN ('device', 'server')),
+    principal        TEXT    NOT NULL,
+    conversation_id  TEXT    NOT NULL,
+    block_id         TEXT    NOT NULL,
+    document_epoch   INTEGER NOT NULL CHECK(document_epoch > 0),
+    last_counter     BLOB    NOT NULL CHECK(length(last_counter) = 8),
+    FOREIGN KEY (conversation_id) REFERENCES conversation(id) ON DELETE CASCADE
+) STRICT;
+
 -- §1.3 idempotency. Retained after the fact so a retried batch gets the
 -- *original* answer rather than a fresh evaluation.
 CREATE TABLE IF NOT EXISTS applied_batch (
@@ -77,12 +91,27 @@ CREATE TABLE IF NOT EXISTS thread (
     thread_id         TEXT    NOT NULL,  -- 'root' or 't:<16 hex>'
     conversation_id   TEXT    NOT NULL,
     anchor_block_id   TEXT,                          -- NULL for the root thread
+    anchor_position   TEXT,                          -- exact wpos2 token or NULL
     created_seq       INTEGER NOT NULL,
     PRIMARY KEY (conversation_id, thread_id),
     FOREIGN KEY (conversation_id) REFERENCES conversation(id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS thread_by_conversation ON thread(conversation_id, anchor_block_id);
+
+-- ADR 0009/0010: a retained reply marker pin is rebuilt from its creating event.
+-- Initial adoption does not collect or release pins.
+CREATE TABLE IF NOT EXISTS anchor_pin (
+    conversation_id TEXT NOT NULL,
+    thread_id       TEXT NOT NULL,
+    block_id        TEXT NOT NULL,
+    document_epoch  INTEGER NOT NULL,
+    position        TEXT NOT NULL,
+    created_seq     INTEGER NOT NULL,
+    event_id        TEXT NOT NULL UNIQUE,
+    PRIMARY KEY (conversation_id, thread_id),
+    FOREIGN KEY (conversation_id) REFERENCES conversation(id) ON DELETE CASCADE
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS block (
     block_id          TEXT    NOT NULL PRIMARY KEY,
@@ -194,6 +223,17 @@ CREATE TABLE IF NOT EXISTS document_producer (
     document_epoch   INTEGER NOT NULL CHECK (document_epoch > 0),
     actor_id         BLOB    NOT NULL UNIQUE CHECK (length(actor_id) = 16),
     next_counter     BLOB    NOT NULL CHECK (length(next_counter) = 8),
+    PRIMARY KEY (conversation_id, block_id, primitive, document_epoch)
+) STRICT;
+
+-- Actor-local undo cursor/snapshot. This is never canonical conversation state;
+-- the adapter validates it against the accepted prefix before restoration.
+CREATE TABLE IF NOT EXISTS document_local_history (
+    conversation_id  TEXT    NOT NULL,
+    block_id         TEXT    NOT NULL,
+    primitive        TEXT    NOT NULL CHECK (primitive IN ('text', 'format')),
+    document_epoch   INTEGER NOT NULL CHECK (document_epoch > 0),
+    snapshot         BLOB    NOT NULL,
     PRIMARY KEY (conversation_id, block_id, primitive, document_epoch)
 ) STRICT;
 

@@ -351,6 +351,50 @@ ProjectionState fold(const ProjectionState &before, const Event &event)
                 } else {
                     existing->lastSeq = seq;
                 }
+            } else if constexpr (std::is_same_v<T, ApplyDelta>) {
+                auto it = after.blocks.find(payload.block.value);
+                if (it != after.blocks.end()) {
+                    it->revision = Revision{it->revision.value + 1};
+                    it->lastChangedSeq = seq;
+                }
+                auto &list = after.contributors[payload.block.value];
+                auto existing = std::find_if(list.begin(), list.end(), [&event](const ContributorProjection &row) {
+                    return row.actor == event.actor;
+                });
+                if (existing == list.cend()) list.append(ContributorProjection{event.actor, seq, seq});
+                else existing->lastSeq = seq;
+                if (payload.reply) {
+                    const ReplyMutation &reply = *payload.reply;
+                    const ThreadId threadId = ProjectionState::threadIdFor(std::nullopt, payload.block);
+                    auto thread = after.threads.find(threadId.value);
+                    if (thread == after.threads.end()) {
+                        after.threads.insert(threadId.value,
+                            ThreadProjection{threadId, payload.block, seq, reply.anchorPosition});
+                    } else if (reply.action == ReplyMutationAction::Create) {
+                        thread->anchorPosition = reply.anchorPosition;
+                    }
+                    auto replyBlock = after.blocks.find(reply.block.value);
+                    if (reply.action == ReplyMutationAction::Create) {
+                        BlockProjection row;
+                        row.id = reply.block;
+                        row.thread = threadId;
+                        row.sortKey = SortKey::adoptAsHostGenerated(
+                            after.resolveIntent(threadId, std::nullopt));
+                        row.body = reply.body;
+                        row.bodyFormat = reply.bodyFormat;
+                        row.attrsJson = Canonical::attrsJson(reply.attrs);
+                        row.author = event.actor;
+                        row.revision = FirstRevision;
+                        row.createdSeq = seq;
+                        row.lastChangedSeq = seq;
+                        after.blocks.insert(reply.block.value, row);
+                        after.contributors.insert(reply.block.value,
+                            QList<ContributorProjection>{ContributorProjection{event.actor, seq, seq}});
+                    } else if (replyBlock != after.blocks.end()) {
+                        replyBlock->deleted = reply.deleted;
+                        replyBlock->lastChangedSeq = seq;
+                    }
+                }
             } else if constexpr (std::is_same_v<T, MoveBlock>) {
                 const ThreadId threadId =
                     ProjectionState::threadIdFor(payload.parentThread, payload.anchorBlock);
@@ -439,15 +483,23 @@ ProjectionState ConversationProjection::applyUnchecked(const Event &event)
 {
     const ProjectionState before = m_state;
     m_state = fold(before, event);
+    applyDocumentEvent(before, event);
+    if (const auto *delta = std::get_if<ApplyDelta>(&event.operation)) {
+        const auto body = m_document->body(delta->block);
+        auto row = m_state.blocks.find(delta->block.value);
+        if (body && row != m_state.blocks.end()) {
+            row->body = body->toPlainText();
+            row->bodyFormat = body->format();
+        }
+    }
     if (!m_live) {
-        applyDocumentEvent(before, event);
         return m_state;
     }
 
     auto &db = m_database;
     syncRows(db,
              QByteArrayLiteral("thread"),
-             QByteArrayLiteral("thread_id, conversation_id, anchor_block_id, created_seq"),
+             QByteArrayLiteral("thread_id, conversation_id, anchor_block_id, anchor_position, created_seq"),
              before.threads,
              m_state.threads,
              [this](QSqlQuery &query, const QString &, const ThreadProjection &row) {
@@ -458,6 +510,10 @@ ProjectionState ConversationProjection::applyUnchecked(const Event &event)
                  } else {
                      query.addBindValue(QVariant());
                  }
+                 if (row.anchorPosition.isNull())
+                     query.addBindValue(QVariant());
+                 else
+                     query.addBindValue(QString::fromLatin1(row.anchorPosition.token()));
                  query.addBindValue(static_cast<qlonglong>(row.createdSeq.value));
              });
 
@@ -502,7 +558,6 @@ ProjectionState ConversationProjection::applyUnchecked(const Event &event)
              });
 
     writeConversationState();
-    applyDocumentEvent(before, event);
     return m_state;
 }
 
@@ -523,6 +578,13 @@ void ConversationProjection::applyDocumentEvent(const ProjectionState &before, c
             const BlockProjection *previous = before.block(payload.block);
             if (!previous)
                 return;
+            if (payload.documentUpdate) {
+                const DocumentUpdateResult result = m_document->applyAcceptedUpdate(
+                    payload.block, *payload.documentUpdate);
+                if (result.status != DocumentUpdateStatus::Applied)
+                    throw std::runtime_error("Document rejected an accepted converted block.replace_body event");
+                return;
+            }
             const auto body = BlockBody::fromNodes(payload.bodyFormat,
                 payload.body.isEmpty()
                     ? QList<TypedNode>{}
@@ -530,6 +592,49 @@ void ConversationProjection::applyDocumentEvent(const ProjectionState &before, c
             const BodyWriteResult result = m_document->setBody(payload.block, previous->revision, body);
             if (result != BodyWriteResult::Written)
                 throw std::runtime_error("Document rejected an accepted block.replace_body event");
+        } else if constexpr (std::is_same_v<T, ApplyDelta>) {
+            const ReplyMutation *reply = payload.reply ? &*payload.reply : nullptr;
+            AnchorResolution beforeResolution = AnchorStatus::Stale;
+            if (reply) {
+                const ThreadId threadId = ProjectionState::threadIdFor(std::nullopt, payload.block);
+                const ThreadProjection *thread = before.thread(threadId);
+                const BlockProjection *replyBlock = before.block(reply->block);
+                if (reply->action == ReplyMutationAction::Create) {
+                    if (reply->anchorPosition.isNull() || replyBlock
+                        || (thread && !thread->anchorPosition.isNull()))
+                        throw std::runtime_error("invalid atomic reply creation structure");
+                    beforeResolution = m_document->resolveAnchor(payload.block, reply->anchorPosition);
+                    if (beforeResolution != AnchorResolution{AnchorStatus::Detached})
+                        throw std::runtime_error("reply marker is already present or its position is stale");
+                } else {
+                    if (!thread || thread->anchorPosition != reply->anchorPosition || !replyBlock
+                        || replyBlock->thread != threadId || replyBlock->deleted == reply->deleted)
+                        throw std::runtime_error("reply marker compensation conflicts with projected state");
+                    beforeResolution = m_document->resolveAnchor(payload.block, reply->anchorPosition);
+                    if (replyBlock->deleted) {
+                        if (beforeResolution != AnchorResolution{AnchorStatus::Detached})
+                            throw std::runtime_error("deleted reply marker is not detached");
+                    } else if (!std::holds_alternative<ResolvedOffset>(beforeResolution)) {
+                        throw std::runtime_error("reply marker is not resolved before compensation");
+                    }
+                }
+            }
+            const DocumentUpdateResult result = m_document->applyAcceptedUpdate(payload.block, payload.update);
+            if (result.status != DocumentUpdateStatus::Applied)
+                throw std::runtime_error("Document rejected an accepted block.apply_delta event");
+            if (reply) {
+                m_document->rememberAnchorPosition(payload.block, reply->anchorPosition);
+                const AnchorResolution afterResolution = m_document->resolveAnchor(payload.block, reply->anchorPosition);
+                const bool shouldResolve = reply->action == ReplyMutationAction::Create || !reply->deleted;
+                if (shouldResolve != std::holds_alternative<ResolvedOffset>(afterResolution))
+                    throw std::runtime_error("reply marker update and structural mutation are not atomic");
+                if (reply->action == ReplyMutationAction::Create) {
+                    const BlockBody body = BlockBody::fromNodes(reply->bodyFormat,
+                        reply->body.isEmpty() ? QList<TypedNode>{}
+                            : QList<TypedNode>{TypedNode{TypedNodeKind::Text, reply->body, QString()}});
+                    m_document->createBlock(reply->block, body, FirstRevision);
+                }
+            }
         }
     }, event.operation);
 }

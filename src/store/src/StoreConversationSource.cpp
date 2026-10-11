@@ -59,7 +59,7 @@ const QByteArray kBlocksQuery = QByteArrayLiteral(
 
 /// Threads for one conversation, with their anchor.
 const QByteArray kThreadsQuery = QByteArrayLiteral(
-    "SELECT thread_id, anchor_block_id, created_seq FROM thread\n"
+    "SELECT thread_id, anchor_block_id, anchor_position, created_seq FROM thread\n"
     "WHERE conversation_id = ?1\n"
     "ORDER BY thread_id COLLATE BINARY ASC");
 
@@ -235,6 +235,7 @@ struct ThreadRow
 {
     QString id;
     std::optional<QString> anchorBlock;
+    Position anchorPosition = Position::null();
 };
 
 /// One block row, as either source of ordered rows produces it.
@@ -279,6 +280,8 @@ bool readProjectionRows(QSqlDatabase &db,
         thread.id = threadQuery.value(0).toString();
         if (!threadQuery.value(1).isNull())
             thread.anchorBlock = threadQuery.value(1).toString();
+        if (!threadQuery.value(2).isNull())
+            thread.anchorPosition = Position::fromToken(threadQuery.value(2).toString().toLatin1());
         threadIndex.insert(thread.id, threads.size());
         threads.append(thread);
     }
@@ -330,6 +333,7 @@ bool readProjectionRows(QSqlDatabase &db,
 bool assembleView(const ProjectionState &state,
                   const QList<ThreadRow> &threadRows,
                   const QList<BlockRow> &blockRows,
+                  const Document &document,
                   ConversationView &view,
                   QString &error)
 {
@@ -338,6 +342,9 @@ bool assembleView(const ProjectionState &state,
         thread.id = ThreadId{row.id};
         if (row.anchorBlock.has_value())
             thread.anchorBlock = BlockId{*row.anchorBlock};
+        thread.anchorPosition = row.anchorPosition;
+        if (thread.anchorBlock)
+            thread.positionResolution = document.resolveAnchor(*thread.anchorBlock, thread.anchorPosition);
         view.threads.append(thread);
     }
 
@@ -787,7 +794,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
     if (!readProjectionRows(db, id, projection.document(), threadRows, blockRows, m_error))
         return std::nullopt;
 
-    if (!assembleView(state, threadRows, blockRows, view, m_error))
+    if (!assembleView(state, threadRows, blockRows, projection.document(), view, m_error))
         return std::nullopt;
 
     m_error.clear();
@@ -904,6 +911,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
         row.id = threadId.value;
         if (thread->anchorBlock.has_value())
             row.anchorBlock = thread->anchorBlock->value;
+        row.anchorPosition = thread->anchorPosition;
         threadRows.append(row);
     }
 
@@ -929,7 +937,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
         }
     }
 
-    if (!assembleView(state, threadRows, blockRows, view, m_error))
+    if (!assembleView(state, threadRows, blockRows, replayed.document(), view, m_error))
         return std::nullopt;
 
     m_error.clear();

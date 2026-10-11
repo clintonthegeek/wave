@@ -438,6 +438,54 @@ std::optional<Failed> LocalStore::observeDocumentProducerCounter(const DocumentS
     return std::nullopt;
 }
 
+DocumentLocalHistoryResult LocalStore::documentLocalHistory(const DocumentStream &stream)
+{
+    const QString primitive = primitiveId(stream.primitive);
+    if (!m_open || stream.conversation.value.isEmpty() || stream.block.value.isEmpty()
+        || primitive.isEmpty() || stream.epoch <= 0) {
+        m_error = QStringLiteral("invalid local document history request");
+        return Failed{m_error, false};
+    }
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "SELECT snapshot FROM document_local_history "
+        "WHERE conversation_id = ? AND block_id = ? AND primitive = ? AND document_epoch = ?"));
+    bindStream(query, stream);
+    if (!query.exec()) {
+        m_error = QStringLiteral("cannot read local document history: %1").arg(query.lastError().text());
+        return Failed{m_error, true};
+    }
+    const QByteArray snapshot = query.next() ? query.value(0).toByteArray() : QByteArray{};
+    m_error.clear();
+    return snapshot;
+}
+
+std::optional<Failed> LocalStore::saveDocumentLocalHistory(const DocumentStream &stream,
+                                                           const QByteArray &snapshot)
+{
+    const QString primitive = primitiveId(stream.primitive);
+    if (!m_open || stream.conversation.value.isEmpty() || stream.block.value.isEmpty()
+        || primitive.isEmpty() || stream.epoch <= 0 || snapshot.isEmpty()
+        || snapshot.size() > 8 * 1024 * 1024) {
+        m_error = QStringLiteral("invalid local document history snapshot");
+        return Failed{m_error, false};
+    }
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "INSERT INTO document_local_history "
+        "(conversation_id, block_id, primitive, document_epoch, snapshot) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(conversation_id, block_id, primitive, document_epoch) "
+        "DO UPDATE SET snapshot = excluded.snapshot"));
+    bindStream(query, stream);
+    query.addBindValue(snapshot);
+    if (!query.exec()) {
+        m_error = QStringLiteral("cannot save local document history: %1").arg(query.lastError().text());
+        return Failed{m_error, true};
+    }
+    m_error.clear();
+    return std::nullopt;
+}
+
 std::optional<Seq> LocalStore::lastSeen(const Actor &actor, const ConversationId &conversation) const
 {
     // `m_error` is mutable because the read methods are const: a read that fails is

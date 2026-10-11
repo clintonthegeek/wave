@@ -6,11 +6,13 @@
 #include "wave/Types.h"
 
 #include <QList>
+#include <QByteArray>
 #include <QString>
 
+#include <cstdint>
 #include <variant>
 
-/// The eight operations of docs/specs/0001-wave-0.1-protocol.md §4.
+/// The protocol operations of docs/specs/0001-wave-0.1-protocol.md §4.
 ///
 /// The set is closed. §4 says so twice — "everything the product needs is
 /// either one of these or a composition of them", and "a new operation requires
@@ -35,6 +37,7 @@ enum class OperationType : std::uint8_t {
     ReplaceBody,            // §4.6
     MoveBlock,              // §4.7
     SetDeleted,             // §4.8
+    ApplyDelta,             // §4.9
 };
 
 // ---------------------------------------------------------------------------
@@ -157,6 +160,9 @@ struct ReplaceBody
     /// block-level attributes for it, so it is the correct default for a member
     /// that has to be default-initialisable.
     BodyFormat bodyFormat = BodyFormat::textPlain();
+    /// Host-only Stage-4 conversion stored in accepted canonical events.
+    /// Submissions must omit it; historical events continue to omit it.
+    std::optional<QByteArray> documentUpdate;
 };
 
 /// `block.move` (§4.7). Re-parents and/or re-orders. Structure, not content:
@@ -182,12 +188,37 @@ struct SetDeleted
     bool deleted = true;
 };
 
+enum class ReplyMutationAction : std::uint8_t { Create, SetDeleted };
+
+/// Atomic inline reply state paired with one marker Document update (§4.9).
+struct ReplyMutation
+{
+    ReplyMutationAction action = ReplyMutationAction::Create;
+    BlockId block;
+    Position anchorPosition = Position::null();
+    QString body;
+    BodyFormat bodyFormat = BodyFormat::textPlain();
+    BlockAttrs attrs;
+    bool deleted = false;
+};
+
+/// `block.apply_delta` document update. `reply`, when present, changes the
+/// marker and reply structure in the same canonical event. `update` is retained
+/// byte-for-byte in the log.
+struct ApplyDelta
+{
+    BlockId block;
+    std::uint64_t documentEpoch = 1;
+    QByteArray update;
+    std::optional<ReplyMutation> reply;
+};
+
 // ---------------------------------------------------------------------------
-// One operation is one of the eight, and nothing else
+// One operation is one of the protocol's nine, and nothing else
 // ---------------------------------------------------------------------------
 
 /// One operation. `std::monostate` is absent on purpose: an `Operation` must
-/// name one of the eight, because an operation that names none of them is the
+/// name one of the protocol operations, because an operation that names none of them is the
 /// thing §4.0 forbids ("unknown fields MUST be rejected, not ignored").
 using OperationPayload = std::variant<
     CreateConversation,
@@ -197,7 +228,8 @@ using OperationPayload = std::variant<
     InsertBlock,
     ReplaceBody,
     MoveBlock,
-    SetDeleted>;
+    SetDeleted,
+    ApplyDelta>;
 
 using Operation = OperationPayload;
 

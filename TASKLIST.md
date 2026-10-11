@@ -592,7 +592,7 @@ event counts were inspected; see the stage-3 plan's completion footer.
   default-off 13/13, release build and offscreen application smoke pass.
 - [-] **T-402 — Block order as `IdList`.** Cancelled by ADR 0006: the manifest
   owns order; concurrent body editing does not require a structural CRDT.
-- [ ] **T-403 — Admit and render block text deltas.**
+- [~] **T-403 — Admit and render block text deltas.**
   Implement the neutral local edit path, optimistic overlay, host ACL and trial
   apply, canonical append, wire relay, cache fold and typed failure handling.
   Convert an accepted `ReplaceBody` into one durable update and store its exact
@@ -601,7 +601,8 @@ event counts were inspected; see the stage-3 plan's completion footer.
   acknowledged as an accepted Wave event.
   *Done when:* two online clients edit one block through the real window, each
   sees their own edit immediately, and the host and both caches converge.
-- [ ] **T-404 — Put reply marker identities inside blocks.**
+  Implementation: [T-403 plan](docs/plans/2026-10-11-t403-durable-text-delta-admission.md).
+- [x] **T-404 — Put reply marker identities inside blocks.** **Done 2026-10-11.**
   The first reply event atomically creates ADR 0009's void marker and the thread
   position. Persist the position in the derived thread projection; register its
   durable pin from the accepted Wave event. Do not use an ordinary character as
@@ -610,6 +611,11 @@ event counts were inspected; see the stage-3 plan's completion footer.
   of the marker yields `Detached`, an insertion before it remains resolved,
   restart/undo/playback preserve the original token, and a wrong block is stale
   or gone rather than a fabricated offset.
+  *Evidence:* full marker adapter flow, actor-local undo persisted and restored
+  through `local.db` restart, adjacent backspace/delete, insertion-before,
+  wrong-block rejection, accepted reply tombstone plus marker detachment, and
+  before/after playback cuts pass in `tst_collabtext_document`; local snapshot
+  restart and schema-v4 checks pass in `tst_store_source`. Full 16/16 CTest.
 - [ ] **T-409 — Implement typed formatting over shared text.**
   Implement the T-406-specified operation and relative span endpoints,
   overlap/insertion/deletion rules, serialization and replay behind `Document`;
@@ -617,23 +623,25 @@ event counts were inspected; see the stage-3 plan's completion footer.
   *Done when:* simultaneous text/format edits, undo and historical playback
   agree on typed nodes across two clients. If the protocol decision defers
   formatting, record that explicit change to the stage-4 deliverable and gate.
-- [ ] **T-410 — Read post-delta history during fallback.**
-  Supply a delta-aware compatibility reader or a specified export path without
-  rewriting canonical rows. Exercise old client `ReplaceBody` conflicts and
-  operation-version negotiation before enabling delta writes by default.
-  *Done when:* a fallback build displays a conversation containing accepted
-  deltas and a new build replays the same event IDs and history hashes.
-- [ ] **T-405 — Stage-4 concurrent-edit and migration gate.**
+- [ ] **T-410 — Cut all consumers over to protocol 2 together.**
+  After the server, cache, replay and editor handle every Stage-4 event, make
+  v2 the default for app and server consumers and remove pre-adoption alpha
+  migration or mixed v1/v2 fallback work. Keep the retained `ReplaceBody`
+  operation and CollabText reader fixtures required by ADR 0014.
+  *Done when:* fresh server and clients negotiate v2, exchange edits, and
+  replay the same event IDs and history hashes after restart. No v1-only
+  consumer or pre-adoption alpha store is part of the release contract.
+- [ ] **T-405 — Stage-4 concurrent-edit and convergence gate.**
   Two real clients, same block, simultaneous edits in both arrival orders;
-  both survive restart and playback. Include old logs, mixed operations,
+  both survive restart and playback. Include mixed operations,
   rejected/deferred batches, ACLs, reply markers, Unicode offsets, historical
-  cuts, crash prefixes and the T-410 fallback reader. Run the real window
+  cuts and crash prefixes. Run the real window
   twice, with the same canonical log and diffed outcomes.
-  *Done when:* the stage-4 deliverable and every T-406 compatibility obligation
-  are demonstrated with executable evidence, not library-only tests.
+  *Done when:* the stage-4 deliverable and adopted reader obligations are
+  demonstrated with executable evidence, not library-only tests.
 
 **Stage 4 gate:** simultaneous edits to one paragraph both land after restart;
-old history, replies, playback and fallback still work. No physical CRDT
+adopted history, replies and playback still work. No physical CRDT
 reclamation or offline outgoing queue is claimed by this gate.
 
 ## Stage 5 — Local-first

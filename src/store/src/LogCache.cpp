@@ -95,6 +95,22 @@ ConversationProjection &LogCache::projectionFor(const ConversationId &conversati
     return *it->second;
 }
 
+DocumentUpdateResult LogCache::createTextReplacementUpdate(const ConversationId &conversation,
+                                                            const BlockId &block,
+                                                            Revision expectedRevision,
+                                                            const QString &body)
+{
+    ConversationProjection trial(connection(), ProjectionState{}, m_store.createDocument(conversation));
+    if (!trial.rebuild(m_store, conversation))
+        return {DocumentUpdateStatus::Rejected, {}, trial.lastError()};
+    const auto it = trial.state().blocks.constFind(block.value);
+    if (it == trial.state().blocks.cend())
+        return {DocumentUpdateStatus::BlockMissing, {}, QStringLiteral("block is not present")};
+    if (it->revision != expectedRevision)
+        return {DocumentUpdateStatus::Rejected, {}, QStringLiteral("stale block revision")};
+    return trial.document().createTextUpdate(block, 0, it->body.size(), body);
+}
+
 void LogCache::catchUp()
 {
     if (!m_source || m_source->isOffline())

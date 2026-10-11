@@ -17,6 +17,10 @@ namespace Wave::CollabTextAdapter
 /// ProjectionAllocator identities; local edits require a durable producer.
 using WriterIdentityFactory = std::function<CollabText::Crdt::SharedIdentityAllocator(
     const ConversationId &, const BlockId &, std::uint64_t epoch)>;
+using LocalHistoryLoad = std::function<bool(const ConversationId &, const BlockId &, std::uint64_t,
+                                            QByteArray &, QString &)>;
+using LocalHistorySave = std::function<bool(const ConversationId &, const BlockId &, std::uint64_t,
+                                            const QByteArray &, QString &)>;
 
 /// Pinned CollabText implementation of Wave's block-body seam. Structural
 /// order, reply structure, event sequencing and authorization remain outside.
@@ -28,6 +32,8 @@ public:
     CollabTextDocument(ConversationId conversation,
                        std::uint64_t epoch,
                        WriterIdentityFactory writerIdentity = {},
+                       LocalHistoryLoad loadLocalHistory = {},
+                       LocalHistorySave saveLocalHistory = {},
                        QObject *parent = nullptr);
     ~CollabTextDocument() override;
 
@@ -42,7 +48,15 @@ public:
                                           qsizetype start,
                                           qsizetype removeLength,
                                           const QString &insertText) override;
+    DocumentMarkerUpdateResult createMarkerUpdate(const BlockId &block,
+                                                   qsizetype offset,
+                                                   AnchorAffinity affinity) override;
+    DocumentMarkerUpdateResult createMarkerCompensationUpdate(const BlockId &block,
+                                                               const Position &position,
+                                                               bool restore) override;
+    void rememberAnchorPosition(const BlockId &block, const Position &position) override;
     DocumentUpdateResult applyAcceptedUpdate(const BlockId &block, const QByteArray &update) override;
+    std::optional<DocumentUpdateProducer> producerIdentity(const QByteArray &update) const override;
     Position anchorAt(const BlockId &block, qsizetype offset, AnchorAffinity affinity) override;
     AnchorResolution resolveAnchor(const BlockId &block, const Position &position) const override;
 
@@ -53,6 +67,8 @@ private:
     ConversationId m_conversation;
     std::uint64_t m_epoch;
     WriterIdentityFactory m_writerIdentity;
+    LocalHistoryLoad m_loadLocalHistory;
+    LocalHistorySave m_saveLocalHistory;
     QHash<QString, std::shared_ptr<Entry>> m_entries;
 };
 

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "wave/WaveTransport.h"
+#include "wave/Document.h"
 
 #include <QHash>
 #include <QList>
@@ -9,6 +10,7 @@
 #include <QString>
 
 #include <cstdint>
+#include <functional>
 
 #include <optional>
 
@@ -55,6 +57,13 @@ public:
     /// authenticated, so a transport has to be told who it is speaking for.
     void setActor(const Actor &actor);
     const Actor &actor() const { return m_actor; }
+
+    /// Optional engine-neutral local editor path. When installed, ordinary body
+    /// edits are converted to an opaque update against the expected revision.
+    /// An unsupported result falls back to ReplaceBody for compatibility.
+    using TextUpdateFactory = std::function<DocumentUpdateResult(
+        const ConversationId &, const BlockId &, Revision, const QString &)>;
+    void setTextUpdateFactory(TextUpdateFactory factory) { m_textUpdateFactory = std::move(factory); }
 
     /// What happened to one submission, as far as the caller can know *now*.
     ///
@@ -150,6 +159,14 @@ public:
                      const BlockId &block,
                      Revision expectedRevision,
                      const QString &body);
+
+    /// Publishes one opaque Document update. The caller creates and retains the
+    /// exact update bytes from its local document session; the writer does not
+    /// reinterpret engine data or mint an event-local producer identity.
+    bool applyTextUpdate(const ConversationId &conversation,
+                         const BlockId &block,
+                         const QByteArray &update,
+                         std::uint64_t documentEpoch = 1);
 
     /// Ephemeral editor presentation, forwarded through the neutral transport.
     /// The caret is a QString/Qt UTF-16 code-unit offset for drawing only; it is
@@ -259,7 +276,8 @@ Q_SIGNALS:
     /// that submission, because the immediate path reports through `submission()`.
     void submissionFailed(const Wave::ConversationId &conversation, const QString &reason);
 
-    /// A ReplaceBody answer, including synchronous LocalTransport answers.
+    /// A text-edit answer (ReplaceBody or ApplyDelta), including synchronous
+    /// LocalTransport answers.
     /// Separate from the generic signal so an editor keeping text open during
     /// autosave can match its own block instead of consuming another operation's
     /// answer in the same conversation.
@@ -313,6 +331,7 @@ private:
     static BlockId newBlockId();
 
     WaveTransport *m_transport = nullptr;
+    TextUpdateFactory m_textUpdateFactory;
     Actor m_actor;
     int m_inFlight = 0;
     QString m_error;

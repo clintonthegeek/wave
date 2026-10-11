@@ -42,6 +42,7 @@ private Q_SLOTS:
     void aSubmitCarriesItsContentHashAndTheServerCanRecomputeIt();
     void legacyHandshakeShapeRemainsReadable();
     void protocolOffersAreValidated();
+    void applyDeltaUsesCanonicalOpaqueWireBytes();
 };
 
 // ---------------------------------------------------------------------------
@@ -497,6 +498,56 @@ void TestWire::aPayloadSurvivesTheWireByteForByte()
                  e.operation = operation;
                  return Canonical::eventId(e);
              }());
+}
+
+void TestWire::applyDeltaUsesCanonicalOpaqueWireBytes()
+{
+    const Operation operation{ApplyDelta{BlockId{QStringLiteral("b").rightJustified(32, QLatin1Char('0'))},
+                                         1,
+                                         QByteArrayLiteral("wdlt1:AQ")}};
+    const QByteArray canonical = Canonical::payloadBytes(operation);
+    QCOMPARE(canonical,
+             QByteArrayLiteral("{\"block_id\":\"0000000000000000000000000000000b\",\"delta\":\"wdlt1:AQ\",\"document_epoch\":1,\"reply\":null}"));
+    OperationBatch batch = OperationBatch::create(conversation(), {operation});
+    const auto decoded = Wire::decode(encoded(Wire::Frame{Wire::Submit{
+        batch.conversation, batch.batchId, batch.operations,
+        Canonical::batchContentHash(batch.conversation, batch.operations)}}));
+    QVERIFY2(decoded.has_value(), "a valid block.apply_delta submit must decode");
+    const auto *submit = std::get_if<Wire::Submit>(&*decoded);
+    QVERIFY2(submit && submit->operations.size() == 1, "delta submit must retain one operation");
+    QCOMPARE(Canonical::payloadBytes(submit->operations.first()), canonical);
+    QVERIFY2(!Canonical::decodePayload(OperationType::ApplyDelta,
+                  QByteArrayLiteral("{\"block_id\":\"0000000000000000000000000000000b\",\"delta\":\"wdlt1:AQ=\",\"document_epoch\":1,\"reply\":null}")).has_value(),
+             "padded noncanonical base64url must be rejected");
+
+    ReplyMutation reply;
+    reply.action = ReplyMutationAction::Create;
+    reply.block = BlockId{QStringLiteral("10000000-0000-4000-8000-000000000001")};
+    reply.anchorPosition = Position::fromToken(QByteArrayLiteral("wpos2:AA"));
+    reply.body = QStringLiteral("inline reply");
+    const Operation inlineReply{ApplyDelta{BlockId{QStringLiteral("b").rightJustified(32, QLatin1Char('0'))},
+                                           1, QByteArrayLiteral("wdlt1:AQ"), reply}};
+    const QByteArray replyBytes = Canonical::payloadBytes(inlineReply);
+    QVERIFY2(replyBytes.contains("\"reply\":{\"action\":\"create\""),
+             "first inline reply must encode the atomic create form");
+    const auto replyDecoded = Canonical::decodePayload(OperationType::ApplyDelta, replyBytes);
+    QVERIFY2(replyDecoded.has_value(), "atomic inline reply payload must decode");
+    QCOMPARE(Canonical::payloadBytes(*replyDecoded), replyBytes);
+
+    ReplaceBody converted{BlockId{QStringLiteral("b").rightJustified(32, QLatin1Char('0'))},
+                           Revision{4}, QStringLiteral("converted"), BodyFormat::textPlain()};
+    converted.documentUpdate = QByteArrayLiteral("wdlt1:AQ");
+    const Operation replacement{converted};
+    const QByteArray replacementBytes = Canonical::payloadBytes(replacement);
+    OperationBatch replacementBatch = OperationBatch::create(conversation(), {replacement});
+    const auto replacementDecoded = Wire::decode(encoded(Wire::Frame{Wire::Submit{
+        replacementBatch.conversation, replacementBatch.batchId, replacementBatch.operations,
+        Canonical::batchContentHash(replacementBatch.conversation, replacementBatch.operations)}}));
+    QVERIFY2(replacementDecoded.has_value(), "event-only replacement metadata must remain wire-readable");
+    const auto *replacementSubmit = std::get_if<Wire::Submit>(&*replacementDecoded);
+    QVERIFY2(replacementSubmit && replacementSubmit->operations.size() == 1,
+             "converted replacement must remain one operation");
+    QCOMPARE(Canonical::payloadBytes(replacementSubmit->operations.first()), replacementBytes);
 }
 
 void TestWire::aRefusalCarriesNothingAtAll()

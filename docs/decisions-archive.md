@@ -2860,3 +2860,26 @@ restart. The opt-in suite passed 16/16, the clean default-off suite 13/13, the
 release preset built, and the real opt-in app passed its offscreen startup smoke.
 T-401 is complete; canonical delta admission, transport relay and two-client
 convergence remain T-403/T-405.
+
+## 2026-10-11 — Cut pre-release consumers over together
+
+Wave has no installed users or adopted persistent data. We are not building a
+v2-to-v1 history reader or migrating experimental alpha stores; those would add
+another projection path without protecting a consumer. ADR 0014 makes the
+Stage-4 release a coordinated protocol-v2 cutover after the server, cache,
+replay and real window support the complete event set. The adopted CollabText
+reader fixtures remain mandatory, and `block.replace_body` remains a specified
+operation; only cross-version Wave-client and pre-adoption migration guarantees
+are removed.
+
+## 2026-10-11 — T-404 marker undo stays on the device
+
+CollabText's shared operation log reconstructs marker visibility, but it does
+not reconstruct the originating actor's undo cursor. Wave persists the public
+`LocalHistorySnapshot` fields in a versioned opaque `local.db` row keyed by
+document stream, and restores them only after replaying the accepted prefix.
+This remains local state: it neither changes canonical acceptance nor gets
+replicated. The saved cursor advances only after the accepted update is folded;
+failure to save local undo metadata cannot make an already accepted event look
+rejected. The T-404 restart, movement, adjacent-deletion, detachment and
+playback checks pass in the current candidate.

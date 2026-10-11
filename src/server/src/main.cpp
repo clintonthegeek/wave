@@ -9,15 +9,18 @@
 
 #include "wave/EventStore.h"
 #include "wave/LocalTransport.h"
+#include "wave/LocalStore.h"
 #include "wave/server/ConversationRegistry.h"
 #include "wave/server/SocketServer.h"
 #include "wave/server/UserStore.h"
 #ifdef WAVE_ENABLE_COLLABTEXT_ADAPTER
 #include "wave/collabtext/CollabTextDocument.h"
+#include "wave/collabtext/DurableIdentityAllocator.h"
 #endif
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QByteArray>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTextStream>
@@ -51,6 +54,42 @@ QString dataDirectory()
     QDir().mkpath(path);
     return path;
 }
+
+#ifdef WAVE_ENABLE_COLLABTEXT_ADAPTER
+Wave::CollabTextAdapter::WriterIdentityFactory writerIdentityFactory(Wave::LocalStore &state)
+{
+    return [&state](const Wave::ConversationId &conversation,
+                    const Wave::BlockId &block,
+                    std::uint64_t epoch) -> CollabText::Crdt::SharedIdentityAllocator {
+        const Wave::DocumentStream stream{conversation, block, Wave::DocumentPrimitive::Text,
+                                          static_cast<qint64>(epoch)};
+        auto identityResult = state.documentProducerIdentity(stream);
+        const auto *identity = std::get_if<Wave::DocumentProducerIdentity>(&identityResult);
+        if (!identity)
+            return {};
+        const QByteArray actorId = identity->actorId;
+        const auto nextCounter = identity->nextCounter;
+        auto reserve = [&state, stream](std::uint64_t count)
+            -> Wave::CollabTextAdapter::DurableReserveResult {
+            auto result = state.reserveDocumentProducer(stream, count);
+            if (const auto *range = std::get_if<Wave::ProducerReservation>(&result))
+                return Wave::CollabTextAdapter::DurableCounterRange{range->actorId,
+                                                                    range->firstCounter,
+                                                                    range->count};
+            return Wave::CollabTextAdapter::DurableAllocatorFailure{
+                std::get<Wave::Failed>(result).reason};
+        };
+        auto observe = [&state, stream, actorId](std::uint64_t counter) -> std::optional<QString> {
+            if (const auto failure = state.observeDocumentProducerCounter(stream, actorId, counter))
+                return failure->reason;
+            return std::nullopt;
+        };
+        QString error;
+        return Wave::CollabTextAdapter::DurableIdentityAllocator::create(
+            actorId, nextCounter, std::move(reserve), std::move(observe), error);
+    };
+}
+#endif
 
 void usage(QTextStream &out)
 {
@@ -91,6 +130,42 @@ int main(int argc, char **argv)
 #ifdef WAVE_ENABLE_COLLABTEXT_ADAPTER
     store.setDocumentFactory([](const Wave::ConversationId &conversation) {
         return std::make_unique<Wave::CollabTextAdapter::CollabTextDocument>(conversation, 1);
+    });
+    const QString producerDirectory = QDir(path).filePath(QStringLiteral("document-producers"));
+    QDir().mkpath(producerDirectory);
+    Wave::LocalStore producerState(producerDirectory);
+    if (const auto failure = producerState.open()) {
+        out << "cannot open host document producer state: " << failure->reason << "\n";
+        return 1;
+    }
+    const auto hostWriterIdentity = writerIdentityFactory(producerState);
+    const Wave::CollabTextAdapter::LocalHistoryLoad loadHostHistory = [&producerState](
+        const Wave::ConversationId &conversation, const Wave::BlockId &block, std::uint64_t epoch,
+        QByteArray &snapshot, QString &error) {
+        const Wave::DocumentStream stream{conversation, block, Wave::DocumentPrimitive::Text,
+                                          static_cast<qint64>(epoch)};
+        auto result = producerState.documentLocalHistory(stream);
+        if (const auto *failure = std::get_if<Wave::Failed>(&result)) {
+            error = failure->reason;
+            return false;
+        }
+        snapshot = std::get<QByteArray>(result);
+        return true;
+    };
+    const Wave::CollabTextAdapter::LocalHistorySave saveHostHistory = [&producerState](
+        const Wave::ConversationId &conversation, const Wave::BlockId &block, std::uint64_t epoch,
+        const QByteArray &snapshot, QString &error) {
+        const Wave::DocumentStream stream{conversation, block, Wave::DocumentPrimitive::Text,
+                                          static_cast<qint64>(epoch)};
+        if (const auto failure = producerState.saveDocumentLocalHistory(stream, snapshot)) {
+            error = failure->reason;
+            return false;
+        }
+        return true;
+    };
+    store.setHostDocumentFactory([hostWriterIdentity, loadHostHistory, saveHostHistory](const Wave::ConversationId &conversation) {
+        return std::make_unique<Wave::CollabTextAdapter::CollabTextDocument>(
+            conversation, 1, hostWriterIdentity, loadHostHistory, saveHostHistory);
     });
 #endif
     if (const auto failure = store.open()) {

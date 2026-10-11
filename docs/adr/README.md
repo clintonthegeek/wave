@@ -19,6 +19,7 @@ advice.** If your change contradicts one, stop and follow the
 | [0011](0011-scoped-document-producers.md) | Scoped document producer identities | accepted |
 | [0012](0012-producer-counter-exhaustion-sentinel.md) | Producer counter exhaustion sentinel | accepted |
 | [0013](0013-neutral-document-update-surface.md) | Engine-neutral document update surface | accepted |
+| [0014](0014-no-pre-adoption-protocol-compatibility.md) | No pre-adoption protocol compatibility obligation | accepted |
 
 ## How to write one
 

@@ -149,13 +149,15 @@ QString operationTypeId(OperationType type)
         return QStringLiteral("block.move");
     case OperationType::SetDeleted:
         return QStringLiteral("block.set_deleted");
+    case OperationType::ApplyDelta:
+        return QStringLiteral("block.apply_delta");
     }
     return QString();
 }
 
 bool operationTypeFromId(const QString &id, OperationType *out)
 {
-    static const std::array<std::pair<const char *, OperationType>, 8> table{{
+    static const std::array<std::pair<const char *, OperationType>, 9> table{{
         {"conversation.create", OperationType::CreateConversation},
         {"conversation.rename", OperationType::RenameConversation},
         {"conversation.add_participant", OperationType::AddParticipant},
@@ -164,6 +166,7 @@ bool operationTypeFromId(const QString &id, OperationType *out)
         {"block.replace_body", OperationType::ReplaceBody},
         {"block.move", OperationType::MoveBlock},
         {"block.set_deleted", OperationType::SetDeleted},
+        {"block.apply_delta", OperationType::ApplyDelta},
     }};
     for (const auto &entry : table) {
         if (id == QLatin1String(entry.first)) {
@@ -301,12 +304,15 @@ QByteArray payloadBytes(const Operation &operation)
                     {QByteArrayLiteral("position"), positionIntentBytes(payload.positionIntent)},
                 });
             } else if constexpr (std::is_same_v<T, ReplaceBody>) {
-                return jsonObject({
+                QList<QPair<QByteArray, QByteArray>> members{
                     {QByteArrayLiteral("block_id"), jsonString(payload.block.value)},
                     {QByteArrayLiteral("body"), jsonString(payload.body)},
                     {QByteArrayLiteral("body_format"), jsonString(payload.bodyFormat.id())},
-                    {QByteArrayLiteral("expected_revision"), jsonInteger(payload.expectedRevision.value)},
-                });
+                };
+                if (payload.documentUpdate)
+                    members.append({QByteArrayLiteral("document_update"), jsonString(QString::fromLatin1(*payload.documentUpdate))});
+                members.append({QByteArrayLiteral("expected_revision"), jsonInteger(payload.expectedRevision.value)});
+                return jsonObject(members);
             } else if constexpr (std::is_same_v<T, MoveBlock>) {
                 return jsonObject({
                     {QByteArrayLiteral("anchor_block_id"), nullable(asOptionalString(payload.anchorBlock))},
@@ -318,6 +324,35 @@ QByteArray payloadBytes(const Operation &operation)
                 return jsonObject({
                     {QByteArrayLiteral("block_id"), jsonString(payload.block.value)},
                     {QByteArrayLiteral("deleted"), payload.deleted ? QByteArrayLiteral("true") : QByteArrayLiteral("false")},
+                });
+            } else if constexpr (std::is_same_v<T, ApplyDelta>) {
+                QByteArray replyBytes = QByteArrayLiteral("null");
+                if (payload.reply) {
+                    const ReplyMutation &reply = *payload.reply;
+                    const QByteArray position = jsonString(QString::fromLatin1(reply.anchorPosition.token()));
+                    if (reply.action == ReplyMutationAction::Create) {
+                        replyBytes = jsonObject({
+                            {QByteArrayLiteral("action"), jsonString(QStringLiteral("create"))},
+                            {QByteArrayLiteral("anchor_position"), position},
+                            {QByteArrayLiteral("attrs"), attrsBytesImpl(reply.attrs)},
+                            {QByteArrayLiteral("block_id"), jsonString(reply.block.value)},
+                            {QByteArrayLiteral("body"), jsonString(reply.body)},
+                            {QByteArrayLiteral("body_format"), jsonString(reply.bodyFormat.id())},
+                        });
+                    } else {
+                        replyBytes = jsonObject({
+                            {QByteArrayLiteral("action"), jsonString(QStringLiteral("set_deleted"))},
+                            {QByteArrayLiteral("anchor_position"), position},
+                            {QByteArrayLiteral("block_id"), jsonString(reply.block.value)},
+                            {QByteArrayLiteral("deleted"), reply.deleted ? QByteArrayLiteral("true") : QByteArrayLiteral("false")},
+                        });
+                    }
+                }
+                return jsonObject({
+                    {QByteArrayLiteral("block_id"), jsonString(payload.block.value)},
+                    {QByteArrayLiteral("delta"), jsonString(QString::fromLatin1(payload.update))},
+                    {QByteArrayLiteral("document_epoch"), jsonInteger(static_cast<qint64>(payload.documentEpoch))},
+                    {QByteArrayLiteral("reply"), replyBytes},
                 });
             }
         },
@@ -760,7 +795,7 @@ std::optional<Operation> decodePayload(OperationType type, const QByteArray &jso
         StrictObject strict(object,
                             {QByteArrayLiteral("block_id"), QByteArrayLiteral("body"),
                              QByteArrayLiteral("body_format"), QByteArrayLiteral("expected_revision")},
-                            {});
+                            {QByteArrayLiteral("document_update")});
         if (!strict.accept()) {
             return std::nullopt;
         }
@@ -772,10 +807,23 @@ std::optional<Operation> decodePayload(OperationType type, const QByteArray &jso
         if (!expected) {
             return std::nullopt;
         }
-        return ReplaceBody{BlockId{strict.str(QByteArrayLiteral("block_id"))},
-                           Revision{*expected},
-                           strict.str(QByteArrayLiteral("body")),
-                           *format};
+        ReplaceBody payload{BlockId{strict.str(QByteArrayLiteral("block_id"))},
+                            Revision{*expected},
+                            strict.str(QByteArrayLiteral("body")),
+                            *format};
+        if (object.contains(QStringLiteral("document_update"))) {
+            const QByteArray wrapped = strict.str(QByteArrayLiteral("document_update")).toLatin1();
+            if (!wrapped.startsWith("wdlt1:") || wrapped.size() > 1398108)
+                return std::nullopt;
+            const QByteArray suffix = wrapped.mid(6);
+            const QByteArray decoded = QByteArray::fromBase64(
+                suffix, QByteArray::Base64UrlEncoding | QByteArray::AbortOnBase64DecodingErrors);
+            if (decoded.isEmpty() || decoded.size() > 1048576
+                || decoded.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals) != suffix)
+                return std::nullopt;
+            payload.documentUpdate = wrapped;
+        }
+        return payload;
     }
     case OperationType::MoveBlock: {
         StrictObject strict(object,
@@ -799,6 +847,57 @@ std::optional<Operation> decodePayload(OperationType type, const QByteArray &jso
             return std::nullopt;
         }
         payload.positionIntent = position.intent;
+        return payload;
+    }
+    case OperationType::ApplyDelta: {
+        StrictObject strict(object,
+                            {QByteArrayLiteral("block_id"), QByteArrayLiteral("delta"),
+                             QByteArrayLiteral("document_epoch"), QByteArrayLiteral("reply")}, {});
+        if (!strict.accept()) return std::nullopt;
+        const qint64 epoch = strict.integer(QByteArrayLiteral("document_epoch")).value_or(0);
+        const QByteArray wrapped = strict.str(QByteArrayLiteral("delta")).toLatin1();
+        if (epoch < 1 || !wrapped.startsWith("wdlt1:") || wrapped.size() > 1398108) return std::nullopt;
+        const QByteArray suffix = wrapped.mid(6);
+        const QByteArray decoded = QByteArray::fromBase64(suffix, QByteArray::Base64UrlEncoding | QByteArray::AbortOnBase64DecodingErrors);
+        if (decoded.isEmpty() || decoded.size() > 1048576
+            || decoded.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals) != suffix) return std::nullopt;
+        ApplyDelta payload{BlockId{strict.str(QByteArrayLiteral("block_id"))},
+                           static_cast<std::uint64_t>(epoch), wrapped};
+        const QJsonValue replyValue = object.value(QStringLiteral("reply"));
+        if (!replyValue.isNull()) {
+            if (!replyValue.isObject()) return std::nullopt;
+            const QJsonObject replyObject = replyValue.toObject();
+            const QString action = replyObject.value(QStringLiteral("action")).toString();
+            ReplyMutation reply;
+            reply.block = BlockId{replyObject.value(QStringLiteral("block_id")).toString()};
+            const QString position = replyObject.value(QStringLiteral("anchor_position")).toString();
+            if (!position.startsWith(QStringLiteral("wpos2:"))) return std::nullopt;
+            reply.anchorPosition = Position::fromToken(position.toLatin1());
+            if (action == QStringLiteral("create")) {
+                StrictObject replyStrict(replyObject,
+                    {QByteArrayLiteral("action"), QByteArrayLiteral("anchor_position"),
+                     QByteArrayLiteral("attrs"), QByteArrayLiteral("block_id"),
+                     QByteArrayLiteral("body"), QByteArrayLiteral("body_format")}, {});
+                if (!replyStrict.accept()) return std::nullopt;
+                const auto format = formatFromJson(replyObject.value(QStringLiteral("body_format")));
+                const auto attrs = attrsFromJsonValue(replyObject.value(QStringLiteral("attrs")));
+                if (!format || !attrs || reply.block.isNull()) return std::nullopt;
+                reply.action = ReplyMutationAction::Create;
+                reply.body = replyStrict.str(QByteArrayLiteral("body"));
+                reply.bodyFormat = *format;
+                reply.attrs = *attrs;
+            } else if (action == QStringLiteral("set_deleted")) {
+                StrictObject replyStrict(replyObject,
+                    {QByteArrayLiteral("action"), QByteArrayLiteral("anchor_position"),
+                     QByteArrayLiteral("block_id"), QByteArrayLiteral("deleted")}, {});
+                if (!replyStrict.accept() || reply.block.isNull()) return std::nullopt;
+                reply.action = ReplyMutationAction::SetDeleted;
+                reply.deleted = replyStrict.boolean(QByteArrayLiteral("deleted"));
+            } else {
+                return std::nullopt;
+            }
+            payload.reply = std::move(reply);
+        }
         return payload;
     }
     case OperationType::SetDeleted: {

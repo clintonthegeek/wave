@@ -2,6 +2,7 @@
 #pragma once
 
 #include "wave/Types.h"
+#include "wave/Position.h"
 
 #include <QList>
 #include <QObject>
@@ -199,6 +200,10 @@ struct ThreadSummary
     /// elsewhere never detaches it, and there is no offset in this struct to
     /// invalidate.
     std::optional<BlockId> anchorBlock;
+    /// The durable identity inside the anchor block, or null for whole-block.
+    Position anchorPosition = Position::null();
+    /// Current local resolution; `Detached` still keeps the thread and token.
+    AnchorResolution positionResolution = ResolvedOffset{0};
     QList<BlockSummary> blocks;
 
     friend bool operator==(const ThreadSummary &, const ThreadSummary &) = default;

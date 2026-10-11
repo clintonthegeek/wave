@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–3 passed; T-406 through T-408 are complete, and pre-adoption alpha compatibility is out of scope because there is no install base. T-401 now backs EventStore recovery, cache and playback with the opt-in CollabText adapter behind an engine-neutral `Document`; 16/16 opt-in and 13/13 default-off tests pass, and the release build succeeds. **Current: T-403**, to admit durable text deltas through host authorization, canonical append, relay and cache replay; see the [Stage-4 integration plan](plans/2026-10-10-t406-collabtext-integration.md).
+Stages 0–3 passed; T-406 through T-408 and T-404 are complete. ADR 0014 removes pre-adoption alpha migration and mixed-client fallback obligations because there is no install base. **Current Stage-4 implementation: T-403** has durable producer claims, host replacement conversion, exact-byte replay and a local editor update path; its two-window protocol-v2 gate remains, while T-404's atomic first-reply path, local undo restart, and playback cuts pass all 16 CTest targets and the release preset builds; details are in the [T-403](plans/2026-10-11-t403-durable-text-delta-admission.md) and [T-404](plans/2026-10-11-t404-inline-reply-markers.md) plans.
 
 ## Boundaries that govern the next work
 
@@ -13,5 +13,3 @@ Stages 0–3 passed; T-406 through T-408 are complete, and pre-adoption alpha co
 - `ConversationSource` is the GUI read seam; `ConversationWriter` assembles operations; `WaveTransport` carries them. `waveshell` never links `Wave::Store`.
 - Drafts use `publishDraft`/`withdrawDraft` and never enter history, unread state, playback or cursors; the host stamps the authenticated author.
 - ADR 0009 requires a void identity for within-block replies; the [adoption review](plans/2026-10-11-collabtext-consumer-adoption.md) keeps production cutover behind stage-4 compatibility gates.
-
-The last recorded Wave run was 13/13 CTest targets; rerun relevant tests and drive the real window for the current task.

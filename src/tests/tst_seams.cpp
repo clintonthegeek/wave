@@ -162,9 +162,22 @@ public:
     {
         return {DocumentUpdateStatus::Unsupported, {}, QStringLiteral("mock has no text engine")};
     }
+    DocumentMarkerUpdateResult createMarkerUpdate(const BlockId &, qsizetype, AnchorAffinity) override
+    {
+        return {DocumentUpdateStatus::Unsupported, {}, Position::null(), QStringLiteral("mock has no markers")};
+    }
+    DocumentMarkerUpdateResult createMarkerCompensationUpdate(const BlockId &, const Position &, bool) override
+    {
+        return {DocumentUpdateStatus::Unsupported, {}, Position::null(), QStringLiteral("mock has no markers")};
+    }
+    void rememberAnchorPosition(const BlockId &, const Position &) override {}
     DocumentUpdateResult applyAcceptedUpdate(const BlockId &, const QByteArray &) override
     {
         return {DocumentUpdateStatus::Unsupported, {}, QStringLiteral("mock has no text engine")};
+    }
+    std::optional<DocumentUpdateProducer> producerIdentity(const QByteArray &) const override
+    {
+        return std::nullopt;
     }
     Position anchorAt(const BlockId &, qsizetype, AnchorAffinity) override { return Position::null(); }
     AnchorResolution resolveAnchor(const BlockId &, const Position &) const override { return ResolvedOffset{0}; }
@@ -348,13 +361,15 @@ void TestSeams::operationSetIsClosedAndSevenAreInvertible()
     QVERIFY(isInvertible(OperationType::ReplaceBody));
     QVERIFY(isInvertible(OperationType::MoveBlock));
     QVERIFY(isInvertible(OperationType::SetDeleted));
+    QVERIFY(isInvertible(OperationType::ApplyDelta));
 
     // The set is closed, and the variant is how that is enforced: eight
     // alternatives, and a ninth stops every exhaustive visit in the tree from
     // compiling.
-    static_assert(std::variant_size_v<OperationPayload> == 8);
+    static_assert(std::variant_size_v<OperationPayload> == 9);
     QCOMPARE(operationType(RenameConversation{QStringLiteral("x")}), OperationType::RenameConversation);
     QCOMPARE(operationType(SetDeleted{block(), true}), OperationType::SetDeleted);
+    QCOMPARE(operationType(ApplyDelta{block(), 1, QByteArrayLiteral("wdlt1:AQ")}), OperationType::ApplyDelta);
 }
 
 void TestSeams::bodyFormatRegistryIsClosed()

@@ -102,12 +102,44 @@ DocumentUpdateResult WholeDocumentDocument::createTextUpdate(const BlockId &bloc
             {}, QStringLiteral("whole-body Document does not support shared text updates")};
 }
 
+DocumentMarkerUpdateResult WholeDocumentDocument::createMarkerUpdate(const BlockId &block,
+                                                                      qsizetype offset,
+                                                                      AnchorAffinity affinity)
+{
+    Q_UNUSED(offset)
+    Q_UNUSED(affinity)
+    return {contains(block) ? DocumentUpdateStatus::Unsupported : DocumentUpdateStatus::BlockMissing,
+            {}, Position::null(), QStringLiteral("whole-document adapter has no inline markers")};
+}
+
+DocumentMarkerUpdateResult WholeDocumentDocument::createMarkerCompensationUpdate(const BlockId &block,
+                                                                                  const Position &position,
+                                                                                  bool restore)
+{
+    Q_UNUSED(position)
+    Q_UNUSED(restore)
+    return {contains(block) ? DocumentUpdateStatus::Unsupported : DocumentUpdateStatus::BlockMissing,
+            {}, Position::null(), QStringLiteral("whole-document adapter has no inline markers")};
+}
+
+void WholeDocumentDocument::rememberAnchorPosition(const BlockId &block, const Position &position)
+{
+    Q_UNUSED(block)
+    Q_UNUSED(position)
+}
+
 DocumentUpdateResult WholeDocumentDocument::applyAcceptedUpdate(const BlockId &block,
                                                                 const QByteArray &update)
 {
     Q_UNUSED(update)
     return {contains(block) ? DocumentUpdateStatus::Unsupported : DocumentUpdateStatus::BlockMissing,
             {}, QStringLiteral("whole-body Document cannot apply shared text updates")};
+}
+
+std::optional<DocumentUpdateProducer> WholeDocumentDocument::producerIdentity(const QByteArray &update) const
+{
+    Q_UNUSED(update)
+    return std::nullopt;
 }
 
 Position WholeDocumentDocument::anchorAt(const BlockId &block, qsizetype offset, AnchorAffinity affinity)

@@ -128,7 +128,28 @@ public:
     /// Construction policy for body projections. Set before `open`; the store
     /// owns only the factory, while every projection owns its fresh Document.
     void setDocumentFactory(DocumentFactory factory);
+    /// Writer-backed document factory reserved for host-generated replacement
+    /// conversions. It must use a durable server producer allocator. Normal
+    /// projections never call local edit methods on this instance.
+    void setHostDocumentFactory(DocumentFactory factory);
     std::unique_ptr<Document> createDocument(const ConversationId &conversation) const;
+    std::unique_ptr<Document> createHostDocument(const ConversationId &conversation) const;
+    bool hasHostDocumentFactory() const { return bool(m_hostDocumentFactory); }
+
+    /// Checks whether an accepted producer identity is unclaimed or already
+    /// bound to this authenticated principal and document stream. Call only
+    /// after block-write authorization; appendBatch repeats and commits the
+    /// claim atomically with the event.
+    bool documentProducerClaimAllowed(const ConversationId &conversation,
+                                      const BlockId &block,
+                                      std::uint64_t epoch,
+                                      const Actor &principal,
+                                      const QByteArray &update) const;
+
+    /// Whether canonical history has established the retained inline-reply pin.
+    /// Pins are derived and rebuilt from accepted reply events; no release path
+    /// is enabled during initial adoption.
+    bool hasRetainedAnchorPin(const ConversationId &conversation, const ThreadId &thread) const;
 
     bool isOpen() const;
     QString path() const { return m_path; }
@@ -279,6 +300,10 @@ public:
     static bool ensureIdentity(QSqlQuery &query, const Event &createEvent);
 
 private:
+    bool recordDocumentProducerClaim(QSqlDatabase &db, const Event &event, QString *failure) const;
+    bool rebuildDocumentProducerClaims();
+    bool recordAnchorPin(QSqlDatabase &db, const Event &event, QString *failure) const;
+    bool rebuildAnchorPins();
     bool exec(QSqlQuery &query, const QByteArray &sql);
     bool applySchema();
     /// Events in `(afterSeq, conversation]` or `[afterSeq, conversation]`, following `inclusive`
@@ -293,6 +318,7 @@ private:
     QString m_path;
     QString m_connectionName;
     DocumentFactory m_documentFactory;
+    DocumentFactory m_hostDocumentFactory;
     bool m_open = false;
 };
 

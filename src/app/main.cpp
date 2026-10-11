@@ -239,8 +239,69 @@ int main(int argc, char *argv[])
 
 #ifdef WAVE_ENABLE_COLLABTEXT_ADAPTER
     const auto writerIdentity = writerIdentityFactory(localState);
-    store.setDocumentFactory([writerIdentity](const Wave::ConversationId &conversation) {
-        return std::make_unique<Wave::CollabTextAdapter::CollabTextDocument>(conversation, 1, writerIdentity);
+    const Wave::CollabTextAdapter::LocalHistoryLoad loadLocalHistory = [&localState](
+        const Wave::ConversationId &conversation, const Wave::BlockId &block, std::uint64_t epoch,
+        QByteArray &snapshot, QString &error) {
+        const Wave::DocumentStream stream{conversation, block, Wave::DocumentPrimitive::Text,
+                                          static_cast<qint64>(epoch)};
+        auto result = localState.documentLocalHistory(stream);
+        if (const auto *failure = std::get_if<Wave::Failed>(&result)) {
+            error = failure->reason;
+            return false;
+        }
+        snapshot = std::get<QByteArray>(result);
+        return true;
+    };
+    const Wave::CollabTextAdapter::LocalHistorySave saveLocalHistory = [&localState](
+        const Wave::ConversationId &conversation, const Wave::BlockId &block, std::uint64_t epoch,
+        const QByteArray &snapshot, QString &error) {
+        const Wave::DocumentStream stream{conversation, block, Wave::DocumentPrimitive::Text,
+                                          static_cast<qint64>(epoch)};
+        if (const auto failure = localState.saveDocumentLocalHistory(stream, snapshot)) {
+            error = failure->reason;
+            return false;
+        }
+        return true;
+    };
+    store.setDocumentFactory([writerIdentity, loadLocalHistory, saveLocalHistory](const Wave::ConversationId &conversation) {
+        return std::make_unique<Wave::CollabTextAdapter::CollabTextDocument>(
+            conversation, 1, writerIdentity, loadLocalHistory, saveLocalHistory);
+    });
+    const QString hostProducerDirectory = QDir(dataPath).filePath(QStringLiteral("document-producers"));
+    QDir().mkpath(hostProducerDirectory);
+    Wave::LocalStore hostProducerState(hostProducerDirectory);
+    if (const auto failure = hostProducerState.open()) {
+        qCritical().noquote() << i18n("Cannot open host document producer state: %1", failure->reason);
+        return 4;
+    }
+    const auto hostWriterIdentity = writerIdentityFactory(hostProducerState);
+    const Wave::CollabTextAdapter::LocalHistoryLoad loadHostHistory = [&hostProducerState](
+        const Wave::ConversationId &conversation, const Wave::BlockId &block, std::uint64_t epoch,
+        QByteArray &snapshot, QString &error) {
+        const Wave::DocumentStream stream{conversation, block, Wave::DocumentPrimitive::Text,
+                                          static_cast<qint64>(epoch)};
+        auto result = hostProducerState.documentLocalHistory(stream);
+        if (const auto *failure = std::get_if<Wave::Failed>(&result)) {
+            error = failure->reason;
+            return false;
+        }
+        snapshot = std::get<QByteArray>(result);
+        return true;
+    };
+    const Wave::CollabTextAdapter::LocalHistorySave saveHostHistory = [&hostProducerState](
+        const Wave::ConversationId &conversation, const Wave::BlockId &block, std::uint64_t epoch,
+        const QByteArray &snapshot, QString &error) {
+        const Wave::DocumentStream stream{conversation, block, Wave::DocumentPrimitive::Text,
+                                          static_cast<qint64>(epoch)};
+        if (const auto failure = hostProducerState.saveDocumentLocalHistory(stream, snapshot)) {
+            error = failure->reason;
+            return false;
+        }
+        return true;
+    };
+    store.setHostDocumentFactory([hostWriterIdentity, loadHostHistory, saveHostHistory](const Wave::ConversationId &conversation) {
+        return std::make_unique<Wave::CollabTextAdapter::CollabTextDocument>(
+            conversation, 1, hostWriterIdentity, loadHostHistory, saveHostHistory);
     });
 #endif
     if (const auto failure = store.open()) {
@@ -284,6 +345,14 @@ int main(int argc, char *argv[])
     // as — two identities in one client would mean writing as someone you cannot read.
     Wave::ConversationWriter writer(transport.get());
     writer.setActor(Wave::Actor{actorAddress});
+    if (host.isEmpty()) {
+        writer.setTextUpdateFactory([&cache](const Wave::ConversationId &conversation,
+                                             const Wave::BlockId &block,
+                                             Wave::Revision revision,
+                                             const QString &body) {
+            return cache.createTextReplacementUpdate(conversation, block, revision, body);
+        });
+    }
 
     Wave::MainWindow window(&source, &writer);
     window.setAuthorityStatusSource(transport.get(), host.isEmpty()

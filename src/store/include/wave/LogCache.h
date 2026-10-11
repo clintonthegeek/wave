@@ -127,6 +127,14 @@ public:
     /// on first use. Created on demand and owned here.
     ConversationProjection &projectionFor(const ConversationId &conversation);
 
+    /// Creates a full-visible-text replacement update on a disposable replay of
+    /// the verified cache prefix. The live read projection is never speculatively
+    /// mutated by a local editor operation.
+    DocumentUpdateResult createTextReplacementUpdate(const ConversationId &conversation,
+                                                       const BlockId &block,
+                                                       Revision expectedRevision,
+                                                       const QString &body);
+
     /// This cache's own connection to the store's file.
     ///
     /// Its own, like the one `LocalTransport` kept: the store does not expose its handle, and a

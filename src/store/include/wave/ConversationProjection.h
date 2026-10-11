@@ -108,6 +108,8 @@ struct ThreadProjection
     /// Null for the root thread; §4.5.1's derived id for a reply thread.
     std::optional<BlockId> anchorBlock;
     Seq createdSeq;
+    /// Null for whole-block replies; immutable once the first inline reply is accepted.
+    Position anchorPosition = Position::null();
 
     friend bool operator==(const ThreadProjection &, const ThreadProjection &) = default;
 };
@@ -268,6 +270,7 @@ public:
     const ProjectionState &state() const { return m_state; }
     /// Body content is projected through the neutral document seam. Structure
     /// remains in `state()` and the SQL manifest tables.
+    Document &document() { return *m_document; }
     const Document &document() const { return *m_document; }
     Seq appliedSeq() const { return m_state.seqHighWater; }
     bool isLive() const { return m_live; }

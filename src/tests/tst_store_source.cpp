@@ -293,6 +293,7 @@ private Q_SLOTS:
     void anUntitledDeviceMigratesFromStorageVersionOne();
     void aNewerLocalDbIsRefusedRatherThanDowngraded();
     void documentProducerReservationsAreScopedDurableAndMonotonic();
+    void documentUndoHistorySurvivesLocalStoreRestart();
     void concurrentDocumentProducerReservationsDoNotOverlap();
     void documentProducerCounterExhaustionDoesNotWrap();
     void doneFilesAWaveAwayAndAdvancesTheCursor();
@@ -1681,12 +1682,17 @@ void tst_store_source::anUntitledDeviceMigratesFromStorageVersionOne()
     QSqlQuery check(checkDb);
     QVERIFY(check.exec(QStringLiteral("PRAGMA user_version")));
     QVERIFY(check.next());
-    QCOMPARE(check.value(0).toInt(), 3);
+    QCOMPARE(check.value(0).toInt(), 4);
     QSqlQuery producerTable(checkDb);
     QVERIFY2(producerTable.exec(QStringLiteral(
                  "SELECT name FROM sqlite_master WHERE type='table' AND name='document_producer'")),
              qPrintable(producerTable.lastError().text()));
     QVERIFY2(producerTable.next(), "local schema v3 must create the document producer table");
+    QSqlQuery historyTable(checkDb);
+    QVERIFY2(historyTable.exec(QStringLiteral(
+                 "SELECT name FROM sqlite_master WHERE type='table' AND name='document_local_history'")),
+             qPrintable(historyTable.lastError().text()));
+    QVERIFY2(historyTable.next(), "local schema v4 must create the actor-local undo table");
 
     // **The cursors survived.** This is the assertion that matters: the migration adds a column
     // and does not recreate the table, because the table is disposable but a cursor is the only
@@ -1822,6 +1828,29 @@ void tst_store_source::documentProducerReservationsAreScopedDurableAndMonotonic(
     const auto afterForeign = fixture.localStore().reserveDocumentProducer(stream, 1);
     QVERIFY2(std::holds_alternative<ProducerReservation>(afterForeign), "reservation after foreign history must succeed");
     QCOMPARE(std::get<ProducerReservation>(afterForeign).firstCounter, std::uint64_t{102});
+}
+
+void tst_store_source::documentUndoHistorySurvivesLocalStoreRestart()
+{
+    Fixture fixture;
+    QVERIFY2(!fixture.broken(), "undo-history fixture must open local and canonical stores");
+    const DocumentStream stream{conversationId(QStringLiteral("history")), blockId(QStringLiteral("block")),
+                                DocumentPrimitive::Text, 1};
+    const QByteArray snapshot = QByteArray::fromHex("57554e31000100000000");
+    QVERIFY2(!fixture.localStore().saveDocumentLocalHistory(stream, snapshot).has_value(),
+             qPrintable(fixture.localStore().lastError()));
+
+    LocalStore reopened(QFileInfo(fixture.localStore().path()).path());
+    const auto opened = reopened.open();
+    QVERIFY2(!opened.has_value(), opened ? qPrintable(opened->reason) : "reopened local store must open");
+    const auto restored = reopened.documentLocalHistory(stream);
+    QVERIFY2(std::holds_alternative<QByteArray>(restored), "undo snapshot read must not fail");
+    QCOMPARE(std::get<QByteArray>(restored), snapshot);
+    const DocumentStream otherBlock{stream.conversation, blockId(QStringLiteral("other")),
+                                     DocumentPrimitive::Text, 1};
+    const auto isolated = reopened.documentLocalHistory(otherBlock);
+    QVERIFY2(std::holds_alternative<QByteArray>(isolated), "missing undo snapshot must read as empty");
+    QVERIFY(std::get<QByteArray>(isolated).isEmpty());
 }
 
 void tst_store_source::concurrentDocumentProducerReservationsDoNotOverlap()

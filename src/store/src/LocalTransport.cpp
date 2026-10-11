@@ -7,6 +7,7 @@
 #include <QLoggingCategory>
 #include <QSqlDatabase>
 #include <algorithm>
+#include <exception>
 
 namespace Wave
 {
@@ -127,6 +128,16 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
             continue;
         }
 
+        if (const auto *delta = std::get_if<ApplyDelta>(&operation);
+            delta && !m_store.documentProducerClaimAllowed(batch.conversation, delta->block,
+                                                            delta->documentEpoch, actor, delta->update)) {
+            // §4.9/ADR 0011: a producer identity is not authorization. A
+            // conflicting prior claim has the same constant refusal as every
+            // other security denial and is checked only after block-write ACL.
+            outcomes.last() = Refusal::instance();
+            continue;
+        }
+
         Event event;
         event.conversation = batch.conversation;
         event.actor = actor;
@@ -134,14 +145,72 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
         // `occurred_at` is a client clock and informational only (§2); the host
         // stamps its own into `recorded_at` at append.
         event.seq = Seq{working.seqHighWater.value + 1};
+        try {
+            if (auto *replacement = std::get_if<ReplaceBody>(&event.operation);
+                replacement && m_store.hasHostDocumentFactory()) {
+                // §4.6/ADR 0010: one host-owned writer converts an accepted
+                // replacement, after its revision and ACL checks, and the
+                // resulting bytes are carried by this canonical event.
+                ConversationProjection hostTrial = ConversationProjection::throwaway(
+                    ProjectionState{}, m_store.createHostDocument(batch.conversation));
+                QList<Event> acceptedPrefix = m_store.eventsAfter(batch.conversation, NoSeq);
+                acceptedPrefix.append(staged);
+                hostTrial.applyAll(acceptedPrefix);
+                if (!hostTrial.lastError().isEmpty()) {
+                    outcomes.last() = Failed{QStringLiteral("host replacement prefix could not be replayed: %1")
+                                                 .arg(hostTrial.lastError())};
+                    continue;
+                }
+                const auto currentBody = hostTrial.document().body(replacement->block);
+                if (!currentBody) {
+                    outcomes.last() = Rejected{Rejected::Reason::BlockMissing, replacement->block.value};
+                    continue;
+                }
+                const auto update = hostTrial.document().createTextUpdate(
+                    replacement->block, 0, currentBody->toPlainText().size(), replacement->body);
+                if (update.status != DocumentUpdateStatus::Applied || update.update.isEmpty()) {
+                    if (update.status == DocumentUpdateStatus::Rejected
+                        || update.status == DocumentUpdateStatus::ResourceLimited) {
+                        outcomes.last() = Rejected{Rejected::Reason::MalformedPayload, update.detail};
+                    } else {
+                        outcomes.last() = Failed{update.detail.isEmpty()
+                                                     ? QStringLiteral("host replacement conversion is unavailable")
+                                                     : update.detail};
+                    }
+                    continue;
+                }
+                replacement->documentUpdate = update.update;
+            }
+
+            // Trial the complete document update on disposable state before any
+            // canonical append. In particular Deferred/Rejected/duplicate engine
+            // outcomes cannot leak into the accepted event stream.
+            ConversationProjection trial = ConversationProjection::throwaway(
+                ProjectionState{}, m_store.createDocument(batch.conversation));
+            QList<Event> prefix = m_store.eventsAfter(batch.conversation, NoSeq);
+            prefix.append(staged);
+            prefix.append(event);
+            trial.applyAll(prefix);
+            if (!trial.lastError().isEmpty()) {
+                outcomes.last() = Rejected{Rejected::Reason::MalformedPayload, trial.lastError()};
+                continue;
+            }
+            working = trial.state();
+        } catch (const std::exception &error) {
+            outcomes.last() = Rejected{Rejected::Reason::MalformedPayload,
+                                       QString::fromUtf8(error.what())};
+            continue;
+        }
         staged.append(event);
-        working = ConversationProjection::throwaway(working, m_store.createDocument(batch.conversation)).apply(event);
     }
 
     // §7.1: commit all-or-nothing. Anything short of every-operation-applied
     // commits nothing, and the batch is recorded so a retry gets this same
     // answer rather than a fresh evaluation against a world that has moved.
-    if (!HostValidator::commits(outcomes) || staged.isEmpty()) {
+    const bool hostFailed = std::any_of(outcomes.cbegin(), outcomes.cend(), [](const auto &outcome) {
+        return std::holds_alternative<Failed>(outcome);
+    });
+    if (!HostValidator::commits(outcomes) || hostFailed || staged.isEmpty()) {
         const bool refused = std::any_of(outcomes.cbegin(), outcomes.cend(), [](const auto &outcome) {
             return std::holds_alternative<Refusal>(outcome);
         });
@@ -170,6 +239,9 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
     }
 
     if (!appended.appended()) {
+        if (appended.failure.contains(QStringLiteral("document producer binding conflict"))) {
+            return QList<OperationOutcome>(batch.operations.size(), Refusal::instance());
+        }
         // The store refused. That is a host failure, not a client conflict: the
         // operations were valid and the client may retry unchanged.
         outcomes.clear();

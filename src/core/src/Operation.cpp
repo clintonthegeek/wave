@@ -44,13 +44,17 @@ OperationType operationType(const Operation &operation)
             {
                 return OperationType::SetDeleted;
             }
+            else if constexpr (std::is_same_v<T, ApplyDelta>)
+            {
+                return OperationType::ApplyDelta;
+            }
         },
         operation);
 }
 
 bool isInvertible(OperationType type)
 {
-    // Seven of eight. `conversation.create` is terminal: you cannot un-create a
+    // Eight of nine. `conversation.create` is terminal: you cannot un-create a
     // shared object other people may already have seen, so an optimistic
     // application of it is discarded rather than reversed (§4.1, §11).
     return type != OperationType::CreateConversation;

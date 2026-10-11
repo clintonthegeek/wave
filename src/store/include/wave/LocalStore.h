@@ -43,6 +43,7 @@ struct DocumentProducerIdentity
 
 using ProducerReservationResult = std::variant<ProducerReservation, Failed>;
 using DocumentProducerIdentityResult = std::variant<DocumentProducerIdentity, Failed>;
+using DocumentLocalHistoryResult = std::variant<QByteArray, Failed>;
 
 /// `local.db`: read state, and nothing that is canonical.
 ///
@@ -80,7 +81,7 @@ public:
     LocalStore(const LocalStore &) = delete;
     LocalStore &operator=(const LocalStore &) = delete;
 
-    /// Opens/creates `local.db`, applies §2's DDL and migrates it.
+    /// Opens/creates `local.db`, applies §2's DDL and its additive schema changes.
     ///
     /// Empty on success, and the reason is a diagnosis rather than "failed".
     ///
@@ -89,8 +90,8 @@ public:
     /// This stamped `PRAGMA user_version = 1` on every open and said read state was disposable.
     /// That stopped being true when `archived` was added: the cursor inside the table is the only
     /// record of what an actor has read, so recreating the table would silently mark every
-    /// conversation unread. Version 3 adds producer authority in a separate table without
-    /// touching that cursor.
+    /// conversation unread. Version 3 adds producer authority and version 4 adds actor-local
+    /// document undo metadata, each in a separate table without touching that cursor.
     ///
     /// The stamp is now a gate. An older file is migrated transactionally while preserving
     /// cursors; a **newer** one is refused rather than downgraded. See schema §2's migration note
@@ -110,6 +111,12 @@ public:
     std::optional<Failed> observeDocumentProducerCounter(const DocumentStream &stream,
                                                         const QByteArray &actorId,
                                                         std::uint64_t observedCounter);
+
+    /// Actor-local CollabText undo metadata, stored beside producer authority
+    /// and restored only after the shared document prefix has been replayed.
+    DocumentLocalHistoryResult documentLocalHistory(const DocumentStream &stream);
+    std::optional<Failed> saveDocumentLocalHistory(const DocumentStream &stream,
+                                                   const QByteArray &snapshot);
 
     bool isOpen() const;
     QString path() const { return m_path; }

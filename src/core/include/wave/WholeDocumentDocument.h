@@ -44,8 +44,16 @@ public:
                                           qsizetype start,
                                           qsizetype removeLength,
                                           const QString &insertText) override;
+    DocumentMarkerUpdateResult createMarkerUpdate(const BlockId &block,
+                                                   qsizetype offset,
+                                                   AnchorAffinity affinity) override;
+    DocumentMarkerUpdateResult createMarkerCompensationUpdate(const BlockId &block,
+                                                               const Position &position,
+                                                               bool restore) override;
+    void rememberAnchorPosition(const BlockId &block, const Position &position) override;
     DocumentUpdateResult applyAcceptedUpdate(const BlockId &block,
                                              const QByteArray &update) override;
+    std::optional<DocumentUpdateProducer> producerIdentity(const QByteArray &update) const override;
 
     Position anchorAt(const BlockId &block, qsizetype offset, AnchorAffinity affinity) override;
     AnchorResolution resolveAnchor(const BlockId &block, const Position &position) const override;

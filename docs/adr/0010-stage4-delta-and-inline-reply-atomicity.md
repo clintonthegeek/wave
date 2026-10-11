@@ -2,6 +2,7 @@
 
 **Status:** Accepted · **Date:** 2026-10-11 · **Task:** T-406  
 **Supersedes:** none · **Amends:** ADRs 0006, 0008 and 0009 where noted  
+**Protocol fallback requirement superseded by:** [ADR 0014](0014-no-pre-adoption-protocol-compatibility.md)
 **Spec:** [`../specs/0001-wave-0.1-protocol.md`](../specs/0001-wave-0.1-protocol.md) §4.9, §5.2, §10
 
 ## Context

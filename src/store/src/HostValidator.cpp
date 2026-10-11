@@ -43,8 +43,13 @@ bool identifiersWellFormed(const Operation &operation)
         [](const auto &payload) {
             using T = std::decay_t<decltype(payload)>;
             if constexpr (std::is_same_v<T, InsertBlock> || std::is_same_v<T, ReplaceBody>
+                          || std::is_same_v<T, ApplyDelta>
                           || std::is_same_v<T, MoveBlock> || std::is_same_v<T, SetDeleted>) {
-                return Canonical::isWellFormed(payload.block);
+                if (!Canonical::isWellFormed(payload.block))
+                    return false;
+                if constexpr (std::is_same_v<T, ApplyDelta>)
+                    return !payload.reply || Canonical::isWellFormed(payload.reply->block);
+                return true;
             } else {
                 return true;
             }
@@ -52,6 +57,17 @@ bool identifiersWellFormed(const Operation &operation)
         operation);
 
     return actorOk && blockOk;
+}
+
+bool deltaEnvelopeWellFormed(const QByteArray &wrapped)
+{
+    if (!wrapped.startsWith("wdlt1:") || wrapped.size() <= 6 || wrapped.size() > 1398108)
+        return false;
+    const QByteArray suffix = wrapped.mid(6);
+    const QByteArray decoded = QByteArray::fromBase64(
+        suffix, QByteArray::Base64UrlEncoding | QByteArray::AbortOnBase64DecodingErrors);
+    return !decoded.isEmpty() && decoded.size() <= 1048576
+        && decoded.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals) == suffix;
 }
 
 } // namespace
@@ -310,6 +326,9 @@ OperationOutcome HostValidator::validateReplaceBody(const ReplaceBody &payload,
                                                     const ProjectionState &state)
 {
     Q_UNUSED(actor)
+    if (payload.documentUpdate)
+        return rejectedOutcome(Rejected::Reason::MalformedPayload,
+                               QStringLiteral("document_update is host-generated and cannot be submitted"));
     if (!payload.bodyFormat.isValid()) {
         return rejectedOutcome(Rejected::Reason::UnregisteredFormat, payload.bodyFormat.id());
     }
@@ -390,6 +409,9 @@ OperationOutcome HostValidator::validate(const Operation &operation,
                                          const Actor &actor,
                                          const ProjectionState &state)
 {
+    if (std::holds_alternative<ApplyDelta>(operation) && !mayWriteBlocks(state, actor)) {
+        return denied();
+    }
     if (!identifiersWellFormed(operation)) {
         return rejectedOutcome(Rejected::Reason::MalformedIdentifier,
                                QStringLiteral("identifier is not the shape §1.1 requires"));
@@ -423,6 +445,41 @@ OperationOutcome HostValidator::validate(const Operation &operation,
                     return validateReplaceBody(payload, actor, state);
                 } else if constexpr (std::is_same_v<T, MoveBlock>) {
                     return validateMove(payload, actor, state);
+                } else if constexpr (std::is_same_v<T, ApplyDelta>) {
+                    const auto *row = state.block(payload.block);
+                    if (row == nullptr) return rejectedOutcome(Rejected::Reason::BlockMissing, payload.block.value);
+                    if (row->deleted) return rejectedOutcome(Rejected::Reason::BlockDeleted, payload.block.value);
+                    if (payload.documentEpoch != 1 || !deltaEnvelopeWellFormed(payload.update))
+                        return rejectedOutcome(Rejected::Reason::MalformedPayload, QStringLiteral("invalid document update envelope"));
+                    if (payload.reply) {
+                        const ReplyMutation &reply = *payload.reply;
+                        const ThreadId threadId = ProjectionState::threadIdFor(std::nullopt, payload.block);
+                        const ThreadProjection *thread = state.thread(threadId);
+                        const BlockProjection *replyBlock = state.block(reply.block);
+                        if (reply.block == payload.block || reply.anchorPosition.isNull()
+                            || !reply.anchorPosition.token().startsWith("wpos2:"))
+                            return rejectedOutcome(Rejected::Reason::MalformedPayload,
+                                                   QStringLiteral("invalid inline reply marker reference"));
+                        if (reply.action == ReplyMutationAction::Create) {
+                            if (replyBlock)
+                                return rejectedOutcome(Rejected::Reason::BlockAlreadyExists, reply.block.value);
+                            if ((thread && thread->anchorBlock != std::optional<BlockId>(payload.block))
+                                || (thread && !thread->anchorPosition.isNull()))
+                                return rejectedOutcome(Rejected::Reason::DuplicateEvent,
+                                                       QStringLiteral("reply thread already has an inline position"));
+                            if (!BodyFormat::isRegisteredId(reply.bodyFormat.id()))
+                                return rejectedOutcome(Rejected::Reason::UnregisteredFormat, reply.bodyFormat.id());
+                        } else {
+                            if (!thread || thread->anchorBlock != std::optional<BlockId>(payload.block)
+                                || thread->anchorPosition != reply.anchorPosition || !replyBlock
+                                || replyBlock->thread != threadId)
+                                return rejectedOutcome(Rejected::Reason::BlockMissing, reply.block.value);
+                            if (replyBlock->deleted == reply.deleted)
+                                return rejectedOutcome(Rejected::Reason::StaleRevision,
+                                                       QStringLiteral("reply deletion state changed"));
+                        }
+                    }
+                    return OperationOutcome{Applied{NoSeq}};
                 } else {
                     return validateSetDeleted(payload, actor, state);
                 }
@@ -443,6 +500,11 @@ OperationOutcome HostValidator::validateEncoded(const Actor &actor,
         // implementable twice.
         return rejectedOutcome(Rejected::Reason::MalformedPayload,
                                QStringLiteral("unknown operation type"));
+    }
+    // §4.9 requires authorization before payload inspection: don't decode an
+    // opaque document update for an actor who cannot write this conversation.
+    if (type == OperationType::ApplyDelta && !mayWriteBlocks(state, actor)) {
+        return denied();
     }
     const auto payload = Canonical::decodePayload(type, canonicalPayload);
     if (!payload) {

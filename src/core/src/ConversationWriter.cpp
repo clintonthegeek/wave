@@ -181,9 +181,11 @@ ConversationWriter::Submission ConversationWriter::submitOne(const ConversationI
     // the dispatcher matches on this entry. Recording after would lose the immediate
     // answer.
     const auto *edit = std::get_if<ReplaceBody>(&operation);
+    const auto *delta = std::get_if<ApplyDelta>(&operation);
     m_pending.insert(batch.batchId,
                      Awaiting{conversation, batch.batchId,
-                              edit ? std::optional<BlockId>(edit->block) : std::nullopt});
+                              edit ? std::optional<BlockId>(edit->block)
+                                   : delta ? std::optional<BlockId>(delta->block) : std::nullopt});
 
     ++m_inFlight;
     m_transport->submit(batch);
@@ -329,6 +331,18 @@ bool ConversationWriter::replaceBody(const ConversationId &conversation,
                                      Revision expectedRevision,
                                      const QString &body)
 {
+    if (m_textUpdateFactory) {
+        const DocumentUpdateResult update = m_textUpdateFactory(conversation, block,
+                                                                 expectedRevision, body);
+        if (update.status == DocumentUpdateStatus::Applied && !update.update.isEmpty())
+            return applyTextUpdate(conversation, block, update.update);
+        if (update.status != DocumentUpdateStatus::Unsupported) {
+            m_error = update.detail.isEmpty() ? QStringLiteral("could not create document update")
+                                               : update.detail;
+            m_lastSubmission = Submission::Refused;
+            return false;
+        }
+    }
     ReplaceBody replace;
     replace.block = block;
     // §4.6: `expected_revision` is how a concurrent edit is detected, and sending
@@ -339,6 +353,20 @@ bool ConversationWriter::replaceBody(const ConversationId &conversation,
     replace.bodyFormat = BodyFormat::textPlain();
 
     return submitOne(conversation, replace) != Submission::Refused;
+}
+
+bool ConversationWriter::applyTextUpdate(const ConversationId &conversation,
+                                         const BlockId &block,
+                                         const QByteArray &update,
+                                         std::uint64_t documentEpoch)
+{
+    if (update.isEmpty() || update.size() > 1398108 || !update.startsWith("wdlt1:")
+        || documentEpoch != 1) {
+        m_error = QStringLiteral("invalid or unsupported document update");
+        m_lastSubmission = Submission::Refused;
+        return false;
+    }
+    return submitOne(conversation, ApplyDelta{block, documentEpoch, update}) != Submission::Refused;
 }
 
 bool ConversationWriter::rename(const ConversationId &conversation, const QString &title)

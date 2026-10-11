@@ -10,6 +10,7 @@
 #include <QString>
 
 #include <optional>
+#include <cstdint>
 
 namespace Wave
 {
@@ -118,6 +119,24 @@ struct DocumentUpdateResult
     QString detail;
 };
 
+/// A locally generated zero-width identity marker and its durable update.
+struct DocumentMarkerUpdateResult
+{
+    DocumentUpdateStatus status;
+    QByteArray update;
+    Position position = Position::null();
+    QString detail;
+};
+
+/// Engine-neutral identity extracted from one opaque operation. The host uses
+/// this only to bind the CRDT producer to the authenticated Wave principal and
+/// document stream; it is never an authorization credential.
+struct DocumentUpdateProducer
+{
+    QByteArray actorId;
+    std::uint64_t counter = 0;
+};
+
 QString bodyWriteResultId(BodyWriteResult result);
 
 /// The block-content engine seam.
@@ -212,10 +231,32 @@ public:
                                                   qsizetype removeLength,
                                                   const QString &insertText) = 0;
 
+    /// Creates a marker update on an isolated local writer at a UTF-16 editor
+    /// offset. It does not mutate this accepted projection.
+    virtual DocumentMarkerUpdateResult createMarkerUpdate(const BlockId &block,
+                                                           qsizetype offset,
+                                                           AnchorAffinity affinity) = 0;
+
+    /// Creates the paired accepted marker removal or restoration operation for
+    /// an existing scoped marker identity. `restore=true` uses the engine's
+    /// compensating insertion and preserves that identity.
+    virtual DocumentMarkerUpdateResult createMarkerCompensationUpdate(const BlockId &block,
+                                                                       const Position &position,
+                                                                       bool restore) = 0;
+
+    /// Retains a position observed in an accepted structural event. This is
+    /// derived projection state, not a new event or an allocation.
+    virtual void rememberAnchorPosition(const BlockId &block, const Position &position) = 0;
+
     /// Applies one accepted Wave update to this projection. The input bytes
     /// are opaque above this seam and must be retained exactly by the caller.
     virtual DocumentUpdateResult applyAcceptedUpdate(const BlockId &block,
                                                      const QByteArray &update) = 0;
+
+    /// Inspects the producer identity carried by a well-formed opaque update.
+    /// It does not mutate document state. Unsupported whole-document adapters
+    /// return no identity.
+    virtual std::optional<DocumentUpdateProducer> producerIdentity(const QByteArray &update) const = 0;
 
     /// Takes an editor offset in `block` and returns a stable address for it.
     ///
