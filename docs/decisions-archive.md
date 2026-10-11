@@ -2605,3 +2605,20 @@ does not route production projection through `Document`. The actor derivation
 still needs collision/domain rules and a cross-version stability contract; the
 candidate still lacks the typed void marker and a durable CTBO reader promise.
 T-406 remains active and no delta event is authorized by this experiment.
+
+## 2026-10-11 — T-902: dogfood the two-client application before the CRDT switch
+
+Used an isolated Wave server and two real GUI clients to collaborate on the
+current collabtext adoption notes. A new paragraph arrived in the peer cache
+20.4 ms after Enter; the second of two pause-committed body replacements arrived
+741.2 ms after the last keystroke, consistent with the 750 ms commit timer. The
+server recorded one event per accepted action, and an Escape from an
+open body editor withdrew its ephemeral preview without adding an event. Both
+clients rendered the final accepted text. Evidence and measurement limits are
+in `docs/reference-notes/reports/2026-10-11-dogfood.md`.
+
+The dogfood also exposed two user-facing gaps: a fresh client cannot create a
+conversation, and a WebSocket client labels its local cache `local event log`,
+which obscures the server's canonical ownership. Added T-906 and T-907 to track
+those follow-ups. The fixture had to seed its conversation through the public
+writer API; this was not counted as GUI creation evidence.

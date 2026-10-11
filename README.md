@@ -4,12 +4,11 @@ A reconstruction of the Google Wave *experience* — conversation and document
 fused into one persistent shared object — on Qt 6, in 2026, without Wave's
 protocol or its OT engine.
 
-**Stages 0 and 1 both passed their gates.** Stage 1's is the seven-step script in
-[`ROADMAP.md`](ROADMAP.md), run in one window against a real `wave.db`; the three-pane
-chat form that T-101 through T-111 built did not pass it and was replaced. Stage 2 is
-under way: a server owns the canonical log, and clients read and write it over a
-WebSocket. See [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md) for where we actually
-are and [`docs/ONBOARDING.md`](docs/ONBOARDING.md) for orientation.
+**Stages 0–3 passed their gates.** The server owns the canonical event log, clients
+read and write over WebSocket, and provisional typing remains outside history. T-406
+is the active compatibility gate before stage-4 shared-text implementation. See
+[`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md) for the current state and
+[`docs/ONBOARDING.md`](docs/ONBOARDING.md) for orientation.
 
 ## What makes it Wave
 
@@ -45,9 +44,8 @@ cmake --build --preset dev -j 10        # always -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-12/12 targets pass. The per-suite counts in `docs/ONBOARDING.md` are a snapshot of when
-they were last edited — `ctest` is the authority, and neither is worth believing without
-running it.
+The default build currently registers 13 CTest targets. Run the commands above for
+current results; per-suite counts in older notes are historical snapshots.
 
 ```
 AGENTS.md                  the contract — read first, always

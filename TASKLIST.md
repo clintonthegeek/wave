@@ -719,11 +719,11 @@ reclamation or offline outgoing queue is claimed by this gate.
 - [x] **T-901 — Register the repo.**
   Done 2026-10-04: `~/dev/bootstrap-laptop.sh`, `~/dev/laptop-setup.md`, both
   copied to `~/Sync/`. Private repo `github.com/clintonthegeek/wave`, SSH remote.
-- [ ] **T-902 — First dogfood session.**
-  Use the current two-client stage-3 application for real work and write up
-  defects and end-to-end editing latency before the CRDT switch. Real-window
-  gate runs are not a dogfood session. *Done when:* a dated report records the
-  workload, observed problems and follow-up tasks.
+- [x] **T-902 — First dogfood session.** **Done 2026-10-11.**
+  Used the current two-client application to collaborate on collabtext
+  integration notes, recorded accepted-event and pause-edit latency, and filed
+  defects and follow-up tasks in the
+  [dogfood report](docs/reference-notes/reports/2026-10-11-dogfood.md).
 - [x] **T-903 — Keep `docs/PROJECT-STATE.md` under ~30 lines.**
   Done 2026-10-10: short current index; durable traps live in `ONBOARDING.md`,
   decisions in the archive and detailed routes in plans. Keep it short on each
@@ -740,3 +740,17 @@ reclamation or offline outgoing queue is claimed by this gate.
   starting pin, ownership, coordinate policy and acceptance route in the
   [adoption review](docs/plans/2026-10-11-collabtext-consumer-adoption.md).
   Documentation review only: T-305 and every stage-4 product gate remain open.
+
+- [ ] **T-906 — Create a conversation from the client.**
+  Give a fresh user a visible way to create a named conversation through
+  `ConversationWriter`; keep the host authoritative and support local and
+  WebSocket modes. *Done when:* a user can create a conversation from an empty
+  client, see it in that client's list, and a second authorized client receives
+  it through membership/catch-up without fixture seeding.
+- [ ] **T-907 — Clarify local-cache and server status.**
+  The status bar currently calls a WebSocket client's local cache a `local event
+  log`, obscuring the server's canonical ownership. State the transport and
+  connection status accurately while keeping cache diagnostics available.
+  *Done when:* local and WebSocket modes are clearly distinguishable, connect,
+  disconnect and reconnect are represented honestly, and status rendering does
+  not branch the conversation model on transport type.
