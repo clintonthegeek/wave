@@ -449,7 +449,7 @@ never passed it and is gone.
 against a real `wave.db`, driven twice and diffed. The transcript is in the archive. T-205,
 the gate's crude conflict, is done. T-206 and T-207 are done. Stage 2's queue is
 empty. Stage 3 passed its gate on 2026-10-10; T-301–T-304 are done. Next open
-task is T-305, the pinned Wave-specific collabtext re-evaluation.
+task is T-406, the stage-4 protocol and compatibility specification.
 
 ## Stage 3 — Live typing illusion
 
@@ -499,7 +499,7 @@ task is T-305, the pinned Wave-specific collabtext re-evaluation.
   the problem. Enter during a flight finishes after the final answer; Escape
   cannot reverse an accepted event. Focused tests and the real two-client gate
   passed, including a fresh client and a non-member. 13/13 ctest targets pass.
-- [ ] **T-305 — Re-evaluate the engine against the collabtext reply.**
+- [x] **T-305 — Re-evaluate the engine against the collabtext reply.** **Done 2026-10-11.**
   Evaluate the delivered `collabtext-adoption-2026-10-11` snapshot, resolved to
   `0d21670896d02dda3dc44d18d37f9657935333ed`, through relocated installed
   Core. Follow the [adoption review](docs/plans/2026-10-11-collabtext-consumer-adoption.md):
@@ -509,7 +509,10 @@ task is T-305, the pinned Wave-specific collabtext re-evaluation.
   necessary. Do not substitute strict character attachment for ADR 0009's marker.
 
   *Done when:* ADR 0005 has a dated engine verdict with the pinned SHA and
-  Wave-specific evidence. Do not skip the T-303/T-304 stage-3 gate.
+  Wave-specific evidence. **Evidence:** relocated installed Core consumer,
+  1/1 probe passed; see `docs/reference-notes/reports/2026-10-11-collabtext-consumer-probe.md`.
+  The synthetic replay, strict-attachment and candidate-codec limits are stated
+  there; T-406/T-407 retain the actual EventStore and marker gates.
 
 **Stage 3 gate: PASSED 2026-10-10.** Two real clients watched each other type
 before commit; each pause appended one ordinary durable edit, both caches

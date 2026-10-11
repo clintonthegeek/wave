@@ -14,6 +14,16 @@ T-401, T-902
 > 2026-10-06:** the relocation choice left open below. The reply rehomes onto
 > the block when its address is lost. The address is an identity in the block,
 > not a caret token, and an ordinary shift is not a relocation.
+>
+> **Re-evaluated by T-305, 2026-10-11:** retain collabtext's adoption snapshot
+> `0d21670896d02dda3dc44d18d37f9657935333ed` as the preferred candidate for
+> Wave's shared text engine. A Wave-owned relocated installed consumer replayed
+> a synthetic initial-body plus replacement stream into two fresh replicas;
+> scoped tokens survived replay, Unicode units matched the handoff, and strict
+> attachment loss was explicit. This is not authorization to persist Wave delta
+> events. The void marker, archival reader, real Wave old-log conversion and
+> durable writer identity remain integration gates. Evidence:
+> [`2026-10-11 consumer probe`](../reference-notes/reports/2026-10-11-collabtext-consumer-probe.md).
 
 Evidence: [`../reference-notes/reports/2026-10-04-crdt-alternatives-automerge-yrs-loro.md`](../reference-notes/reports/2026-10-04-crdt-alternatives-automerge-yrs-loro.md)
 and [`../reference-notes/reports/2026-10-04-collabtext-engine-appraisal.md`](../reference-notes/reports/2026-10-04-collabtext-engine-appraisal.md)

@@ -6,12 +6,11 @@ lives in [`decisions-archive.md`](decisions-archive.md).
 
 ## Current focus
 
-Stages 0–3 passed; **T-305 is next**, starting consumer adoption at collabtext
-`0d21670896d02dda3dc44d18d37f9657935333ed` (`collabtext-adoption-2026-10-11`).
-The [adoption review](plans/2026-10-11-collabtext-consumer-adoption.md) records
-ownership, blockers and the upstream evidence gate; the production switch remains
-behind the [stage-4 compatibility plan](plans/2026-10-10-t406-collabtext-integration.md).
-No Wave-specific acceptance tests were run by the documentation review.
+Stages 0–3 passed; T-305 retained collabtext candidate
+`0d21670896d02dda3dc44d18d37f9657935333ed` after an installed Wave consumer
+probe. **T-406 is next**: settle operation, marker, reader and undo contracts
+before stage-4 production code; the [probe report](reference-notes/reports/2026-10-11-collabtext-consumer-probe.md)
+records the evidence and remaining gates.
 
 ## Boundaries that govern the next work
 
@@ -23,9 +22,10 @@ No Wave-specific acceptance tests were run by the documentation review.
   playback step or stored cursor. The host stamps the authenticated author.
 - ADR 0009 keeps reply structure separate from block content: the future
   within-block address is a void identity, not an integer offset.
-- T-305 re-tests a pinned engine against Wave's marker, old-log, replacement
-  and reader contracts. The [appraisal](reference-notes/reports/2026-10-10-collabtext-appraisal.md)
-  is evidence, not acceptance.
+- The [consumer probe](reference-notes/reports/2026-10-11-collabtext-consumer-probe.md)
+  covers installed Core replay, Unicode positions and strict attachment loss;
+  the [adoption review](plans/2026-10-11-collabtext-consumer-adoption.md)
+  keeps production cutover behind stage-4 compatibility gates.
 
 The last recorded Wave run was 13/13 ctest targets; rerun relevant tests and
 drive the real window for the current task.

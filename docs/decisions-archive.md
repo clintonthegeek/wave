@@ -2540,3 +2540,20 @@ or Wave wrapper alone is insufficient. Wave retains persistence/publication and
 pin transaction ownership, uses public Core only, and leaves lifecycle reclamation
 disabled. Upstream needs Wave and Markoff evidence at the same final SHA; this
 session authorizes no external message, upstream merge or publication.
+## 2026-10-11 — T-305: retain the pinned collabtext candidate
+
+Built a Wave-owned executable against the relocated installed package at
+`collabtext-adoption-2026-10-11` (`0d21670896d02dda3dc44d18d37f9657935333ed`).
+The probe replayed a producer-generated initial body and one whole-body
+replacement to two fresh engines, checked UTF-16 editing versus UTF-8 scoped
+positions on `A😀é`, resolved an original boundary token after operation replay,
+and observed strict attachment detachment when its selected character was
+removed. Candidate operation bytes round-trip through the same candidate's
+codec. See `docs/reference-notes/reports/2026-10-11-collabtext-consumer-probe.md`.
+
+Verdict: retain this snapshot as the preferred shared-text candidate. The
+installed consumer boundary and typed outcomes fit Wave's adapter direction.
+The experiment is synthetic; it does not replay EventStore data, establish a
+future operation reader, or satisfy ADR 0009's independently surviving void
+marker. It grants no authority to persist deltas. Those decisions stay with
+T-406/T-407/T-408 before production integration. T-305 is done; T-406 is next.
