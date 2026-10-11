@@ -280,6 +280,7 @@ private Q_SLOTS:
 
     // --- one conversation ---
     void returnsNothingForAConversationTheActorCannotSee();
+    void conversationSnapshotIsActorScopedAndRebuiltWhenCorruptOrStale();
     void returnsBlocksInManifestOrder();
     void reportsTheCreatorAndCurrentParticipants();
     void participantsComeBackInJoinOrder();
@@ -990,6 +991,66 @@ void tst_store_source::aSeenSeqAboveTheHighWaterMarkReadsAsSeen()
 // One conversation
 // ---------------------------------------------------------------------------
 
+void tst_store_source::conversationSnapshotIsActorScopedAndRebuiltWhenCorruptOrStale()
+{
+    Fixture fixture;
+    QVERIFY2(!fixture.broken(), "fixture failed to open its stores");
+    QVERIFY2(seedConversation(fixture, QStringLiteral("ab"), QStringLiteral("Snapshot"), 2),
+             "seed conversation must commit through the host path");
+    const ConversationId id = conversationId(QStringLiteral("ab"));
+    const auto original = fixture.conversationSource().conversation(id);
+    QVERIFY2(original.has_value(), "current member must read the seeded conversation");
+
+    Seq savedSeq{0};
+    QByteArray savedHash;
+    const auto saved = fixture.localStore().conversationSnapshot(actorFor(QStringLiteral("clinton")),
+                                                                 id, savedSeq, savedHash);
+    QVERIFY2(std::holds_alternative<std::optional<QByteArray>>(saved),
+             "snapshot read must return a cache result rather than a storage failure");
+    QVERIFY2(std::get<std::optional<QByteArray>>(saved).has_value(),
+             "successful conversation read must persist a local snapshot");
+    QCOMPARE(savedSeq, original->headActivity);
+    const auto verifiedHash = fixture.eventStore().historyHashAt(id, savedSeq);
+    QVERIFY2(verifiedHash.has_value(), "accepted snapshot frontier must have an event history hash");
+    QCOMPARE(savedHash, verifiedHash->bytes());
+
+    StoreConversationSource coldSource(fixture.eventStore(), nullptr, nullptr, fixture.localStore());
+    coldSource.setActor(actorFor(QStringLiteral("clinton")));
+    const auto cold = coldSource.conversation(id);
+    QVERIFY2(cold.has_value(), "verified local snapshot must open with no transport or live projection");
+    QVERIFY2(*cold == *original, "cold snapshot view must equal the accepted projection view");
+
+    // The cache is keyed by local actor as well as conversation. A different
+    // actor cannot accidentally consume this device view.
+    Seq otherSeq{0};
+    QByteArray otherHash;
+    const auto other = fixture.localStore().conversationSnapshot(actorFor(QStringLiteral("sam")),
+                                                                  id, otherSeq, otherHash);
+    QVERIFY2(std::holds_alternative<std::optional<QByteArray>>(other),
+             "missing actor-scoped cache is not a database failure");
+    QVERIFY2(!std::get<std::optional<QByteArray>>(other).has_value(),
+             "snapshot content must not cross actor cache scopes");
+
+    // Corrupt bytes with otherwise correct row metadata. Decode must reject the
+    // cache, replay accepted events, and replace it with the complete view.
+    QVERIFY2(!fixture.localStore().saveConversationSnapshot(actorFor(QStringLiteral("clinton")), id,
+                                                            savedSeq, savedHash, QByteArrayLiteral("bad")),
+             "test must replace the disposable cache with malformed bytes");
+    const auto afterCorruption = fixture.conversationSource().conversation(id);
+    QVERIFY2(afterCorruption.has_value(), "corrupt cache must fall back to the accepted event log");
+    QCOMPARE(*afterCorruption, *original);
+
+    // A valid old snapshot is stale as soon as accepted history advances.
+    QVERIFY2(applyBatch(fixture.localTransport(), id,
+                       {Operation{insertPayload(blockId(QStringLiteral("003")), std::nullopt,
+                                                QStringLiteral("new accepted block"))}}),
+             "new host event must commit");
+    const auto afterAdvance = fixture.conversationSource().conversation(id);
+    QVERIFY2(afterAdvance.has_value(), "stale snapshot must fall back to the newer accepted prefix");
+    QCOMPARE(afterAdvance->headActivity, fixture.eventStore().lastSeq(id));
+    QCOMPARE(afterAdvance->threads.first().blocks.size(), 3);
+}
+
 void tst_store_source::returnsNothingForAConversationTheActorCannotSee()
 {
     Fixture fixture;
@@ -1682,7 +1743,7 @@ void tst_store_source::anUntitledDeviceMigratesFromStorageVersionOne()
     QSqlQuery check(checkDb);
     QVERIFY(check.exec(QStringLiteral("PRAGMA user_version")));
     QVERIFY(check.next());
-    QCOMPARE(check.value(0).toInt(), 4);
+    QCOMPARE(check.value(0).toInt(), 5);
     QSqlQuery producerTable(checkDb);
     QVERIFY2(producerTable.exec(QStringLiteral(
                  "SELECT name FROM sqlite_master WHERE type='table' AND name='document_producer'")),

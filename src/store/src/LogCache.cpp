@@ -191,7 +191,22 @@ void LogCache::apply(const ConversationId &conversation, const QList<Event> &eve
         return;
 
     ConversationProjection &projection = projectionFor(conversation);
-    projection.applyAll(events);
+    QList<Event> notYetFolded;
+    notYetFolded.reserve(events.size());
+    for (const Event &event : events) {
+        // A read can lazily materialise this projection after EventStore has
+        // already accepted a delivery. `projectionFor` then replays that event
+        // from the verified log; folding the same delivery again would attempt
+        // to create its blocks twice. Only apply the suffix not covered by the
+        // projection frontier. EventStore already verified every byte/hash.
+        if (event.seq > projection.appliedSeq())
+            notYetFolded.append(event);
+    }
+    if (notYetFolded.isEmpty()) {
+        m_error.clear();
+        return;
+    }
+    projection.applyAll(notYetFolded);
     if (!projection.lastError().isEmpty()) {
         // The diagnosis is copied out **before** the projection is destroyed. Reading
         // `lastError()` after the erase is a read of freed memory — and it did exactly that:

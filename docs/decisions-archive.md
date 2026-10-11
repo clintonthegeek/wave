@@ -2955,3 +2955,27 @@ event history and its immutable identities. Existing producer-reservation and
 duplicate-batch tests are the executable evidence for current primitives;
 snapshot, queue, reconnect and revocation interruption fixtures are assigned
 to T-501–T-505 in the sequencing plan before their implementation gates.
+
+## 2026-10-11 — T-501: cache verified conversation views locally
+
+The snapshot cache stores a complete user-facing `ConversationView` per actor
+and conversation, with a Wave-owned versioned envelope, exact accepted sequence
+and history hash, and a SHA-256 checksum over its payload. It is never an
+authorization source: current membership is checked first, and any stale,
+corrupt, unsupported or mismatched cache falls back to verified accepted
+history. The old alpha snapshot table was disposable, so local schema v5
+replaces it with actor scope and hash metadata inside one schema transaction.
+
+The installed CollabText engine does not expose a portable shared-document
+checkpoint through Wave's `Document` seam. Its actor-local undo snapshot cannot
+stand in for one. T-501 therefore caches the full rendered view while keeping
+accepted event replay as the document-engine recovery path; this remains enough
+for offline read without introducing private engine storage into Wave. The cold
+source test also required making the documented no-`LogCache` source mode real
+through `EventStore::actorMayRead` and replay. Snapshot hits exposed a second
+issue: a projection lazily built after delivery already contained that delivery,
+so `LogCache` now skips events at or before its verified projection frontier.
+
+The new fixture proves actor isolation, cold no-transport access, corrupt
+fallback and stale-frontier rebuild. Full dev CTest passed 16/16 with loopback
+enabled, and release configure/build passed.

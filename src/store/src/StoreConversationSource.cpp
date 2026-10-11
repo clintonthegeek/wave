@@ -4,6 +4,7 @@
 #include "wave/Bind.h"
 #include "wave/EventStore.h"
 #include "wave/LogCache.h"
+#include "ConversationSnapshotCodec.h"
 
 #include <algorithm>
 
@@ -728,15 +729,36 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
     // participate in must answer with nothing — not an empty view, and not an
     // error, because "not visible" and "no content" must be indistinguishable to
     // the caller.
-    if (!visibleSeqFor(id).has_value()) {
+    const std::optional<Seq> visible = visibleSeqFor(id);
+    if (!visible.has_value()) {
         m_error.clear();
         return std::nullopt;
     }
 
-    if (!m_cache) {
-        m_error = QStringLiteral("cannot read conversation %1: no projection attached").arg(id.value);
-        return std::nullopt;
+    // local.db is a disposable rendering cache. Current membership is checked
+    // above and the snapshot is bound to the exact accepted prefix before any
+    // cached content is returned.
+    Seq snapshotSeq{0};
+    QByteArray snapshotHash;
+    const ConversationSnapshotRead cached = m_local.conversationSnapshot(m_actor, id,
+                                                                         snapshotSeq, snapshotHash);
+    if (const auto *failure = std::get_if<Failed>(&cached)) {
+        Q_UNUSED(failure)
+        m_error.clear(); // A cache read failure must not hide accepted content.
+    } else if (const auto *payload = std::get_if<std::optional<QByteArray>>(&cached);
+               payload && payload->has_value() && snapshotSeq == *visible) {
+        const auto currentHash = m_store.historyHashAt(id, snapshotSeq);
+        ConversationView restored;
+        if (currentHash && *currentHash == HistoryHash{snapshotHash}
+            && decodeConversationSnapshot(**payload, m_actor, id, snapshotSeq, snapshotHash, restored)) {
+            restored.archived = m_local.isArchivedIn(m_actor, id);
+            m_error.clear();
+            return restored;
+        }
     }
+
+    if (!m_cache)
+        return conversation(id, *visible);
 
     ConversationProjection &projection = m_cache->projectionFor(id);
     if (!projection.lastError().isEmpty()) {
@@ -801,6 +823,15 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
     if (!assembleView(state, threadRows, blockRows, projection.document(), view, m_error))
         return std::nullopt;
 
+    if (view.headActivity == *visible) {
+        const auto hash = m_store.historyHashAt(id, *visible);
+        if (hash) {
+            const QByteArray payload = encodeConversationSnapshot(m_actor, view, hash->bytes());
+            if (!payload.isEmpty())
+                m_local.saveConversationSnapshot(m_actor, id, *visible, hash->bytes(), payload);
+        }
+    }
+
     m_error.clear();
     return view;
 }
@@ -822,11 +853,6 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
         return std::nullopt;
     }
 
-    if (!m_cache) {
-        m_error = QStringLiteral("cannot replay %1: no projection attached").arg(id.value);
-        return std::nullopt;
-    }
-
     // The head, through the live projection: no fold, no copy, and the answer is the same one the
     // ordinary read gives. That is the whole of "the head is this method", and it is why a scrub
     // back to the end is not a different code path with a possibly different answer.
@@ -841,8 +867,8 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
     // projection maintains — so this is belt and braces rather than a fix for a reachable state.
     // It is here because the guard's soundness depended on an argument about two columns being
     // the same column, and a one-comparison check is worth more than the argument.
-    const ProjectionState &live = m_cache->projectionFor(id).state();
-    if (upTo.value >= visible->value && live.seqHighWater.value == visible->value)
+    if (m_cache && upTo.value >= visible->value
+        && m_cache->projectionFor(id).state().seqHighWater.value == visible->value)
         return conversation(id);
 
     // §9.2, folded into a value that touches nothing.
@@ -944,6 +970,15 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
     if (!assembleView(state, threadRows, blockRows, replayed.document(), view, m_error))
         return std::nullopt;
 
+    if (view.lastActivity == *visible) {
+        const auto hash = m_store.historyHashAt(id, *visible);
+        if (hash) {
+            const QByteArray payload = encodeConversationSnapshot(m_actor, view, hash->bytes());
+            if (!payload.isEmpty())
+                m_local.saveConversationSnapshot(m_actor, id, *visible, hash->bytes(), payload);
+        }
+    }
+
     m_error.clear();
     return view;
 }
@@ -961,11 +996,14 @@ std::optional<Seq> StoreConversationSource::visibleSeqFor(const ConversationId &
     if (!m_store.isOpen())
         return std::nullopt;
 
-    QSqlDatabase db = m_cache ? m_cache->connection() : QSqlDatabase();
+    if (!m_cache) {
+        if (!m_store.actorMayRead(conversation, m_actor))
+            return std::nullopt;
+        return m_store.committedSeq(conversation);
+    }
 
-    // Without a projection connection there is no membership check available, and
-    // answering "visible" without one would be exactly the server-sends-to-a-
-    // non-participant failure ADR 0002 exists to prevent. So: not visible.
+    QSqlDatabase db = m_cache->connection();
+
     if (!db.isValid())
         return std::nullopt;
 

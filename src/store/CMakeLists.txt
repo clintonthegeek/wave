@@ -35,6 +35,7 @@ add_library(wavestore STATIC
     src/LocalTransport.cpp
     src/LocalStore.cpp
     src/StoreConversationSource.cpp
+    src/ConversationSnapshotCodec.cpp
 )
 add_library(Wave::Store ALIAS wavestore)
 

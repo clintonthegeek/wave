@@ -199,9 +199,12 @@ CREATE TABLE IF NOT EXISTS outgoing (
 CREATE INDEX IF NOT EXISTS outgoing_pending ON outgoing(state, conversation_id);
 
 CREATE TABLE IF NOT EXISTS local_snapshot (
-    conversation_id  TEXT    NOT NULL PRIMARY KEY,
+    actor            TEXT    NOT NULL,
+    conversation_id  TEXT    NOT NULL,
     seq              INTEGER NOT NULL,
-    serialised       BLOB    NOT NULL             -- projection as of `seq`
+    history_hash     BLOB    NOT NULL CHECK (length(history_hash) = 21),
+    serialised       BLOB    NOT NULL CHECK (length(serialised) <= 16777216),
+    PRIMARY KEY (actor, conversation_id)
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS document_producer (

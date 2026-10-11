@@ -44,6 +44,7 @@ struct DocumentProducerIdentity
 using ProducerReservationResult = std::variant<ProducerReservation, Failed>;
 using DocumentProducerIdentityResult = std::variant<DocumentProducerIdentity, Failed>;
 using DocumentLocalHistoryResult = std::variant<QByteArray, Failed>;
+using ConversationSnapshotRead = std::variant<std::optional<QByteArray>, Failed>;
 
 /// `local.db`: read state, and nothing that is canonical.
 ///
@@ -81,7 +82,7 @@ public:
     LocalStore(const LocalStore &) = delete;
     LocalStore &operator=(const LocalStore &) = delete;
 
-    /// Opens/creates `local.db`, applies §2's DDL and its additive schema changes.
+    /// Opens/creates `local.db` and applies its versioned schema changes.
     ///
     /// Empty on success, and the reason is a diagnosis rather than "failed".
     ///
@@ -117,6 +118,21 @@ public:
     DocumentLocalHistoryResult documentLocalHistory(const DocumentStream &stream);
     std::optional<Failed> saveDocumentLocalHistory(const DocumentStream &stream,
                                                    const QByteArray &snapshot);
+
+    /// Reads an actor-scoped accepted conversation-view snapshot. The caller
+    /// validates its codec envelope and frontier against EventStore before use.
+    ConversationSnapshotRead conversationSnapshot(const Actor &actor,
+                                                   const ConversationId &conversation,
+                                                   Seq &seq,
+                                                   QByteArray &historyHash) const;
+
+    /// Atomically replaces the disposable view snapshot for this actor and
+    /// conversation. Hashes are the exact 21-byte accepted event frontier.
+    std::optional<Failed> saveConversationSnapshot(const Actor &actor,
+                                                    const ConversationId &conversation,
+                                                    Seq seq,
+                                                    const QByteArray &historyHash,
+                                                    const QByteArray &snapshot);
 
     bool isOpen() const;
     QString path() const { return m_path; }

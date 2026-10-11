@@ -690,10 +690,13 @@ reclamation or offline outgoing queue is claimed by this gate.
   executable interruption fixtures each implementation task must add; existing
   producer reservation and duplicate-batch fixtures pass. T-501–T-505 can be
   implemented without inventing new semantics.
-- [ ] **T-501 — Snapshot cache.**
+- [x] **T-501 — Snapshot cache.**
   Complete conversation snapshots locally. A cache over replay, never a source of
   truth. *Done when:* a cold offline client opens the last verified frontier,
-  and a corrupt/stale snapshot rebuilds from accepted events.
+  and a corrupt/stale snapshot rebuilds from accepted events. Evidence:
+  `conversationSnapshotIsActorScopedAndRebuiltWhenCorruptOrStale` exercises a
+  cold source with no transport, actor scope, corruption fallback, and a stale
+  frontier; full CTest passes 16/16 and the release build passes.
 - [ ] **T-502 — Outgoing operation queue.**
   *Done when:* pending edits and reserved counters survive process death; a
   duplicate send or ack cannot create a second accepted event.

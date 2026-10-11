@@ -191,6 +191,14 @@ std::optional<Failed> LocalStore::open()
         return std::optional<Failed>{Failed{reason, false}};
     };
 
+    // `local_snapshot` is disposable and the pre-T-501 alpha table has no actor
+    // scope or verifiable history hash. Drop it before applying the current DDL
+    // so that DDL creates the replacement table in this same transaction.
+    if (version < 5 && !query.exec(QStringLiteral("DROP TABLE IF EXISTS local_snapshot"))) {
+        return failMigration(QStringLiteral("cannot replace alpha local_snapshot in %1: %2")
+                                 .arg(m_path, query.lastError().text()));
+    }
+
     // The connection already enabled WAL above. Remove only that pragma from
     // the canonical DDL so table creation and schema stamping share this
     // immediate transaction.
@@ -480,6 +488,71 @@ std::optional<Failed> LocalStore::saveDocumentLocalHistory(const DocumentStream 
     query.addBindValue(snapshot);
     if (!query.exec()) {
         m_error = QStringLiteral("cannot save local document history: %1").arg(query.lastError().text());
+        return Failed{m_error, true};
+    }
+    m_error.clear();
+    return std::nullopt;
+}
+
+ConversationSnapshotRead LocalStore::conversationSnapshot(const Actor &actor,
+                                                           const ConversationId &conversation,
+                                                           Seq &seq,
+                                                           QByteArray &historyHash) const
+{
+    if (!m_open || actor.isNull() || conversation.value.isEmpty()) {
+        m_error = QStringLiteral("invalid conversation snapshot request");
+        return Failed{m_error, false};
+    }
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "SELECT seq, history_hash, serialised FROM local_snapshot "
+        "WHERE actor = ? AND conversation_id = ?"));
+    query.addBindValue(actor.address);
+    query.addBindValue(conversation.value);
+    if (!query.exec()) {
+        m_error = QStringLiteral("cannot read conversation snapshot: %1").arg(query.lastError().text());
+        return Failed{m_error, true};
+    }
+    if (!query.next()) {
+        m_error.clear();
+        return std::optional<QByteArray>{};
+    }
+    const qint64 rawSeq = query.value(0).toLongLong();
+    const QByteArray rawHash = query.value(1).toByteArray();
+    const QByteArray payload = query.value(2).toByteArray();
+    if (rawSeq < 0 || rawHash.size() != 21 || payload.isEmpty() || payload.size() > 16 * 1024 * 1024) {
+        m_error = QStringLiteral("conversation snapshot row has invalid metadata or size");
+        return Failed{m_error, false};
+    }
+    seq = Seq{rawSeq};
+    historyHash = rawHash;
+    m_error.clear();
+    return std::optional<QByteArray>{payload};
+}
+
+std::optional<Failed> LocalStore::saveConversationSnapshot(const Actor &actor,
+                                                            const ConversationId &conversation,
+                                                            Seq seq,
+                                                            const QByteArray &historyHash,
+                                                            const QByteArray &snapshot)
+{
+    if (!m_open || actor.isNull() || conversation.value.isEmpty() || seq.value < 0
+        || historyHash.size() != 21 || snapshot.isEmpty() || snapshot.size() > 16 * 1024 * 1024) {
+        m_error = QStringLiteral("invalid conversation snapshot metadata or size");
+        return Failed{m_error, false};
+    }
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "INSERT INTO local_snapshot (actor, conversation_id, seq, history_hash, serialised) "
+        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(actor, conversation_id) DO UPDATE SET "
+        "seq = excluded.seq, history_hash = excluded.history_hash, serialised = excluded.serialised"));
+    query.addBindValue(actor.address);
+    query.addBindValue(conversation.value);
+    query.addBindValue(static_cast<qlonglong>(seq.value));
+    query.addBindValue(historyHash);
+    query.addBindValue(snapshot);
+    if (!query.exec()) {
+        m_error = QStringLiteral("cannot save conversation snapshot: %1").arg(query.lastError().text());
         return Failed{m_error, true};
     }
     m_error.clear();

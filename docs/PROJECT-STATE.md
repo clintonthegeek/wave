@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–4 passed; T-403 through T-410 and T-500 are complete. **Next task: T-501**, build the accepted-prefix snapshot cache; offline queue and recovery semantics are fixed by ADR 0016 and protocol §7.5. Protocol 2 and the pinned CollabText adapter are required for every app/server build, and unused alpha local layouts may be replaced without migration.
+Stages 0–4 passed; T-403 through T-410 and T-500–T-501 are complete. **Next task: T-502**, persist immutable outgoing batches and their acknowledgement mapping; the actor-scoped accepted-view snapshot in `local.db` remains a cache over verified history. ADR 0016 fixes Stage-5 queue and recovery semantics, and protocol 2 plus the pinned CollabText adapter are required for every app/server build.
 
 ## Boundaries that govern the next work
 
