@@ -527,8 +527,10 @@ event counts were inspected; see the stage-3 plan's completion footer.
   effect, explicit invertibility verdict, canonical bytes and replay. Settle
   neutral `Document` edit/session APIs, legacy-event conversion, host-only
   `ReplaceBody` conversion, producer/device identity, the first reply's atomic
-  marker plus thread position, pin projection, formatting and undo semantics,
-  version negotiation and the delta-aware fallback. Add an ADR for the new model choices.
+  marker plus thread position, pin projection, undo semantics, and protocol
+  version/fallback boundaries. Fix formatting in Stage 4 as typed document
+  state; T-409 owns its span semantics and implementation. Add an ADR for new
+  model choices.
   Follow `docs/specs/0003-wave-0.1-evolution-path.md` §2 and the
   [integration plan](docs/plans/2026-10-10-t406-collabtext-integration.md).
   *Done when:* two independent implementations could validate and replay the
@@ -546,9 +548,14 @@ event counts were inspected; see the stage-3 plan's completion footer.
   probe uses a single stable projection actor and deterministic prefix replay,
   never event IDs as actors. Both focused probes pass. This does not yet exercise the
   production `Document` projection, first-reply marker/thread transaction,
-  CTBO/0002 upgrade-reader path across package versions, or the Wave protocol's
-  delta admission/fallback semantics. Those remain T-406/T-407/T-408 gates;
-  the prior maintainer questions are marked answered in
+  CTBO/0002 upgrade-reader path across package versions, or wire-level version
+  negotiation. ADR 0010 and protocol §§4.9–10.1 now bind delta admission,
+  invertibility, revisions, replacement conversion, identity, reply atomicity
+  and fallback negotiation. Independent protocol fixtures now include a Python
+  CE-1 vector for unchanged legacy replacement bytes and the new delta envelope;
+  executable transport negotiation and independent document replay remain
+  T-406 work. T-407/T-408 production and upgrade-reader gates remain
+  open. The prior maintainer questions are answered in
   `docs/handoff/collabtext-integration-feedback.md`.
 - [ ] **T-407 — Put `Document` on the real projection path.**
   `WholeDocumentDocument` currently appears only in tests. Make the server,

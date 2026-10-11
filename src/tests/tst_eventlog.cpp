@@ -307,6 +307,7 @@ private slots:
 
     // Identity (§1.1)
     void eventIdIsAContentHash();
+    void stage4LegacyReplacementVectorIsByteStable();
     void threadIdIsDerivedAndSurvivesDeletion();
 
     // History chain (§9.1)
@@ -1042,6 +1043,26 @@ void tst_eventlog::eventIdIsAContentHash()
                                                                                   std::nullopt,
                                                                                   QStringLiteral("x"))}));
     QVERIFY2(first != otherSeq, "first != otherSeq must hold");
+}
+
+void tst_eventlog::stage4LegacyReplacementVectorIsByteStable()
+{
+    const ConversationId conversation{
+        QStringLiteral("00000000000000000000000000000001@example.net")};
+    const Actor actor{QStringLiteral("alice@example.net")};
+    const BlockId block{QStringLiteral("4b1c0000-0000-4000-8000-000000000001")};
+    const Operation operation{ReplaceBody{block, Revision{1}, QStringLiteral("café"),
+                                          BodyFormat::textPlain()}};
+    const Event event = makeEvent(conversation, actor, Seq{1}, operation);
+
+    QCOMPARE(Canonical::eventBytes(event), QStringLiteral(
+        "{\"actor\":\"alice@example.net\",\"conversation_id\":\"00000000000000000000000000000001@example.net\","
+        "\"occurred_at\":1700000000123,\"origin_host\":\"example.net\",\"payload\":{\"block_id\":\"4b1c0000-0000-4000-8000-000000000001\","
+        "\"body\":\"café\",\"body_format\":\"text/plain\",\"expected_revision\":1},\"recorded_at\":1700000000456,\"seq\":1,\"type\":\"block.replace_body\"}").toUtf8());
+    QCOMPARE(Canonical::eventId(event).value,
+             QStringLiteral("b48f5adf0003f69baeebdd0760baa22b"));
+    QCOMPARE(Canonical::chainHash(Canonical::genesisHash(), Canonical::eventBytes(event)).bytes().toHex(),
+             QByteArrayLiteral("26ba9e4cac4acdf67cd94f60629f178b9eed437e44"));
 }
 
 void tst_eventlog::threadIdIsDerivedAndSurvivesDeletion()

@@ -2690,3 +2690,26 @@ formatting scope, fallback, and real-client tests remain open. T-406 stays
 active and no durable delta writes are enabled. The previous event-per-actor
 probe and the old marker/reader gaps are historical evidence superseded by this
 entry and the current consumer plan.
+
+## 2026-10-11 — T-406: freeze the protocol amendment and legacy bytes
+
+ADR 0010 and the protocol amendment now define `block.apply_delta`, the opaque
+`wdlt1`/`wpos2` wrappers, host admission, revision behavior, replacement-event
+conversion, inline reply atomicity, compensation, and v1/v2 history boundaries.
+The first inline reply carries marker insertion and thread creation in one
+canonical event; a rejected or deferred document trial never reaches the log.
+Formatting remains in the Stage-4 deliverable as typed document state, while
+T-409 owns span identity and edit semantics. This keeps the milestone explicit
+without pretending the current engine API already implements a formatter.
+
+Added a standard-library Python CE-1 vector verifier and the same frozen legacy
+replacement bytes, event ID and history hash to `tst_eventlog`. Both the
+independent verifier and C++ test pass, so the amendment has evidence that a
+pre-amendment replacement still hashes identically. This is deliberately only
+an envelope test: independent delta document replay and executable wire
+negotiation remain T-406 gates, and the task stays `[~]`.
+
+Updated the installed consumer README to point at the answered candidate and
+current report rather than the superseded adoption snapshot. This removes a
+common setup trap for the next consumer test without changing the candidate pin
+or enabling durable delta writes.
