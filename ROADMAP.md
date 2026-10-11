@@ -130,10 +130,10 @@ anchors gain an identity inside the block under ADR 0009.
 
 **Gate:** two people edit the same paragraph simultaneously and both edits survive.
 
-**Order of work:** stage 3 passed on 2026-10-10; begin consumer adoption now.
-T-305 evaluates a clean pinned engine
-revision against Wave's own contract; a passing library suite is useful but
-does not choose the engine. T-406 then amends the protocol and records the
+**Order of work:** stage 3 passed on 2026-10-10. T-305 retained the pinned
+collabtext adoption snapshot as the preferred gated candidate after a Wave
+installed-consumer probe; it did not authorize durable delta writes. T-406
+amends the protocol and records the
 compatibility decision **before** a ninth operation or delta reader is coded.
 T-407 puts the existing `Document` seam into the production append, ingest,
 rebuild and playback paths; it is currently exercised only by tests. T-408

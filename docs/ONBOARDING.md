@@ -37,13 +37,16 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-Stages 0–3 passed their gates. **T-305 is next:** re-evaluate a pinned
-collabtext revision against Wave's own stage-4 contracts. T-303 paints drafts
-in two real windows and T-304 commits on pause or blur.
+Stages 0–3 passed and T-305 retained collabtext snapshot
+`0d21670896d02dda3dc44d18d37f9657935333ed` as the preferred gated candidate.
+**T-406 is active:** settle the stage-4 protocol and compatibility contracts.
+T-303 paints drafts in two real windows and T-304 commits on pause or blur.
 Use the short [current state](PROJECT-STATE.md), the [task queue](../TASKLIST.md)
 and the [stage-4 plan](plans/2026-10-10-t406-collabtext-integration.md) for
 the next phase. The [stage-3 plan](plans/2026-10-10-stage3-live-typing.md)
 records the completed gate.
+The [prepared collabtext maintainer handoff](handoff/collabtext-integration-feedback.md)
+contains the current public API gaps and consumer acceptance traces.
 The paragraphs and dated reports elsewhere describe past milestones, not new
 instructions.
 
@@ -311,15 +314,15 @@ is historical; the current collabtext appraisal and Wave-side gate are in the
 
 | Engine | Verdict |
 |---|---|
-| collabtext | **Preferred gated candidate.** A later pinned revision passed focused consumer and engine probes; Wave-specific gates remain |
+| collabtext | **Preferred gated candidate.** The adoption snapshot passed Wave's installed consumer probe; marker, archival-reader and production replay gates remain |
 | Automerge | Rejected — no affinity; aborts on a wrong-object resolve |
 | yrs | Rejected — deleted referent relocates silently in 400/400 trials |
 | Loro | Rejected — closest call; `abort()`s, and has no C bindings at all |
 
 The 2026-10-04 reports do not decide the current candidate. ADR 0009 already
-settled the anchor relocation policy. T-305 must test a pinned engine revision
-against Wave's void marker, old-log replay, replacement and archival reader
-contracts, then record a dated verdict in ADR 0005. The whole-block
+settled the anchor relocation policy. T-305's dated verdict is in ADR 0005; its
+synthetic replay does not replace the actual EventStore, void-marker or archival
+reader gates. T-406 owns those binding contracts. The whole-block
 `ReplaceBody` fallback remains viable before delta deployment; after deployment
 it needs a delta-aware reader/export path (ADR 0006 and evolution §2).
 

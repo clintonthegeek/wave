@@ -2557,3 +2557,19 @@ The experiment is synthetic; it does not replay EventStore data, establish a
 future operation reader, or satisfy ADR 0009's independently surviving void
 marker. It grants no authority to persist deltas. Those decisions stay with
 T-406/T-407/T-408 before production integration. T-305 is done; T-406 is next.
+## 2026-10-11 — T-406 started: convert the consumer probe into maintainer questions
+
+The installed Core probe made three integration limits concrete. A strict
+`TextAttachment` names an existing character and detaches when that character is
+removed; it cannot implement ADR 0009's separate void identity. CTBO/0002
+round-tripping proves only that this candidate reads its own bytes, while the
+handoff explicitly reserves a persistent-reader promise for CTPT/1. Core undo
+can emit operations, but the public text facade does not expose durable undo
+history restore. The one-event Wave log and engine-neutral boundary remain
+binding.
+
+Prepared `docs/handoff/collabtext-integration-feedback.md` with the consumer
+context, exact questions, and acceptance traces for those capabilities. This is
+an internal handoff draft; no external message was sent. T-406 remains open
+because the marker, format-reader and undo contracts must be decided before the
+protocol amendment and implementation can be complete.

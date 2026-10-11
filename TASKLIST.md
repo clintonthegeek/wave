@@ -522,7 +522,7 @@ event counts were inspected; see the stage-3 plan's completion footer.
 
 ## Stage 4 — CRDT
 
-- [ ] **T-406 — Specify and prove stage-4 compatibility before integration.**
+- [~] **T-406 — Specify and prove stage-4 compatibility before integration.**
   Amend the protocol for `block.apply_delta` with preconditions, host admission,
   effect, explicit invertibility verdict, canonical bytes and replay. Settle
   neutral `Document` edit/session APIs, legacy-event conversion, host-only
@@ -534,6 +534,10 @@ event counts were inspected; see the stage-3 plan's completion footer.
   *Done when:* two independent implementations could validate and replay the
   amended event, including old logs, without engine types in the protocol; the
   reader/marker choices have executable fixtures. *Blocks:* all stage-4 code.
+  *Current evidence:* T-305's installed probe confirms the marker API gap and
+  candidate-local (not archival) CTBO/0002 decoding. A maintainer handoff with
+  concrete acceptance traces is prepared at
+  `docs/handoff/collabtext-integration-feedback.md`; no message has been sent.
 - [ ] **T-407 — Put `Document` on the real projection path.**
   `WholeDocumentDocument` currently appears only in tests. Make the server,
   client cache, rebuild and historical cut apply bodies through the neutral

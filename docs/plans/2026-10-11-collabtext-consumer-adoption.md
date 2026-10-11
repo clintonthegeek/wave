@@ -102,9 +102,12 @@ implementation already meets them. T-406 settles remaining exact semantics.
    uncertain append and durable counter reservation without identity reuse.
 
 For each blocker record the exact pinned fixture/command, result and owning
-task. Keep T-305 open until its Wave-specific engine verdict is supported; an
-upstream package smoke cannot replace that evidence. T-408 can investigate
-reader and identity proofs in isolation while production sequencing stays intact.
+task. T-305 is complete with the limited Wave-specific verdict in
+`docs/reference-notes/reports/2026-10-11-collabtext-consumer-probe.md`; an
+upstream package smoke still cannot replace EventStore evidence. The prepared
+maintainer feedback at `docs/handoff/collabtext-integration-feedback.md`
+translates the concrete marker, reader and undo gaps into testable API questions.
+T-406 remains active until the protocol and capability decisions are binding.
 
 ## Consumer evidence and upstream coordination
 

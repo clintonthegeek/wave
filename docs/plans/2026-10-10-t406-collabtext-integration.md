@@ -1,6 +1,6 @@
 # Stage 4 — integrate shared text without changing what a wave is
 
-**Date:** 2026-10-10; adoption review 2026-10-11. **Status:** plan, not an engine acceptance decision.
+**Date:** 2026-10-10; adoption reviews 2026-10-11. **Status:** T-406 in progress; this plan does not itself accept durable deltas.
 **Adoption candidate:** `collabtext-adoption-2026-10-11`, resolved to
 `0d21670896d02dda3dc44d18d37f9657935333ed` (clean). **Binds:** ADRs 0005,
 0006, 0008 and 0009; Wave 0.1 protocol §4, §5, §7, §9 and §10; evolution path §2.
@@ -112,6 +112,11 @@ or collabtext. Engine types live in one adapter target behind neutral headers.
    atomically carries both its new block and the anchor-block marker update,
    where the thread's position projects, and how old null-position threads
    migrate. ADR 0009 forbids a second, independently committed marker event.
+   The T-305 installed consumer confirmed that `TextAttachment` selects an
+   existing character and detaches when that character is removed; it cannot
+   stand in for the required independent void identity. The concrete public API
+   question and acceptance trace are in
+   [`collabtext maintainer feedback`](../handoff/collabtext-integration-feedback.md).
 6. **Pin lifecycle.** A non-null reply token is canonical Wave data. Derive its
    pin registration from the accepted first-reply event, with a stable reference
    ID and a contiguous per-stream pin projection frontier derived from Wave's
@@ -136,6 +141,8 @@ or collabtext. Engine types live in one adapter target behind neutral headers.
    Do not replace the canonical log with `DocumentSession` to obtain its undo.
    Any deferral of persistent local undo must be explicit in the stage-5 spec
    and gate; it cannot remove stage-4 inverse/restoration obligations.
+   The installed consumer API gap and desired recovery trace are recorded in
+   the maintainer feedback handoff.
 
 The protocol amendment must give the new operation an explicit invertibility
 verdict. For an accepted delta, a user undo should normally append a compensating
@@ -149,7 +156,7 @@ what happens when an undo prerequisite has been retired or changed.
 | Order | Task | Result and gate |
 |---|---|---|
 | 0 | T-303, T-304, stage-3 gate | Remote draft visible; pause commits one ordinary `ReplaceBody`; two real clients, no draft event. |
-| 1 | T-305 | Re-run consumer probes on a clean pinned commit, including a Wave void-marker experiment; append a dated ADR 0005 verdict. A passing collabtext suite alone is insufficient. |
+| 1 | T-305 — complete | The installed consumer probe and pinned verdict are recorded in ADR 0005 and `docs/reference-notes/reports/2026-10-11-collabtext-consumer-probe.md`; the actual EventStore and marker tests remain later gates. |
 | 2 | T-406 | Protocol, ADR and fixtures decide the eight items above, including a downgrade reader. No delta event or engine type enters production first. |
 | 3 | T-407 | Put the existing `Document` into real append/ingest/rebuild/playback paths while still using whole-body documents. Two-cut replay and the real two-client gate must behave as before. |
 | 4 | T-408 | Package a pinned installed Core dependency, prove the codec reader obligation, old-log seeds, counter durability and independent consumer compilation. No internal `src/crdt` includes. |
