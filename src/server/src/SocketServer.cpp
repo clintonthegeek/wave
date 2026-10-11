@@ -13,17 +13,15 @@ namespace Wave::Server
 namespace
 {
 constexpr std::chrono::seconds kSessionLifetime{std::chrono::hours(24)};
-const QList<int> kSupportedProtocols{1};
+const QList<int> kSupportedProtocols{2};
 
 std::optional<int> selectProtocol(const Wire::Hello::Offer &offer)
 {
-    if (!offer.present)
-        return 1; // Historical peers are v1 by definition.
-    for (auto it = kSupportedProtocols.crbegin(); it != kSupportedProtocols.crend(); ++it) {
-        if (offer.supportedProtocols.contains(*it))
-            return *it;
-    }
-    return std::nullopt;
+    if (!offer.present || !offer.supportedProtocols.contains(2)
+        || !offer.documentAdapters.contains(QStringLiteral("wdlt1"))
+        || !offer.documentAdapters.contains(QStringLiteral("wpos2")))
+        return std::nullopt;
+    return 2;
 }
 }
 
@@ -222,7 +220,7 @@ void SocketServer::handleHello(Peer &peer, const Wire::Hello &hello)
     peer.actor = session->user;
     peer.protocolVersion = *selected;
     send(peer, Wire::Welcome{session->user, session->token, session->expiresAt,
-                             hello.offer.present ? selected : std::nullopt, std::nullopt});
+                             selected, QStringLiteral("wdlt1")});
     announceMembership(peer);
 }
 
@@ -245,7 +243,7 @@ void SocketServer::handleAuth(Peer &peer, const Wire::Auth &auth)
     const auto session = m_users.login(*actor, QString(), kSessionLifetime);
     send(peer, Wire::Welcome{*actor, session.has_value() ? session->token : QByteArray(),
                              session.has_value() ? session->expiresAt : 0,
-                             auth.offer.present ? selected : std::nullopt, std::nullopt});
+                             selected, QStringLiteral("wdlt1")});
     announceMembership(peer);
 }
 

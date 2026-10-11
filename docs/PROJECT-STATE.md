@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–3 passed; T-406 through T-408, T-404 and T-409 are complete. ADR 0014 removes pre-adoption alpha migration and mixed-client fallback obligations because there is no install base. **Next Stage-4 task: T-403**, the real two-window delta-admission gate; T-410 then performs the coordinated protocol-v2 consumer cutover before T-405 closes Stage 4.
+Stages 0–3 passed; T-403, T-404 and T-406 through T-410 are complete. T-410 makes protocol 2 and the pinned CollabText document the shipped defaults; T-405 remains the Stage-4 real two-window delta convergence gate. ADR 0014 removes pre-adoption alpha migration and mixed-client fallback obligations because there is no install base.
 
 ## Boundaries that govern the next work
 

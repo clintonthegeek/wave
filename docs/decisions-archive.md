@@ -2904,3 +2904,22 @@ This preserves identity semantics without rewriting endpoint bytes or falling
 back to offsets. Tests also exercise edge/interior insertion, Unicode
 boundaries, overlap arbitration, format tombstone/restore, host replay,
 restart, source delivery and structured rendering.
+
+## 2026-10-11 — T-403 admission and T-405 consumer gate are separate
+
+T-403's host, canonical append, exact-byte replay and projection implementation
+is complete, but the running editor remains on negotiated protocol 1. Keeping
+the real-window delta requirement in T-403 would make that task impossible to
+close before T-410's coordinated v2 cutover and would duplicate T-405's explicit
+two-window convergence gate. T-403 now closes on admission/replay evidence;
+T-410 enables the protocol, and T-405 proves the real consumer flow afterward.
+
+## 2026-10-11 — T-410 ships one protocol and document engine
+
+With no installed users or adopted data, the app and server presets now enable
+the pinned CollabText adapter, and the socket client/server require protocol 2
+with `wdlt1` and `wpos2` offered before membership access. The server no longer
+selects v1 or accepts an omitted/incomplete capability offer; reconnect repeats
+the v2 offer. Codec support for decoding old handshake shapes remains useful
+for diagnostics, but those shapes do not establish a session. Real simultaneous
+delta editing and restart convergence remain T-405's gate.

@@ -37,16 +37,12 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-Stages 0–3 passed. T-406 settled the stage-4 event, replay, identity, undo and
-version contracts; **T-407 is complete** and routes the existing neutral `Document`
-through production append, ingest, rebuild and playback. **T-408 is complete:**
-the installed engine is pinned behind an opt-in adapter; retained readers,
-deterministic legacy conversion and durable scoped identity pass their gates.
-**T-401 is complete:** the optional app, host, cache and playback paths now use
-the Wave-owned CollabText `Document`; default builds remain package-independent.
-**Next is T-403:** admit and render durable deltas. The pinned consumer
-candidate and exact gates are indexed in [current state](PROJECT-STATE.md), the
-[task queue](../TASKLIST.md) and the [stage-4 plan](plans/2026-10-10-t406-collabtext-integration.md).
+Stages 0–3 passed. T-406 through T-409 and T-403/T-404 are complete. T-410 is
+cutting every shipped consumer over to protocol 2 and the CollabText-backed
+`Document`; the app and server builds now enable that adapter by default. T-405
+owns the remaining real two-window delta convergence gate and is next. The exact gates are
+indexed in [current state](PROJECT-STATE.md), the [task queue](../TASKLIST.md)
+and the [stage-4 plan](plans/2026-10-10-t406-collabtext-integration.md).
 The [stage-3 plan](plans/2026-10-10-stage3-live-typing.md) records the completed
 gate. The [prepared collabtext maintainer handoff](handoff/collabtext-integration-feedback.md)
 contains the candidate API details and Wave's accepted questions.
@@ -322,7 +318,7 @@ two-client gates pass.
 
 | Engine | Verdict |
 |---|---|
-| collabtext | **Pinned gated candidate.** T-401 adds an opt-in Wave-owned `Document` adapter; the default build stays independent. T-403 host admission and T-404 reply pins still gate durable writes. |
+| collabtext | **Adopted Stage-4 document engine.** The pinned public Core is behind Wave's `Document` adapter and enabled in app/server presets. Retained readers and T-405's consumer convergence gate protect durable history. |
 | Automerge | Rejected — no affinity; aborts on a wrong-object resolve |
 | yrs | Rejected — deleted referent relocates silently in 400/400 trials |
 | Loro | Rejected — closest call; `abort()`s, and has no C bindings at all |
@@ -331,9 +327,9 @@ The 2026-10-04 reports do not decide the current candidate. ADR 0009 already
 settled the anchor relocation policy. T-305's dated verdict is in ADR 0005;
 T-406's independent event and marker fixtures now cover the binding contract.
 T-407/T-408/T-404 own production projection, durable identity and reply-pin
-gates. The whole-block
-`ReplaceBody` fallback remains viable before delta deployment; after deployment
-it needs a delta-aware reader/export path (ADR 0006 and evolution §2).
+gates. `ReplaceBody` remains a current operation and old replacement events
+remain replayable through the retained translator; there is no v1 client
+fallback or pre-adoption alpha-store migration obligation (ADR 0014).
 
 ## Getting oriented in the code
 

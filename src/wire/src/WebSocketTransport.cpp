@@ -14,7 +14,7 @@ namespace
 {
 Hello::Offer currentOffer()
 {
-    return Hello::Offer{true, {1}, QStringList{}};
+    return Hello::Offer{true, {2}, {QStringLiteral("wdlt1"), QStringLiteral("wpos2")}};
 }
 }
 
@@ -219,8 +219,7 @@ void WebSocketTransport::onTextMessageReceived(const QString &message)
     }
 
     if (const auto *welcome = std::get_if<Welcome>(&*decoded)) {
-        if ((welcome->protocolVersion.has_value() && *welcome->protocolVersion != 1)
-            || welcome->documentAdapter.has_value()) {
+        if (welcome->protocolVersion != 2 || welcome->documentAdapter != QStringLiteral("wdlt1")) {
             setState(ConnectionState::Offline);
             m_socket->close();
             return;

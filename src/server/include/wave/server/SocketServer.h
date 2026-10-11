@@ -87,7 +87,7 @@ private:
         QWebSocket *socket = nullptr;
         std::optional<Actor> actor;
         /// Negotiated before membership or history is disclosed. This build supports v1 only.
-        int protocolVersion = 1;
+        int protocolVersion = 2;
         QString documentAdapter;
         QSet<ConversationId> subscriptions;
         /// **This peer's** cursor per conversation, so "what have I already been sent".

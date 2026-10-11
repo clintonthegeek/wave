@@ -12,7 +12,7 @@ option(WAVE_DEV_BUILD "Build with dev identity (isolated config/data, [Dev] suff
 # turn tests off without leaving stale ctest registrations behind.
 option(BUILD_TESTING "Build the wave test suite" ON)
 option(WAVE_ENABLE_COLLABTEXT_ADAPTER
-    "Build Wave's opt-in application adapter against the pinned installed collabtext Core" OFF)
+    "Build Wave's CollabText-backed Stage-4 document adapter" ON)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

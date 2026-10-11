@@ -592,16 +592,25 @@ event counts were inspected; see the stage-3 plan's completion footer.
   default-off 13/13, release build and offscreen application smoke pass.
 - [-] **T-402 — Block order as `IdList`.** Cancelled by ADR 0006: the manifest
   owns order; concurrent body editing does not require a structural CRDT.
-- [~] **T-403 — Admit and render block text deltas.**
+- [x] **T-403 — Admit and project block text deltas.** **Done 2026-10-11.**
   Implement the neutral local edit path, optimistic overlay, host ACL and trial
   apply, canonical append, wire relay, cache fold and typed failure handling.
   Convert an accepted `ReplaceBody` into one durable update and store its exact
   bytes in the canonical event. Use collabtext's public `CrdtEngine`, not
   private `Buffer` headers. A deferred or rejected engine operation is never
   acknowledged as an accepted Wave event.
-  *Done when:* two online clients edit one block through the real window, each
-  sees their own edit immediately, and the host and both caches converge.
+  *Done when:* valid deltas are admitted only after ACL and disposable trial
+  apply; accepted replacements carry one exact durable update; cache, playback
+  and source projections reconstruct the same content; malformed, deferred and
+  rejected updates never append. The negotiated real-window delta gate belongs
+  to T-405 after T-410 enables protocol v2 for every consumer.
   Implementation: [T-403 plan](docs/plans/2026-10-11-t403-durable-text-delta-admission.md).
+  *Evidence:* `tst_collabtext_document` covers concurrent text updates, ACL
+  refusal before payload inspection, malformed wrappers, producer claim binding,
+  host conversion, exact-byte cache/playback replay, and cache/source reads;
+  `tst_socket` and `tst_optimistic` cover the existing socket and window
+  consumers. Full dev CTest 16/16 and release build pass. They do not claim
+  protocol-v2 `apply_delta` edits through real windows; that is T-405's gate.
 - [x] **T-404 — Put reply marker identities inside blocks.** **Done 2026-10-11.**
   The first reply event atomically creates ADR 0009's void marker and the thread
   position. Persist the position in the derived thread projection; register its
@@ -631,14 +640,21 @@ event counts were inspected; see the stage-3 plan's completion footer.
   `tst_collabtext_document`; source head/historical cuts and second-cache replay
   agree; typed Qt rendering fixture passes. Full dev CTest 16/16 and release
   build pass.
-- [ ] **T-410 — Cut all consumers over to protocol 2 together.**
-  After the server, cache, replay and editor handle every Stage-4 event, make
-  v2 the default for app and server consumers and remove pre-adoption alpha
-  migration or mixed v1/v2 fallback work. Keep the retained `ReplaceBody`
-  operation and CollabText reader fixtures required by ADR 0014.
-  *Done when:* fresh server and clients negotiate v2, exchange edits, and
-  replay the same event IDs and history hashes after restart. No v1-only
-  consumer or pre-adoption alpha store is part of the release contract.
+- [x] **T-410 — Cut all consumers over to protocol 2 together.** **Done 2026-10-11.**
+  Make protocol 2 and the CollabText-backed `Document` the app/server defaults.
+  Require `wdlt1` and `wpos2` at the authenticated handshake, including token
+  reconnects; remove v1 fallback and pre-adoption alpha migration obligations.
+  Keep `ReplaceBody` and retained CollabText readers under ADR 0014.
+  *Done when:* fresh server and clients negotiate v2 on login/reconnect,
+  incomplete capabilities are rejected, real socket clients exchange edits,
+  and cache replay matches host event IDs/history hashes. No v1-only consumer
+  or pre-adoption alpha store is part of the release contract; simultaneous
+  delta convergence through two windows is T-405.
+  Implementation: [T-410 plan](docs/plans/2026-10-11-t410-protocol-v2-cutover.md).
+  *Evidence:* `tst_socket` verifies v2 selection with `wdlt1`, reconnect
+  negotiation and rejection of missing `wpos2`; `tst_optimistic` verifies
+  real-client edits, fresh-client replay, and host/cache event IDs and hashes.
+  Dev CTest passes 16/16; release config/build pass with the pinned package.
 - [ ] **T-405 — Stage-4 concurrent-edit and convergence gate.**
   Two real clients, same block, simultaneous edits in both arrival orders;
   both survive restart and playback. Include mixed operations,

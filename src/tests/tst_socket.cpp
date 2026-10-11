@@ -53,7 +53,7 @@ private Q_SLOTS:
     void cleanupTestCase();
 
     void aClientThatLogsInComesOnline();
-    void protocolNegotiationSelectsV1AndRejectsIncompatibleOffers();
+    void protocolNegotiationSelectsV2AndRejectsIncompleteOffers();
     void aWrongPasswordIsRefusedWithNothingToGoOn();
     void aFrameBeforeALoginIsRefused();
     void aSubscriptionToSomethingThisServerDoesNotHoldIsRefused();
@@ -211,7 +211,7 @@ void TestSocket::aClientThatLogsInComesOnline()
     QVERIFY(!transport->isOffline());
     QVERIFY2(transport->negotiatedProtocolVersion().has_value(),
              "the current client must send an explicit protocol offer");
-    QCOMPARE(*transport->negotiatedProtocolVersion(), 1);
+    QCOMPARE(*transport->negotiatedProtocolVersion(), 2);
     QVERIFY2(!transport->token().isEmpty(),
              "the client is Online holding no token, so every reconnect would have to send the "
              "password again");
@@ -220,7 +220,7 @@ void TestSocket::aClientThatLogsInComesOnline()
     QCOMPARE(transport->isOffline(), transport->connectionState() != ConnectionState::Online);
 }
 
-void TestSocket::protocolNegotiationSelectsV1AndRejectsIncompatibleOffers()
+void TestSocket::protocolNegotiationSelectsV2AndRejectsIncompleteOffers()
 {
     const Wire::Hello::Offer compatible{true, {1, 2},
                                         {QStringLiteral("wdlt1"), QStringLiteral("wpos2")}};
@@ -253,9 +253,8 @@ void TestSocket::protocolNegotiationSelectsV1AndRejectsIncompatibleOffers()
     const auto &welcome = std::get<Wire::Welcome>(*welcomeIt);
     QVERIFY2(welcome.protocolVersion.has_value(),
              "an offered handshake must report its selected protocol version");
-    QCOMPARE(*welcome.protocolVersion, 1);
-    QVERIFY2(!welcome.documentAdapter.has_value(),
-             "protocol v1 must not claim a document adapter");
+    QCOMPARE(*welcome.protocolVersion, 2);
+    QCOMPARE(welcome.documentAdapter, std::optional<QString>(QStringLiteral("wdlt1")));
     const QByteArray token = welcome.token;
     socket.close();
     QVERIFY2(waitFor([&] { return socket.state() == QAbstractSocket::UnconnectedState; }),
@@ -274,8 +273,7 @@ void TestSocket::protocolNegotiationSelectsV1AndRejectsIncompatibleOffers()
              "the incompatible-offer socket never connected");
     const Wire::Hello unsupported{Actor{QStringLiteral("clinton@waves.local")},
                                   QStringLiteral("clinton-password"),
-                                  Wire::Hello::Offer{true, {2},
-                                      {QStringLiteral("wdlt1"), QStringLiteral("wpos2")}}};
+                                  Wire::Hello::Offer{true, {2}, {QStringLiteral("wdlt1")}}};
     const auto unsupportedBytes = Wire::encode(Wire::Frame{unsupported});
     QVERIFY2(unsupportedBytes.has_value(), "a well-formed v2-only offer did not encode");
     retrySocket.sendTextMessage(QString::fromUtf8(*unsupportedBytes));
@@ -284,35 +282,21 @@ void TestSocket::protocolNegotiationSelectsV1AndRejectsIncompatibleOffers()
                      return std::holds_alternative<Wire::UnsupportedVersionFrame>(frame);
                  });
              }),
-             "the server did not return a typed incompatibility result for v2-only offer");
+             "the server accepted an offer missing the positioned-thread reader");
     const auto unsupportedIt = std::find_if(retryFrames.cbegin(), retryFrames.cend(),
                                             [](const Wire::Frame &frame) {
         return std::holds_alternative<Wire::UnsupportedVersionFrame>(frame);
     });
     QCOMPARE(std::get<Wire::UnsupportedVersionFrame>(*unsupportedIt).supportedProtocols,
-             QList<int>({1}));
+             QList<int>({2}));
     QVERIFY2(std::none_of(retryFrames.cbegin(), retryFrames.cend(), [](const Wire::Frame &frame) {
                  return std::holds_alternative<Wire::Membership>(frame);
              }),
              "an incompatible handshake disclosed account membership");
 
-    // The same connection can retry with its v1 offer before any session is established.
-    retryFrames.clear();
-    const Wire::Hello fallback{Actor{QStringLiteral("clinton@waves.local")},
-                               QStringLiteral("clinton-password"),
-                               Wire::Hello::Offer{true, {1}, {}}};
-    const auto fallbackBytes = Wire::encode(Wire::Frame{fallback});
-    QVERIFY2(fallbackBytes.has_value(), "the v1 fallback offer did not encode");
-    retrySocket.sendTextMessage(QString::fromUtf8(*fallbackBytes));
-    QVERIFY2(waitFor([&] {
-                 return std::any_of(retryFrames.cbegin(), retryFrames.cend(), [](const Wire::Frame &frame) {
-                     return std::holds_alternative<Wire::Welcome>(frame);
-                 });
-             }),
-             "the server did not accept a safe v1 retry");
     retrySocket.close();
     QVERIFY2(waitFor([&] { return retrySocket.state() == QAbstractSocket::UnconnectedState; }),
-             "the fallback socket did not close");
+             "the rejected capability socket did not close");
 
     QWebSocket authSocket;
     QList<Wire::Frame> authFrames;
@@ -341,7 +325,9 @@ void TestSocket::protocolNegotiationSelectsV1AndRejectsIncompatibleOffers()
     });
     QVERIFY2(std::get<Wire::Welcome>(*authWelcome).protocolVersion.has_value(),
              "reconnected offered session must report the selected protocol");
-    QCOMPARE(*std::get<Wire::Welcome>(*authWelcome).protocolVersion, 1);
+    QCOMPARE(*std::get<Wire::Welcome>(*authWelcome).protocolVersion, 2);
+    QCOMPARE(std::get<Wire::Welcome>(*authWelcome).documentAdapter,
+             std::optional<QString>(QStringLiteral("wdlt1")));
     authSocket.close();
 }
 

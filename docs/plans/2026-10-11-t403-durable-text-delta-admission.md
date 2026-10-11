@@ -1,6 +1,6 @@
 # T-403 — admit durable text deltas
 
-**Status:** In progress · **Date:** 2026-10-11
+**Status:** Complete · **Date:** 2026-10-11
 **Governing decisions:** ADR 0010–0013; protocol §§4.6, 4.9, 7, 9, 10.
 
 ## Objective
@@ -26,15 +26,15 @@ engine operation may become an accepted event.
    increment revisions and contributors exactly once.
 5. Connect editor local updates to the existing writer/transport path with
    immediate optimistic display and reconciliation on host outcome.
-6. Add focused codec, authorization, transaction, replay, and client-flow
-   tests. Run the complete opt-in and default-off gates.
+6. Add focused codec, authorization, transaction and replay tests. The
+   post-cutover real-window delta path belongs to T-405.
 
 ## Scope and constraints
 
 This task covers ordinary text deltas and host conversion of accepted
 `ReplaceBody`. Atomic reply marker creation and producer-pin lifecycle belong to
-T-404; formatting belongs to T-409; fallback reader and default cutover belong
-to T-410; two-window stage gate belongs to T-405. New canonical operation
+T-404; formatting belongs to T-409; protocol-v2 consumer cutover belongs to
+T-410; two-window delta stage gate belongs to T-405. New canonical operation
 bytes must follow protocol §4.9 exactly and use only public CollabText APIs.
 Pre-adoption experimental alpha data has no migration compatibility obligation.
 
@@ -44,8 +44,8 @@ At minimum, canonical round-trip and wire vectors for `block.apply_delta`,
 malformed/noncanonical wrapper rejection, deferred/rejected engine outcomes
 not being appended, ACL refusal before payload inspection, host replacement
 conversion replaying identical bytes, and cache/server/playback convergence.
-Then run the required opt-in and default-off CTest suites and a real-window
-consumer flow; report any stage gate that remains for T-405.
+Run the required dev and release gates. The current socket editor continues to
+submit `ReplaceBody`; T-405 drives actual local deltas through real windows.
 
 ## Progress checkpoint
 
@@ -60,9 +60,8 @@ creates a full-visible-text update on a disposable replay of the verified cache
 prefix; the live read projection is not speculatively mutated. The socket editor
 still uses the negotiated legacy operation until protocol-v2 admission is wired.
 
-Validation: opt-in dev build passed; 14 non-socket CTest targets passed in the
-restricted sandbox and the socket/optimistic targets passed with loopback access.
-The default-off build passed; its 11 non-socket targets passed in the sandbox
-and its socket/optimistic targets passed with loopback access. The T-403 real
-window consumer gate remains outstanding and belongs to the integrated Stage-4
-gate after reply markers, formatting, and the final protocol cutover decisions.
+**Done 2026-10-11.** Host admission, producer identity, exact-byte replay,
+cache/source reads and typed outcomes pass in `tst_collabtext_document`; socket
+and existing real-window flows pass in `tst_socket` and `tst_optimistic`. The
+complete dev suite passes 16/16 and release builds pass. T-410 completes the
+protocol-v2 consumer cutover; T-405 owns the real-window delta gate.
