@@ -841,13 +841,14 @@ reclamation or offline outgoing queue is claimed by this gate.
   notice only from the accepted-batch path. Pinned QXmpp patches fix accepted
   S2S socket attachment and valid resource-qualified responses to bare-JID IQs;
   see the T-703 plan and dependency builder.
-- [~] **T-704 — Invalidation notices.**
-  A message carrying only conversation id and version. The receiver then asks for
-  events after the version it holds. **No persistence or concurrency protocol is
-  squeezed into XMPP stanzas. The provider XMPP boundary has a direct notice
-  codec and receive signal, and T-705 now provides the service catch-up path.
-  This task remains open pending live XMPP publication/receive and
-  consumer-driven catch-up evidence under T-706.
+- [~] **T-704 — Invalidation and catch-up.**
+  The direct `(conversation, seq)` notice codec and post-commit publisher are
+  implemented; the live two-provider test commits a rename through the server
+  hook and verifies beta receives the exact sequence over S2S. Still open under
+  the binding spec: a consumer must catch up from its verified frontier after
+  notices, duplicates, reconnect and periodic reconciliation, without letting a
+  notice advance state. The consumer and independent-provider gate are being
+  implemented through T-706; close T-704 only when those recovery checks pass.
 - [x] **T-705 — Provider service transport.** **Done 2026-10-13.**
   Authenticated Wave service route for provider membership, history and submit;
   XMPP remains identity/discovery/invitation/invalidation only (ADR 0019).

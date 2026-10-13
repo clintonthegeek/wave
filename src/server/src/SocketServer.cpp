@@ -374,6 +374,22 @@ void SocketServer::onBatchResolved(const ConversationId &conversation, const QSt
         for (Peer *each : m_peers)
             announceMembership(*each);
 
+        // XMPP carries only a lossy invalidation hint. The event log already
+        // committed above and remains authoritative; each entitled remote
+        // provider will fetch from its own verified frontier.
+        if (m_providerXmpp != nullptr && isHomeConversation(conversation)) {
+            const auto providers = m_store.currentProviderDomains(conversation);
+            if (providers.has_value()) {
+                const ProviderInvalidationNotice notice{conversation,
+                                                         m_store.committedSeq(conversation)};
+                for (const QString &domain : *providers) {
+                    if (domain != m_homeDomain && m_store.providerMayRead(
+                            conversation, Host{domain}))
+                        m_providerXmpp->sendInvalidationNotice(domain, notice);
+                }
+            }
+        }
+
         if (pending != m_pendingBatches.end() && m_providerXmpp != nullptr) {
             for (const Operation &operation : pending->operations) {
                 const auto *add = std::get_if<AddParticipant>(&operation);

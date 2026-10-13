@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "wave/server/ProviderXmpp.h"
+#include "wave/EventStore.h"
+#include "wave/LocalTransport.h"
+#include "wave/server/SocketServer.h"
+#include "wave/server/UserStore.h"
 
 #include <QElapsedTimer>
 #include <QHash>
@@ -372,6 +376,78 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
              "beta rejected alpha's minimal trusted invitation notice");
     QCOMPARE(parsedInvitation->conversation, invitation.conversation);
     QVERIFY2(received->body().isEmpty(), "the federated invitation disclosed a message body");
+
+    std::optional<Server::ProviderInvalidationNotice> receivedInvalidation;
+    connect(&betaProvider, &Server::ProviderXmppControl::invalidationNoticeReceived,
+            &betaProvider, [&receivedInvalidation](const QString &conversation, qint64 seq) {
+                receivedInvalidation = Server::ProviderInvalidationNotice{
+                    ConversationId{conversation}, Seq{seq}};
+            });
+    bool invalidationAccepted = false;
+    QString invalidationError;
+    connect(&alphaProvider, &Server::ProviderXmppControl::invalidationNoticeResult,
+            &alphaProvider, [&invalidationAccepted, &invalidationError](const QString &,
+                                                                        bool accepted,
+                                                                        const QString &error) {
+                invalidationAccepted = accepted;
+                invalidationError = error;
+            });
+    EventStore store(directory.filePath(QStringLiteral("alpha-wave.db")));
+    const auto storeFailure = store.open();
+    QVERIFY2(!storeFailure.has_value(), "alpha's canonical test store could not open");
+    LocalTransport transport(store);
+    const Actor owner{QStringLiteral("alice@alpha.localhost")};
+    transport.setActor(owner);
+    OperationBatch opening = OperationBatch::create(
+        invitation.conversation,
+        {Operation{CreateConversation{invitation.conversation,
+                                      Host{QStringLiteral("alpha.localhost")},
+                                      QStringLiteral("Federated"), std::nullopt}},
+         Operation{AddParticipant{Actor{QStringLiteral("bob@beta.localhost")},
+                                  Role::Participant}}});
+    QList<OperationOutcome> openingOutcomes;
+    connect(&transport, &WaveTransport::batchResolved, &transport,
+            [&openingOutcomes](const ConversationId &, const QString &,
+                               const QList<OperationOutcome> &outcomes) {
+                openingOutcomes = outcomes;
+            });
+    transport.submit(opening);
+    QVERIFY2(openingOutcomes.size() == 2
+                 && std::holds_alternative<Applied>(openingOutcomes.last()),
+             "alpha could not commit the conversation and beta membership for invalidation");
+
+    Server::UserStore users(directory.path());
+    const auto usersFailure = users.open();
+    QVERIFY2(!usersFailure.has_value(),
+             qPrintable(usersFailure ? usersFailure->reason
+                                     : QStringLiteral("alpha's socket user store could not open")));
+    Server::SocketServer waveServer(store, users, transport,
+                                    QStringLiteral("alpha.localhost"));
+    waveServer.setProviderXmppControl(&alphaProvider);
+
+    const Server::ProviderInvalidationNotice invalidation{invitation.conversation, Seq{3}};
+    // SocketServer clears the shared transport actor until a peer authenticates;
+    // this integration test invokes its writer directly, so restore the owner.
+    transport.setActor(owner);
+    transport.submit(OperationBatch::create(
+        invitation.conversation,
+        {Operation{RenameConversation{QStringLiteral("Committed update")}}}));
+    QVERIFY2(openingOutcomes.size() == 1
+                 && std::holds_alternative<Applied>(openingOutcomes.first()),
+             "alpha's rename did not commit before publishing the invalidation hint");
+    QElapsedTimer invalidationTimer;
+    invalidationTimer.start();
+    while (!invalidationAccepted && invalidationError.isEmpty()
+           && invalidationTimer.elapsed() < 10000)
+        QTest::qWait(10);
+    QVERIFY2(invalidationAccepted,
+             qPrintable(invalidationError + QLatin1Char('\n')
+                        + xmppLog.join(QLatin1Char('\n'))));
+    QTRY_VERIFY_WITH_TIMEOUT(receivedInvalidation.has_value(), 10000);
+    QVERIFY2(receivedInvalidation.has_value(),
+             "beta did not receive the live invalidation over the authenticated S2S link");
+    QCOMPARE(receivedInvalidation->conversation, invalidation.conversation);
+    QCOMPARE(receivedInvalidation->seq, invalidation.seq);
 }
 
 QTEST_GUILESS_MAIN(TestProviderFederation)

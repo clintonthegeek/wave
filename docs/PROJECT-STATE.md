@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–6 passed; T-403 through T-410, T-500–T-505 and T-600–T-603 are complete. T-700–T-705 now pass, including two-provider XMPP discovery, presence and invitation delivery over pinned QXmpp patches. Next close T-704's live invalidation and consumer catch-up gate, then T-706's cross-provider recovery gate.
+Stages 0–6 passed; T-403 through T-410, T-500–T-505 and T-600–T-603 are complete. Stage 7 has committed invalidation publication and the provider service route; T-704 remains open for its binding-spec catch-up/reconciliation behavior. Next: implement the T-706 two-provider replica consumer and recovery gate, then close T-704 from its evidence.
 
 ## Boundaries that govern the next work
 

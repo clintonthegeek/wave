@@ -240,6 +240,9 @@ public:
     /// provider-level queries fail closed and never expose object metadata.
     std::optional<QList<ConversationId>> conversationsForProvider(const Host &provider) const;
     bool providerMayRead(const ConversationId &conversation, const Host &provider) const;
+    /// Distinct provider domains with at least one current member in this
+    /// conversation. A missing result means the entitlement query failed.
+    std::optional<QStringList> currentProviderDomains(const ConversationId &conversation) const;
 
     /// §6 and T-204: stores events the **host** assigned, without assigning anything.
     ///

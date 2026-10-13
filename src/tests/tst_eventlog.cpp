@@ -695,6 +695,11 @@ void tst_eventlog::providerMembershipQueriesAndHistoryPagesAreBounded()
     QCOMPARE(*inventory, QList<ConversationId>{shared});
     QVERIFY2(store.providerMayRead(shared, beta),
              "a provider with a current member was not entitled to request the replica");
+    const auto providerDomains = store.currentProviderDomains(shared);
+    QVERIFY2(providerDomains.has_value(),
+             "current remote provider domains could not be queried for invalidation routing");
+    QCOMPARE(*providerDomains, (QStringList{QStringLiteral("beta.example"),
+                                            QStringLiteral("example.net")}));
     QVERIFY2(!store.providerMayRead(localOnly, beta),
              "provider history authorization leaked a conversation with no local member");
 
@@ -720,6 +725,11 @@ void tst_eventlog::providerMembershipQueriesAndHistoryPagesAreBounded()
     QVERIFY2(afterRemoval.has_value(), "provider inventory failed after a committed removal");
     QVERIFY2(afterRemoval->isEmpty(),
              "provider inventory retained a conversation after its last local member left");
+    const auto providersAfterRemoval = store.currentProviderDomains(shared);
+    QVERIFY2(providersAfterRemoval.has_value(),
+             "provider domains could not be queried after membership revocation");
+    QVERIFY2(!providersAfterRemoval->contains(QStringLiteral("beta.example")),
+             "invalidation routing retained a provider after its last member left");
     QVERIFY2(!store.providerMayRead(shared, beta),
              "future replica authorization survived removal of the provider's last member");
 }

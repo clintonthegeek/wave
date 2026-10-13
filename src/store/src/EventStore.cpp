@@ -1096,6 +1096,25 @@ bool EventStore::providerMayRead(const ConversationId &conversation,
     return query.next();
 }
 
+std::optional<QStringList> EventStore::currentProviderDomains(
+    const ConversationId &conversation) const
+{
+    if (!isOpen() || conversation.isNull())
+        return std::nullopt;
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "SELECT DISTINCT substr(actor, instr(actor, '@') + 1) FROM participant\n"
+        "WHERE conversation_id = ?1 AND left_seq IS NULL\n"
+        "ORDER BY substr(actor, instr(actor, '@') + 1)"));
+    query.addBindValue(conversation.value);
+    if (!query.exec())
+        return std::nullopt;
+    QStringList domains;
+    while (query.next())
+        domains.append(query.value(0).toString());
+    return domains;
+}
+
 QList<Event> EventStore::eventsUpTo(const ConversationId &conversation, Seq throughSeq) const
 {
     // Deliberately not `eventsAfter(NoSeq)` plus a loop-and-drop. The bounded read is the

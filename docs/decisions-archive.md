@@ -3205,3 +3205,20 @@ delivery. Its intermittent teardown heap failure came from the test log buffer
 being destroyed before cleanup processed queued QXmpp logs; moving the buffer
 before the cleanup guard fixed that lifetime. T-703's acceptance gate now
 passes; T-704 live invalidation and T-706 replication recovery remain open.
+
+## 2026-10-14 — T-704 committed invalidation publication
+
+Invalidation publication belongs after the canonical append resolves, not in
+the writer or the XMPP codec. `SocketServer` now queries current participant
+domains from `EventStore`, rechecks provider read entitlement and sends only the
+conversation id and committed sequence. A failed entitlement query produces no
+notice. The two-provider test exercises this production path by committing a
+rename and observing the exact sequence over S2S. The old T-704 plan asked for
+consumer catch-up evidence, but that consumer is not implemented until T-706;
+we clarified the boundary rather than pulling replica persistence and recovery
+forward. The receiver signal itself cannot advance state. A follow-up review
+against the binding T-700 plan and spec found that startup/reconnect/periodic
+reconciliation is explicitly assigned to T-704, so publication alone does not
+complete that task. T-704 stays open until the T-706 replica consumer provides
+the required catch-up evidence. The full dev suite passes 20/20, and the focused
+live provider and entitlement tests pass.
