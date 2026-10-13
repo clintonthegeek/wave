@@ -58,6 +58,10 @@ public:
     /// a batch. A batch that carried them would put a password in every operation's path,
     /// including any that got logged.
     void setCredentials(const Actor &actor, const QString &password);
+    /// Authenticates as a provisioned service principal. The secret remains in
+    /// this transport for reconnect and is never sent after the first frame of
+    /// each connection; the host resolves its actor from the credential record.
+    void setRobotCredentials(const QString &credentialId, const QString &secret);
 
     /// The token from the last `Welcome`. Persist it and a reconnect needs no password.
     QByteArray token() const { return m_token; }
@@ -125,6 +129,8 @@ private:
     QUrl m_url;
     Actor m_actor;
     QString m_password;
+    QString m_robotCredentialId;
+    QString m_robotSecret;
     QByteArray m_token;
     std::optional<int> m_negotiatedProtocolVersion;
     QWebSocket *m_socket = nullptr;

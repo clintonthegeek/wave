@@ -2,6 +2,7 @@
 #pragma once
 
 #include "wave/Refusal.h"
+#include "wave/Operation.h"
 #include "wave/Types.h"
 
 #include <QByteArray>
@@ -10,6 +11,7 @@
 
 #include <chrono>
 #include <optional>
+#include <QList>
 
 namespace Wave::Server
 {
@@ -39,6 +41,26 @@ struct Session
     qint64 expiresAt = 0;
 
     friend bool operator==(const Session &, const Session &) = default;
+};
+
+/// One-time provisioning result. `secret` is returned only from issue/rotate;
+/// the database retains its digest and later reads cannot recover it.
+struct RobotCredential
+{
+    QString id;
+    Actor actor;
+    QString secret;
+};
+
+/// Current service authorization loaded from the credential store. It contains
+/// no secret and is re-read before every submission so revocation and scope
+/// changes apply to already-connected peers.
+struct RobotAuthorization
+{
+    QString credentialId;
+    Actor actor;
+    QList<ConversationId> conversations;
+    QList<OperationType> operations;
 };
 
 /// The one outcome `createUser` has that is not a failure.
@@ -150,11 +172,26 @@ public:
     /// by `actorForToken` whether or not this has run.
     int purgeExpired(qint64 now);
 
+    /// Provisions a robot identity and explicit, non-empty allowlists. Create
+    /// conversation is excluded because credentials cannot confer ownership.
+    std::optional<RobotCredential> issueRobotCredential(
+        const Actor &actor, const QList<ConversationId> &conversations,
+        const QList<OperationType> &operations);
+    /// Rotates an active credential's secret without changing its actor or scope.
+    std::optional<RobotCredential> rotateRobotCredential(const QString &credentialId);
+    /// Revokes immediately. Repeating revocation is a successful no-op.
+    bool revokeRobotCredential(const QString &credentialId);
+    /// Authenticates a first-frame secret, returning identity and current scope.
+    std::optional<RobotAuthorization> authenticateRobot(const QString &credentialId,
+                                                        const QString &secret) const;
+    /// Re-reads active identity and scope for an authenticated socket submission.
+    std::optional<RobotAuthorization> robotAuthorization(const QString &credentialId) const;
+
     /// The `user_version` this build writes and the newest it will open. A file
     /// stamped higher is **refused**, not downgraded: a server that silently read an
     /// older shape of the credential table would be deciding that the extra columns
     /// did not matter, and whether they matter is not this build's call.
-    static constexpr int kServerDbVersion = 1;
+    static constexpr int kServerDbVersion = 2;
 
 private:
     /// `SHA-256(token)`, hex. One place, because the login path and the verify path

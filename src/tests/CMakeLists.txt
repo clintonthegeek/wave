@@ -140,6 +140,19 @@ target_link_libraries(tst_socket PRIVATE
 add_test(NAME tst_socket COMMAND tst_socket)
 set_tests_properties(tst_socket PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+# T-803: robot credentials cross the same authenticated socket and canonical
+# event path as human writers, with narrower per-credential allowlists.
+add_executable(tst_robots tst_robots.cpp)
+target_link_libraries(tst_robots PRIVATE
+    Wave::Server
+    Wave::Store
+    Wave::Wire
+    Qt6::Test
+    Qt6::WebSockets
+)
+add_test(NAME tst_robots COMMAND tst_robots)
+set_tests_properties(tst_robots PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 # T-204: the optimistic path over a real socket, with a real window.
 #
 # The suite that could not exist before this task, and it is not a bigger `tst_socket`. `tst_socket`

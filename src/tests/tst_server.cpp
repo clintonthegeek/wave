@@ -443,13 +443,13 @@ void TestServer::theRegistryHasNoTableOfItsOwnToDisagreeWith()
     // A table would be a second source of truth, and the failure it permits is a
     // conversation that exists for the server and for nobody else — an authorisation bug
     // wearing the costume of a cache.
-    for (const QString &table : tables) {
-        QVERIFY2(!table.contains(QStringLiteral("conversation"), Qt::CaseInsensitive),
-                 qPrintable(QStringLiteral("server.db has a '%1' table, so the registry can be "
-                                           "populated without an event in the log")
-                                .arg(table)));
-    }
-    QCOMPARE(tables, (QStringList{QStringLiteral("session"), QStringLiteral("user")}));
+    QVERIFY2(!tables.contains(QStringLiteral("conversation")),
+             "server.db must not acquire an independent conversation registry table");
+    QCOMPARE(tables, (QStringList{QStringLiteral("robot_credential"),
+                                  QStringLiteral("robot_credential_audit"),
+                                  QStringLiteral("robot_credential_conversation"),
+                                  QStringLiteral("robot_credential_operation"),
+                                  QStringLiteral("session"), QStringLiteral("user")}));
 }
 
 void TestServer::aNewerServerDbIsRefusedRatherThanDowngraded()

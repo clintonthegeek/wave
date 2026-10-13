@@ -29,8 +29,9 @@ namespace Wave::Wire
 ///
 /// So the rules here are narrow on purpose:
 ///
-///   * **The closed frame set.** Eight client frames, nine server frames, one `Refusal` with no
-///     members. An unknown `type` decodes to *nothing* rather than to a best guess, because
+///   * **The closed frame set.** The `FrameType` enum and `Frame` variant list every legal
+///     client and server frame, including the separate Stage-8 robot first frame, and one
+///     `Refusal` with no members. An unknown `type` decodes to *nothing* rather than to a best guess, because
 ///     guessing is how a peer ends up executing an instruction nobody wrote. `Membership` is
 ///     the ids this actor may read, and nothing about the ones they may not. `publish_draft`
 ///     and `draft` are the ephemeral pair (§9.4): a preview is not an event, and it is not
@@ -64,6 +65,7 @@ enum class FrameType : std::uint8_t {
     UploadAttachment,
     DownloadAttachment,
     Search,
+    RobotHello,
     // Server → client.
     Welcome,
     UnsupportedVersion,
@@ -188,6 +190,15 @@ struct SearchRequestFrame
     SearchRequest request;
 };
 
+/// Stage-8 service authentication. This is a distinct first-frame shape from
+/// human hello so robot credentials cannot be confused or payload-attributed.
+struct RobotHello
+{
+    QString credentialId;
+    QString secret;
+    Hello::Offer offer;
+};
+
 // ---------------------------------------------------------------------------
 // Server → client
 // ---------------------------------------------------------------------------
@@ -283,7 +294,7 @@ struct SearchResultsFrame
 /// Every frame, and nothing else. A closed `std::variant` rather than a `QJsonObject` with a
 /// type tag: a type tag plus an object bag is an untyped payload, and this codebase has a rule
 /// about those.
-using Frame = std::variant<Hello, Auth, Submit, Request, Subscribe, Unsubscribe, PublishDraft,
+using Frame = std::variant<Hello, Auth, RobotHello, Submit, Request, Subscribe, Unsubscribe, PublishDraft,
                            WithdrawDraft, UploadAttachment, DownloadAttachment, SearchRequestFrame, Welcome,
                            UnsupportedVersionFrame, RefusalFrame, Resolved, Events,
                            HistoryMismatchFrame, Membership, Draft, DraftWithdrawn,

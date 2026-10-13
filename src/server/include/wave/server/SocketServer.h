@@ -101,6 +101,7 @@ private:
     {
         QWebSocket *socket = nullptr;
         std::optional<Actor> actor;
+        std::optional<QString> robotCredentialId;
         /// Negotiated before membership or history is disclosed. This build supports v1 only.
         int protocolVersion = 2;
         QString documentAdapter;
@@ -161,6 +162,7 @@ private:
                          const QList<OperationOutcome> &outcomes);
 
     void handleHello(Peer &peer, const Wire::Hello &hello);
+    void handleRobotHello(Peer &peer, const Wire::RobotHello &hello);
     void handleAuth(Peer &peer, const Wire::Auth &auth);
     void handleSubmit(Peer &peer, const Wire::Submit &submit);
     void handleRequest(Peer &peer, const Wire::Request &request);

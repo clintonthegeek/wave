@@ -44,6 +44,8 @@ QString typeId(FrameType type)
         return QStringLiteral("attachment_download_request");
     case FrameType::Search:
         return QStringLiteral("search");
+    case FrameType::RobotHello:
+        return QStringLiteral("robot_hello");
     case FrameType::Welcome:
         return QStringLiteral("welcome");
     case FrameType::UnsupportedVersion:
@@ -437,6 +439,7 @@ std::optional<FrameType> frameTypeFromId(const QString &id)
         FrameType::Search,
         FrameType::AttachmentUploadReady, FrameType::AttachmentUploaded,
         FrameType::AttachmentDownload, FrameType::SearchResults,
+        FrameType::RobotHello,
     };
     for (FrameType candidate : all) {
         if (typeId(candidate) == id)
@@ -459,6 +462,7 @@ bool frameSentByClient(FrameType type)
     case FrameType::UploadAttachment:
     case FrameType::DownloadAttachment:
     case FrameType::Search:
+    case FrameType::RobotHello:
         return true;
     case FrameType::Welcome:
     case FrameType::UnsupportedVersion:
@@ -505,6 +509,8 @@ FrameType frameTypeOf(const Frame &frame)
                 return FrameType::DownloadAttachment;
             else if constexpr (std::is_same_v<T, SearchRequestFrame>)
                 return FrameType::Search;
+            else if constexpr (std::is_same_v<T, RobotHello>)
+                return FrameType::RobotHello;
             else if constexpr (std::is_same_v<T, Welcome>)
                 return FrameType::Welcome;
             else if constexpr (std::is_same_v<T, UnsupportedVersionFrame>)
@@ -550,6 +556,12 @@ std::optional<QByteArray> encode(const Frame &frame)
         return std::nullopt;
     if (const auto *auth = std::get_if<Auth>(&frame); auth && !validOffer(auth->offer))
         return std::nullopt;
+    if (const auto *robot = std::get_if<RobotHello>(&frame)) {
+        static const QRegularExpression secretPattern(QStringLiteral("^[0-9a-f]{64}$"));
+        if (!validSearchRequestId(robot->credentialId) || !secretPattern.match(robot->secret).hasMatch()
+            || !validOffer(robot->offer))
+            return std::nullopt;
+    }
     if (const auto *search = std::get_if<SearchRequestFrame>(&frame)) {
         if (!validSearchRequestId(search->requestId)
             || searchUnicodeScalarCount(search->request.query) > 256
@@ -621,6 +633,17 @@ std::optional<QByteArray> encode(const Frame &frame)
                     object.insert(QStringLiteral("supported_protocols"), protocols);
                     object.insert(QStringLiteral("document_adapters"), adapters);
                 }
+            } else if constexpr (std::is_same_v<T, RobotHello>) {
+                object.insert(QStringLiteral("credential_id"), held.credentialId);
+                object.insert(QStringLiteral("secret"), held.secret);
+                QJsonArray protocols;
+                for (int version : held.offer.supportedProtocols)
+                    protocols.append(version);
+                QJsonArray adapters;
+                for (const QString &adapter : held.offer.documentAdapters)
+                    adapters.append(adapter);
+                object.insert(QStringLiteral("supported_protocols"), protocols);
+                object.insert(QStringLiteral("document_adapters"), adapters);
             } else if constexpr (std::is_same_v<T, Submit>) {
                 object.insert(QStringLiteral("conversation_id"), held.conversation.value);
                 object.insert(QStringLiteral("batch_id"), held.batchId);
@@ -795,6 +818,21 @@ std::optional<Frame> decode(const QByteArray &bytes)
                                              .toLatin1());
         ok = ok && offerFromJson(object, &auth.offer);
         return ok ? std::optional<Frame>(auth) : std::nullopt;
+    }
+    case FrameType::RobotHello: {
+        if (!exactKeys(object, {QStringLiteral("type"), QStringLiteral("credential_id"),
+                                QStringLiteral("secret"), QStringLiteral("supported_protocols"),
+                                QStringLiteral("document_adapters")}))
+            return std::nullopt;
+        RobotHello robot;
+        robot.credentialId = requiredString(object, QByteArrayLiteral("credential_id"), &ok);
+        robot.secret = requiredString(object, QByteArrayLiteral("secret"), &ok);
+        ok = ok && offerFromJson(object, &robot.offer);
+        static const QRegularExpression secretPattern(QStringLiteral("^[0-9a-f]{64}$"));
+        if (!ok || !validSearchRequestId(robot.credentialId)
+            || !secretPattern.match(robot.secret).hasMatch() || !validOffer(robot.offer))
+            return std::nullopt;
+        return Frame{robot};
     }
     case FrameType::Submit: {
         Submit submit;

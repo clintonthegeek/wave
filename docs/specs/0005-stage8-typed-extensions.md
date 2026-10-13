@@ -1,11 +1,12 @@
 # Stage 8 typed extensions
 
-**Status:** binding · **Version:** 1 · **Date:** 2026-10-13 · **Task:** T-800
+**Status:** binding · **Version:** 2 · **Date:** 2026-10-13 · **Task:** T-803
 **Decision:** [ADR 0020](../adr/0020-stage8-typed-extension-boundaries.md)
 **Attachment transfer:** [ADR 0021](../adr/0021-attachment-transfer-seam.md)
-**Amends:** extension points and stage-8 statements in
+**Amends:** version 1; extension points and stage-8 statements in
 [`0001-wave-0.1-protocol.md`](0001-wave-0.1-protocol.md), especially §§4.5,
-4.5.3, 9.2 and 12. **Supersedes:** nothing.
+4.5.3, 7 and 12. [ADR 0024](../adr/0024-robot-credential-sessions.md) binds
+the service-authentication seam. **Supersedes:** version 1 of this spec.
 
 This specification selects all five Stage-8 tasks and fixes their order,
 protocol boundaries and acceptance gates. It does not authorize implementation
@@ -233,14 +234,28 @@ no robot-specific owner role or membership shortcut. A robot's credential
 proves identity only. It cannot grant membership or override the role recorded
 in the conversation log.
 
-Each credential has an explicit allowlist of conversation ids and existing
-operation types, plus issue/revocation state in the provider's authentication
-store. The home checks current membership, role, credential status and scope on
-every submission. Scope is a ceiling: membership can narrow it, never widen it.
-The host derives the event actor from the authenticated service session, not a
-payload field. Accepted events, receipts and replay use the same canonical
-actor and rules as human-originated events. Credentials and secrets never enter
-an event, history page, search result, invitation or debug log.
+Each credential has an explicit non-empty allowlist of conversation ids and
+existing operation types, plus issue/revocation state in the provider's
+authentication store. A one-time-provisioned 256-bit secret is stored only as a
+SHA-256 digest; rotation replaces it and revocation disables it immediately.
+Credential id and secret are sent in a distinct `robot_hello` first frame,
+never in a human `hello`, `auth`, batch or event. The home checks current
+membership, role, credential status and both allowlists on every submission.
+Scope is a ceiling: membership can narrow it, never widen it. The host derives
+the event actor from the credential record, not a payload field. Accepted
+events, receipts and replay use the same canonical actor and rules as
+human-originated events. Credentials and secrets never enter an event, history
+page, search result, invitation or debug log.
+
+The exact client frame is
+`{"type":"robot_hello","credential_id":"<uuid>","secret":"<64 lowercase hex>","supported_protocols":[3],"document_adapters":["wdlt1","wpos2"]}`.
+It is valid only as the first frame on a connection. A valid credential receives
+the ordinary `welcome` and `membership` frames; its welcome token is empty, so
+reconnects prove the robot secret again. Invalid or revoked authentication
+receives only the constant `refused` frame; out-of-scope submissions receive
+the same refusal. Production enables
+this frame only at protocol 3; test servers may enable it under the existing
+Stage-8 test-mode switch before the portfolio release.
 
 Credential issue, rotation and revocation are provider administration, not
 conversation operations, so they have no log inverse. Revocation is immediate
@@ -252,7 +267,8 @@ not change conversation state.
 normal event, accepts an in-scope participant edit, denies an unadmitted object,
 owner-only operation and out-of-scope conversation, verifies authenticated actor
 attribution, rotates/revokes credentials, and replays identical accepted events
-without credential material.
+without credential material. It also proves wrong/revoked secrets disclose no
+membership and that a connected robot is denied immediately after revocation.
 
 ## 6. T-804 — Gadgets
 

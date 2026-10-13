@@ -2,6 +2,7 @@
 #include "wave/server/UserStore.h"
 
 #include "wave/Bind.h"
+#include "wave/Canonical.h"
 #include "wave/Schema.h"
 
 #include <argon2.h>
@@ -9,8 +10,10 @@
 #include <QDateTime>
 #include <QDir>
 #include <QRandomGenerator>
+#include <QSet>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QUuid>
 #include <QVariant>
 
 namespace Wave::Server
@@ -45,6 +48,16 @@ constexpr std::size_t kEncodedBytes = 128;
 qint64 nowSeconds()
 {
     return QDateTime::currentSecsSinceEpoch();
+}
+
+bool constantTimeEqual(const QByteArray &left, const QByteArray &right)
+{
+    if (left.size() != right.size())
+        return false;
+    unsigned char difference = 0;
+    for (qsizetype i = 0; i < left.size(); ++i)
+        difference |= static_cast<unsigned char>(left.at(i) ^ right.at(i));
+    return difference == 0;
 }
 
 } // namespace
@@ -120,6 +133,33 @@ CREATE TABLE IF NOT EXISTS session (
 
 CREATE INDEX IF NOT EXISTS session_user ON session(user_address);
 CREATE INDEX IF NOT EXISTS session_expiry ON session(expires_at);
+
+CREATE TABLE IF NOT EXISTS robot_credential (
+    credential_id TEXT    NOT NULL PRIMARY KEY,
+    actor_address TEXT    NOT NULL,
+    secret_hash   TEXT    NOT NULL,
+    created_at    INTEGER NOT NULL,
+    revoked_at    INTEGER
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS robot_credential_conversation (
+    credential_id  TEXT NOT NULL REFERENCES robot_credential(credential_id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL,
+    PRIMARY KEY (credential_id, conversation_id)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS robot_credential_operation (
+    credential_id  TEXT NOT NULL REFERENCES robot_credential(credential_id) ON DELETE CASCADE,
+    operation_type TEXT NOT NULL,
+    PRIMARY KEY (credential_id, operation_type)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS robot_credential_audit (
+    audit_id      INTEGER PRIMARY KEY,
+    credential_id TEXT    NOT NULL,
+    action        TEXT    NOT NULL CHECK (action IN ('issued', 'rotated', 'revoked')),
+    occurred_at   INTEGER NOT NULL
+) STRICT;
 )SQL");
 
     // `Schema::applyDdl`, not a splitter of my own. The first version here split the DDL on
@@ -152,11 +192,10 @@ CREATE INDEX IF NOT EXISTS session_expiry ON session(expires_at);
         return Failed{m_lastError, false};
     }
     if (found < kServerDbVersion) {
-        // Version 1 is the first version, so there is nothing to migrate from yet.
-        // When there is, it is `ALTER TABLE ... ADD COLUMN`, which preserves the rows —
-        // never a recreate, for `LocalStore`'s reason in a sharper form: a recreate
-        // here would drop every credential.
-        if (found != 0) {
+        // Version 2 adds only robot authentication policy; the canonical log
+        // and human credentials are unchanged. The DDL above creates new tables
+        // idempotently before the version is advanced.
+        if (found != 0 && found != 1) {
             m_lastError = QStringLiteral("server.db is version %1 and this build cannot migrate it")
                               .arg(found);
             return Failed{m_lastError, false};
@@ -431,6 +470,229 @@ int UserStore::purgeExpired(qint64 now)
         return 0;
     }
     return query.numRowsAffected();
+}
+
+std::optional<RobotCredential> UserStore::issueRobotCredential(
+    const Actor &actor, const QList<ConversationId> &conversations,
+    const QList<OperationType> &operations)
+{
+    if (!m_open || actor.isNull() || conversations.isEmpty() || operations.isEmpty()) {
+        m_lastError = QStringLiteral("robot credentials require an open store, actor and non-empty scopes");
+        return std::nullopt;
+    }
+    QSet<QString> conversationIds;
+    for (const ConversationId &conversation : conversations) {
+        if (conversation.isNull() || conversationIds.contains(conversation.value)) {
+            m_lastError = QStringLiteral("robot conversation scope is empty or duplicated");
+            return std::nullopt;
+        }
+        conversationIds.insert(conversation.value);
+    }
+    QSet<int> operationIds;
+    for (OperationType operation : operations) {
+        const int id = static_cast<int>(operation);
+        if (id < 0 || id > 8 || operation == OperationType::CreateConversation
+            || operationIds.contains(id)) {
+            m_lastError = QStringLiteral("robot operation scope is invalid or duplicated");
+            return std::nullopt;
+        }
+        operationIds.insert(id);
+    }
+
+    const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces).toLower();
+    const QString secret = QString::fromLatin1(mintToken().toHex());
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.transaction()) {
+        m_lastError = QStringLiteral("cannot begin robot credential provisioning: %1")
+                          .arg(db.lastError().text());
+        return std::nullopt;
+    }
+    QSqlQuery insert(db);
+    insert.prepare(QStringLiteral(
+        "INSERT INTO robot_credential (credential_id, actor_address, secret_hash, created_at, revoked_at) "
+        "VALUES (?, ?, ?, ?, NULL)"));
+    bindText(insert, id);
+    bindText(insert, actor.address);
+    bindText(insert, QString::fromUtf8(tokenDigest(secret.toLatin1())));
+    bindInt64(insert, nowSeconds());
+    bool ok = insert.exec();
+    for (const ConversationId &conversation : conversations) {
+        if (!ok)
+            break;
+        QSqlQuery scope(db);
+        scope.prepare(QStringLiteral(
+            "INSERT INTO robot_credential_conversation (credential_id, conversation_id) VALUES (?, ?)"));
+        bindText(scope, id);
+        bindText(scope, conversation.value);
+        ok = scope.exec();
+    }
+    for (OperationType operation : operations) {
+        if (!ok)
+            break;
+        QSqlQuery scope(db);
+        scope.prepare(QStringLiteral(
+            "INSERT INTO robot_credential_operation (credential_id, operation_type) VALUES (?, ?)"));
+        bindText(scope, id);
+        bindText(scope, Canonical::operationTypeId(operation));
+        ok = scope.exec();
+    }
+    QSqlQuery audit(db);
+    if (ok) {
+        audit.prepare(QStringLiteral(
+            "INSERT INTO robot_credential_audit (credential_id, action, occurred_at) VALUES (?, 'issued', ?)"));
+        bindText(audit, id);
+        bindInt64(audit, nowSeconds());
+        ok = audit.exec();
+    }
+    if (!ok || !db.commit()) {
+        m_lastError = QStringLiteral("cannot provision robot credential: %1")
+                          .arg(ok ? db.lastError().text() : insert.lastError().text());
+        db.rollback();
+        return std::nullopt;
+    }
+    m_lastError.clear();
+    return RobotCredential{id, actor, secret};
+}
+
+std::optional<RobotCredential> UserStore::rotateRobotCredential(const QString &credentialId)
+{
+    if (!m_open || credentialId.isEmpty())
+        return std::nullopt;
+    const QString secret = QString::fromLatin1(mintToken().toHex());
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.transaction())
+        return std::nullopt;
+    QSqlQuery update(db);
+    update.prepare(QStringLiteral(
+        "UPDATE robot_credential SET secret_hash = ? WHERE credential_id = ? AND revoked_at IS NULL"));
+    bindText(update, QString::fromUtf8(tokenDigest(secret.toLatin1())));
+    bindText(update, credentialId);
+    if (!update.exec() || update.numRowsAffected() != 1) {
+        db.rollback();
+        return std::nullopt;
+    }
+    QSqlQuery actorQuery(db);
+    actorQuery.prepare(QStringLiteral(
+        "SELECT actor_address FROM robot_credential WHERE credential_id = ? AND revoked_at IS NULL"));
+    bindText(actorQuery, credentialId);
+    if (!actorQuery.exec() || !actorQuery.next()) {
+        db.rollback();
+        return std::nullopt;
+    }
+    const Actor actor{actorQuery.value(0).toString()};
+    QSqlQuery audit(db);
+    audit.prepare(QStringLiteral(
+        "INSERT INTO robot_credential_audit (credential_id, action, occurred_at) VALUES (?, 'rotated', ?)"));
+    bindText(audit, credentialId);
+    bindInt64(audit, nowSeconds());
+    if (!audit.exec() || !db.commit()) {
+        m_lastError = QStringLiteral("cannot record robot credential rotation: %1")
+                          .arg(audit.lastError().text());
+        db.rollback();
+        return std::nullopt;
+    }
+    m_lastError.clear();
+    return RobotCredential{credentialId, actor, secret};
+}
+
+bool UserStore::revokeRobotCredential(const QString &credentialId)
+{
+    if (!m_open || credentialId.isEmpty())
+        return false;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    if (!db.transaction())
+        return false;
+    QSqlQuery update(db);
+    update.prepare(QStringLiteral(
+        "UPDATE robot_credential SET revoked_at = ? WHERE credential_id = ? AND revoked_at IS NULL"));
+    bindInt64(update, nowSeconds());
+    bindText(update, credentialId);
+    if (!update.exec()) {
+        m_lastError = QStringLiteral("cannot revoke robot credential: %1").arg(update.lastError().text());
+        db.rollback();
+        return false;
+    }
+    if (update.numRowsAffected() == 0) {
+        db.rollback();
+        return true;
+    }
+    QSqlQuery audit(db);
+    audit.prepare(QStringLiteral(
+        "INSERT INTO robot_credential_audit (credential_id, action, occurred_at) VALUES (?, 'revoked', ?)"));
+    bindText(audit, credentialId);
+    bindInt64(audit, nowSeconds());
+    if (!audit.exec() || !db.commit()) {
+        m_lastError = QStringLiteral("cannot record robot credential revocation: %1")
+                          .arg(audit.lastError().text());
+        db.rollback();
+        return false;
+    }
+    m_lastError.clear();
+    return true;
+}
+
+std::optional<RobotAuthorization> UserStore::authenticateRobot(
+    const QString &credentialId, const QString &secret) const
+{
+    if (!m_open || credentialId.isEmpty() || secret.size() != 64)
+        return std::nullopt;
+    const QByteArray supplied = secret.toLatin1();
+    if (QString::fromLatin1(supplied) != secret)
+        return std::nullopt;
+    const QByteArray computed = tokenDigest(supplied);
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "SELECT secret_hash FROM robot_credential WHERE credential_id = ? AND revoked_at IS NULL"));
+    bindText(query, credentialId);
+    if (!query.exec() || !query.next())
+        return std::nullopt;
+    const QByteArray stored = query.value(0).toString().toLatin1();
+    if (!constantTimeEqual(stored, computed))
+        return std::nullopt;
+    return robotAuthorization(credentialId);
+}
+
+std::optional<RobotAuthorization> UserStore::robotAuthorization(const QString &credentialId) const
+{
+    if (!m_open || credentialId.isEmpty())
+        return std::nullopt;
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery query(db);
+    query.prepare(QStringLiteral(
+        "SELECT actor_address FROM robot_credential WHERE credential_id = ? AND revoked_at IS NULL"));
+    bindText(query, credentialId);
+    if (!query.exec() || !query.next())
+        return std::nullopt;
+    RobotAuthorization authorization;
+    authorization.credentialId = credentialId;
+    authorization.actor = Actor{query.value(0).toString()};
+
+    QSqlQuery conversations(db);
+    conversations.prepare(QStringLiteral(
+        "SELECT conversation_id FROM robot_credential_conversation WHERE credential_id = ? ORDER BY conversation_id"));
+    bindText(conversations, credentialId);
+    if (!conversations.exec())
+        return std::nullopt;
+    while (conversations.next())
+        authorization.conversations.append(ConversationId{conversations.value(0).toString()});
+
+    QSqlQuery operations(db);
+    operations.prepare(QStringLiteral(
+        "SELECT operation_type FROM robot_credential_operation WHERE credential_id = ? ORDER BY operation_type"));
+    bindText(operations, credentialId);
+    if (!operations.exec())
+        return std::nullopt;
+    while (operations.next()) {
+        OperationType operation = OperationType::CreateConversation;
+        if (!Canonical::operationTypeFromId(operations.value(0).toString(), &operation)
+            || operation == OperationType::CreateConversation)
+            return std::nullopt;
+        authorization.operations.append(operation);
+    }
+    if (authorization.actor.isNull() || authorization.conversations.isEmpty()
+        || authorization.operations.isEmpty())
+        return std::nullopt;
+    return authorization;
 }
 
 } // namespace Wave::Server

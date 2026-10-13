@@ -3297,3 +3297,20 @@ fingerprint immediately before disclosure. Restart, provider-replica catch-up,
 non-member isolation and revocation between evaluation and serialization are
 covered by executable tests. T-803 is next; the coordinated protocol-3 boundary
 still waits for every Stage-8 feature gate.
+
+## 2026-10-13 — T-803 robots use revocable scoped credentials
+
+Robot connections now prove a provider-issued 256-bit secret whose digest is
+stored in `server.db`. The server derives the actor from that credential, checks
+current conversation and operation allowlists on every submission, and then
+uses the same membership and role authorization as a human participant. The
+socket receives no renewable bearer token; rotation replaces the secret and
+revocation blocks submissions on already-open sockets. `tst_robots` verifies
+event attribution, denial boundaries, rotation, revocation and replay.
+
+The first full regression run caught that switching the transport to robot
+credentials had also made `setCredentials` clear an established human token.
+The existing reconnect test intentionally supplies the same actor with an empty
+password before restarting the host. Preserving the token for the same actor
+and clearing it on actor change restored that contract. All 23 dev CTest targets
+and the release build pass; T-804 is next.

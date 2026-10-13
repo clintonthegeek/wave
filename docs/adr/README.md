@@ -29,6 +29,7 @@ advice.** If your change contradicts one, stop and follow the
 | [0021](0021-attachment-transfer-seam.md) | Attachment bytes use a dedicated transfer seam | accepted |
 | [0022](0022-conversation-search-seam.md) | Search uses a separate actor-scoped read seam | accepted |
 | [0023](0023-full-unicode-search-folding.md) | Search uses ICU full Unicode case-folding in the store | accepted |
+| [0024](0024-robot-credential-sessions.md) | Robots authenticate through scoped service credentials | accepted |
 
 ## How to write one
 

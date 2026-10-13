@@ -43,8 +43,21 @@ WebSocketTransport::~WebSocketTransport() = default;
 
 void WebSocketTransport::setCredentials(const Actor &actor, const QString &password)
 {
+    if (actor != m_actor)
+        m_token.clear();
     m_actor = actor;
     m_password = password;
+    m_robotCredentialId.clear();
+    m_robotSecret.clear();
+}
+
+void WebSocketTransport::setRobotCredentials(const QString &credentialId, const QString &secret)
+{
+    m_actor = {};
+    m_password.clear();
+    m_token.clear();
+    m_robotCredentialId = credentialId;
+    m_robotSecret = secret;
 }
 
 void WebSocketTransport::connectToHost()
@@ -102,7 +115,9 @@ void WebSocketTransport::onConnected()
 {
     // The envelope goes first and nothing else may precede it: the server answers any other
     // frame from an unauthenticated peer with the constant refusal.
-    if (hasToken())
+    if (!m_robotCredentialId.isEmpty())
+        send(RobotHello{m_robotCredentialId, m_robotSecret, currentOffer()});
+    else if (hasToken())
         send(Auth{m_token, currentOffer()});
     else
         send(Hello{m_actor, m_password, currentOffer()});

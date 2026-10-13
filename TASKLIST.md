@@ -898,9 +898,13 @@ reclamation or offline outgoing queue is claimed by this gate.
   read seam bound by [ADR 0022](docs/adr/0022-conversation-search-seam.md).
   Done 2026-10-13: `tst_search` covers restart, replica catch-up, and revocation
   at the page disclosure boundary; shell and authenticated socket searches pass.
-- [ ] **T-803 — Robots as authorised participants.**
-  *Done when:* a robot's accepted events are attributed and authorized by the
-  host under explicit credentials and scopes.
+- [x] **T-803 — Robots as authorised participants.** **Done 2026-10-13.**
+  Authenticated `robot_hello` credentials bind a host-derived actor to explicit
+  conversation and operation allowlists. Submission-time checks compose with
+  ordinary membership/role authorization; rotation and live-socket revocation
+  are immediate. See [ADR 0024](docs/adr/0024-robot-credential-sessions.md)
+  and the [T-803 plan](docs/plans/2026-10-13-t803-robots.md). Evidence: all 23
+  dev CTest targets and the release build pass.
 - [ ] **T-804 — Gadgets as typed embedded documents.**
   *Done when:* typed state replays and renders across two clients without a
   canonical HTML blob or cross-client script authority.

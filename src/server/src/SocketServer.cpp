@@ -252,6 +252,10 @@ void SocketServer::onTextMessageReceived(const QString &message)
             handleAuth(peer, *auth);
             return;
         }
+        if (const auto *robotHello = std::get_if<Wire::RobotHello>(&*decoded)) {
+            handleRobotHello(peer, *robotHello);
+            return;
+        }
         // Closed as well as refused. A peer with no session has nothing it may say, so leaving
         // the socket open would only invite it to keep talking.
         sendRefusal(peer, QStringLiteral("frame %1 before a session").arg(Wire::frameTypeId(type)));
@@ -537,6 +541,31 @@ void SocketServer::handleAuth(Peer &peer, const Wire::Auth &auth)
     announceMembership(peer);
 }
 
+void SocketServer::handleRobotHello(Peer &peer, const Wire::RobotHello &hello)
+{
+    // Stage 8 is not released in production until all five gates pass. Test
+    // servers can exercise the exact service path behind the existing switch.
+    if (!m_stageEightTestMode) {
+        sendRefusal(peer, QStringLiteral("robot authentication is not enabled"));
+        return;
+    }
+    const auto robot = m_users.authenticateRobot(hello.credentialId, hello.secret);
+    if (!robot || !isLocalActor(robot->actor)) {
+        sendRefusal(peer, QStringLiteral("robot credential was rejected"));
+        return;
+    }
+    const auto selected = selectProtocol(hello.offer);
+    if (!selected) {
+        send(peer, Wire::UnsupportedVersionFrame{kSupportedProtocols});
+        return;
+    }
+    peer.actor = robot->actor;
+    peer.robotCredentialId = robot->credentialId;
+    peer.protocolVersion = *selected;
+    send(peer, Wire::Welcome{robot->actor, {}, 0, selected, QStringLiteral("wdlt1")});
+    announceMembership(peer);
+}
+
 void SocketServer::handleSubmit(Peer &peer, const Wire::Submit &submit)
 {
     const bool remoteHome = !isHomeConversation(submit.conversation);
@@ -554,6 +583,21 @@ void SocketServer::handleSubmit(Peer &peer, const Wire::Submit &submit)
     if (recomputed != submit.contentHash) {
         sendRefusal(peer, QStringLiteral("batch content hash disagrees with its operations"));
         return;
+    }
+
+    if (peer.robotCredentialId) {
+        const auto robot = m_users.robotAuthorization(*peer.robotCredentialId);
+        if (!robot || !peer.actor || robot->actor != *peer.actor
+            || !robot->conversations.contains(submit.conversation)) {
+            sendRefusal(peer, QStringLiteral("robot credential is inactive or conversation is out of scope"));
+            return;
+        }
+        for (const Operation &operation : submit.operations) {
+            if (!robot->operations.contains(operationType(operation))) {
+                sendRefusal(peer, QStringLiteral("robot credential operation is out of scope"));
+                return;
+            }
+        }
     }
 
     // A submit to an existing object is also an existence probe. Refuse it at

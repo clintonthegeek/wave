@@ -118,6 +118,7 @@ void TestWire::everyFrameTypeRoundTrips_data()
     QTest::newRow("attachment-upload") << Wire::FrameType::UploadAttachment;
     QTest::newRow("attachment-download-request") << Wire::FrameType::DownloadAttachment;
     QTest::newRow("search") << Wire::FrameType::Search;
+    QTest::newRow("robot-hello") << Wire::FrameType::RobotHello;
     QTest::newRow("draft") << Wire::FrameType::Draft;
     QTest::newRow("draft-withdrawn") << Wire::FrameType::DraftWithdrawn;
     QTest::newRow("attachment-upload-ready") << Wire::FrameType::AttachmentUploadReady;
@@ -140,6 +141,12 @@ void TestWire::everyFrameTypeRoundTrips()
     case Wire::FrameType::Auth:
         frame = Wire::Auth{QByteArray::fromHex("00ff107f"),
                            Wire::Hello::Offer{true, {1, 2}, {QStringLiteral("wdlt1")}}};
+        break;
+    case Wire::FrameType::RobotHello:
+        frame = Wire::RobotHello{
+            QStringLiteral("00000000-0000-4000-8000-000000000003"),
+            QString(64, QLatin1Char('a')),
+            Wire::Hello::Offer{true, {2}, {QStringLiteral("wdlt1"), QStringLiteral("wpos2")}}};
         break;
     case Wire::FrameType::Submit: {
         OperationBatch batch = OperationBatch::create(conversation(), {sampleOperation()});
@@ -268,6 +275,12 @@ void TestWire::everyFrameTypeRoundTrips()
     }
 
     const QByteArray bytes = encoded(frame);
+    if (type == Wire::FrameType::RobotHello) {
+        QVERIFY2(bytes.contains("\"type\":\"robot_hello\""),
+                 "the service credential must use its dedicated first-frame type");
+        QVERIFY2(!bytes.contains("actor"),
+                 "the service actor must come from the authenticated credential record");
+    }
     QVERIFY2(!bytes.isEmpty(),
              qPrintable(QStringLiteral("frame type %1 did not encode").arg(Wire::frameTypeId(type))));
 
