@@ -101,6 +101,13 @@ bool ProviderTrustPolicy::trusts(const QString &domain) const
     return canonical && m_domains.contains(*canonical);
 }
 
+QStringList ProviderTrustPolicy::trustedProviders() const
+{
+    QStringList domains = m_domains.values();
+    std::sort(domains.begin(), domains.end());
+    return domains;
+}
+
 ProviderXmppControl::ProviderXmppControl(Host home, QUrl serviceEndpoint,
                                          QString password, QString xmppHost,
                                          quint16 xmppPort,
@@ -141,6 +148,8 @@ ProviderXmppControl::ProviderXmppControl(Host home, QUrl serviceEndpoint,
 
     connect(m_client, &QXmppClient::errorOccurred, this,
             [this](const QXmppError &error) { Q_EMIT connectionError(error.description); });
+    connect(m_client, &QXmppClient::connected, this,
+            [this] { Q_EMIT providerConnected(); });
 
     connect(m_client, &QXmppClient::presenceReceived, this,
             [this](const QXmppPresence &presence) {

@@ -185,6 +185,7 @@ void TestProviderXmpp::trustIsDefaultDenyAndRevocable()
     QVERIFY2(trust.trust(QStringLiteral("BETA.Example")),
              "a valid provider trust entry could not be canonicalized");
     QVERIFY(trust.trusts(QStringLiteral("beta.example")));
+    QCOMPARE(trust.trustedProviders(), QStringList{QStringLiteral("beta.example")});
     QVERIFY2(trust.revoke(QStringLiteral("beta.example")),
              "an existing provider trust entry could not be revoked");
     QVERIFY2(!trust.trusts(QStringLiteral("beta.example")),

@@ -565,9 +565,26 @@ StoreResult EventStore::ingestDelivered(const QList<Event> &events)
                           false};
         }
 
+        QString derivedFailure;
+        if (!recordDocumentProducerClaim(db, event, &derivedFailure))
+            return refuse(QStringLiteral("cannot record delivered document producer claim: %1")
+                              .arg(derivedFailure));
+        if (!recordAnchorPin(db, event, &derivedFailure))
+            return refuse(QStringLiteral("cannot record delivered anchor pin: %1")
+                              .arg(derivedFailure));
+
         previous = event.historyHash;
         frontier = event.seq;
     }
+
+    // A replica is not servable merely because its event bytes landed. Membership,
+    // private-object ACLs and rendered state are derived from that same prefix, so
+    // rebuild those projections inside the page transaction before publishing its
+    // frontier. A failed fold rolls the entire page back.
+    ConversationProjection projection(db, {}, createDocument(conversation));
+    if (!projection.rebuildInTransaction(*this, conversation))
+        return refuse(QStringLiteral("cannot materialise delivered history: %1")
+                          .arg(projection.lastError()));
 
     if (!db.commit()) {
         const QString detail = db.lastError().text();

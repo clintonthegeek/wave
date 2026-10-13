@@ -1885,6 +1885,12 @@ void tst_eventlog::ingestStoresTheHostsEventsWithoutAssigningAnything()
     QVERIFY2(std::holds_alternative<Applied>(outcome),
              qPrintable(QStringLiteral("ingest failed: %1").arg(outcomeName(outcome))));
     QCOMPARE(std::get<Applied>(outcome).seq, Seq{3});
+    QVERIFY2(cache.actorMayRead(m_conversation, m_alice),
+             "accepted replica bytes did not materialize membership for local authorization");
+    const auto cachedMembership = cache.conversationsFor(m_alice);
+    QVERIFY2(cachedMembership.has_value()
+                 && cachedMembership->contains(m_conversation),
+             "accepted replica bytes did not materialize the actor's current membership list");
 
     // The cache now holds the host's bytes, not a re-derivation of them.
     QCOMPARE(cache.lastSeq(m_conversation), Seq{3});
@@ -1955,6 +1961,8 @@ void tst_eventlog::ingestRefusesAGapAndWritesNothing()
     QVERIFY2(cache.lastSeq(m_conversation) == NoSeq,
              "a refused ingest still wrote rows, so a partially ingested prefix will never "
              "converge on the host's log");
+    QVERIFY2(!cache.actorMayRead(m_conversation, m_alice),
+             "a rolled-back gap left a partially materialized membership projection");
 }
 
 void tst_eventlog::ingestRefusesAnEventWhoseIdDoesNotMatchItsBytes()

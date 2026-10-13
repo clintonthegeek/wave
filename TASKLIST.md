@@ -841,14 +841,11 @@ reclamation or offline outgoing queue is claimed by this gate.
   notice only from the accepted-batch path. Pinned QXmpp patches fix accepted
   S2S socket attachment and valid resource-qualified responses to bare-JID IQs;
   see the T-703 plan and dependency builder.
-- [~] **T-704 — Invalidation and catch-up.**
-  The direct `(conversation, seq)` notice codec and post-commit publisher are
-  implemented; the live two-provider test commits a rename through the server
-  hook and verifies beta receives the exact sequence over S2S. Still open under
-  the binding spec: a consumer must catch up from its verified frontier after
-  notices, duplicates, reconnect and periodic reconciliation, without letting a
-  notice advance state. The consumer and independent-provider gate are being
-  implemented through T-706; close T-704 only when those recovery checks pass.
+- [x] **T-704 — Invalidation and catch-up.** **Done 2026-10-13.**
+  Committed invalidations trigger verified history fetches; startup, reconnect,
+  periodic inventory, stale/duplicate notices, and outage recovery all converge
+  from the durable frontier without notices advancing state. Evidence is in the
+  [T-706 plan](docs/plans/2026-10-13-t706-cross-provider-replication.md).
 - [x] **T-705 — Provider service transport.** **Done 2026-10-13.**
   Authenticated Wave service route for provider membership, history and submit;
   XMPP remains identity/discovery/invitation/invalidation only (ADR 0019).
@@ -860,11 +857,15 @@ reclamation or offline outgoing queue is claimed by this gate.
   pages before returning them. Live tests cover all routes, duplicate receipts
   and trust revocation; full dev CTest 19/19, release configure/build and
   `git diff --check` passed. Two-provider recovery belongs to T-706.
-- [ ] **T-706 — Cross-provider replication.**
-  *Done when:* two independently run providers converge after concurrent edits,
-  restart and a link outage; retries preserve actor, batch id and operation
-  bytes; replicas advance only over verified contiguous pages; and a third
-  unauthorized provider gets no history or write path.
+- [x] **T-706 — Cross-provider replication.** **Done 2026-10-13.**
+  *Done when:* T-704's binding-spec startup/reconnect/periodic catch-up and
+  notice-triggered fetch are driven by a consumer over a durable replica;
+  two independent providers converge after concurrent edits, restart and link
+  outage; retries preserve actor, batch id and operation bytes; replicas advance
+  only over verified contiguous pages; private-child membership stays isolated;
+  and a third unauthorized provider gets no history or write path. The full
+  consumer, ACL and restart evidence is recorded in the
+  [T-706 plan](docs/plans/2026-10-13-t706-cross-provider-replication.md).
 - [ ] **T-707 — Revisit Matrix.**
   Only if project philosophy shifts toward shortest-path-to-federated-deployment.
   Requires a new ADR superseding 0002. Do not do this casually.

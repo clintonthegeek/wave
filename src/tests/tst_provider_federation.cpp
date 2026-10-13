@@ -4,8 +4,14 @@
 #include "wave/LocalTransport.h"
 #include "wave/server/SocketServer.h"
 #include "wave/server/UserStore.h"
+#include "wave/server/ProviderReplicaSync.h"
+#include "wave/server/ProviderServiceServer.h"
+#include "wave/Canonical.h"
+#include "wave/wire/WebSocketTransport.h"
 
 #include <QElapsedTimer>
+#include <QDir>
+#include <QFile>
 #include <QHash>
 #include <QHostAddress>
 #include <QRegularExpression>
@@ -194,6 +200,8 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
     QString alphaKey;
     QString betaCertificate;
     QString betaKey;
+    QString gammaCertificate;
+    QString gammaKey;
     QString diagnostic;
     QVERIFY2(makeIdentity(directory.path(), QStringLiteral("alpha.localhost"), &alphaCertificate,
                           &alphaKey, &diagnostic),
@@ -201,11 +209,44 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
     QVERIFY2(makeIdentity(directory.path(), QStringLiteral("beta.localhost"), &betaCertificate,
                           &betaKey, &diagnostic),
              qPrintable(QStringLiteral("could not create beta's XMPP certificate: ") + diagnostic));
+    QVERIFY2(makeIdentity(directory.path(), QStringLiteral("gamma.localhost"), &gammaCertificate,
+                          &gammaKey, &diagnostic),
+             qPrintable(QStringLiteral("could not create gamma's provider certificate: ") + diagnostic));
 
     const auto alphaAuthorities = QSslCertificate::fromPath(alphaCertificate);
     const auto betaAuthorities = QSslCertificate::fromPath(betaCertificate);
-    QVERIFY2(alphaAuthorities.size() == 1 && betaAuthorities.size() == 1,
-             "could not load both provider certificates for authenticated client connections");
+    const auto gammaAuthorities = QSslCertificate::fromPath(gammaCertificate);
+    QVERIFY2(alphaAuthorities.size() == 1 && betaAuthorities.size() == 1
+                 && gammaAuthorities.size() == 1,
+             "could not load provider certificates for authenticated client connections");
+    QFile betaKeyFile(betaKey);
+    QVERIFY2(betaKeyFile.open(QIODevice::ReadOnly), "could not read beta's TLS private key");
+    const QSslKey betaPrivateKey(betaKeyFile.readAll(), QSsl::Rsa, QSsl::Pem,
+                                 QSsl::PrivateKey);
+    QVERIFY2(!betaPrivateKey.isNull(), "could not parse beta's TLS private key");
+    QFile alphaKeyFile(alphaKey);
+    QVERIFY2(alphaKeyFile.open(QIODevice::ReadOnly), "could not read alpha's TLS private key");
+    const QSslKey alphaPrivateKey(alphaKeyFile.readAll(), QSsl::Rsa, QSsl::Pem,
+                                  QSsl::PrivateKey);
+    QVERIFY2(!alphaPrivateKey.isNull(), "could not parse alpha's TLS private key");
+    QFile gammaKeyFile(gammaKey);
+    QVERIFY2(gammaKeyFile.open(QIODevice::ReadOnly), "could not read gamma's TLS private key");
+    const QSslKey gammaPrivateKey(gammaKeyFile.readAll(), QSsl::Rsa, QSsl::Pem,
+                                  QSsl::PrivateKey);
+    QVERIFY2(!gammaPrivateKey.isNull(), "could not parse gamma's TLS private key");
+
+    QTcpServer servicePortProbe;
+    QVERIFY2(servicePortProbe.listen(QHostAddress::LocalHost, 0),
+             "could not reserve a local HTTPS provider service port");
+    const quint16 alphaServicePort = servicePortProbe.serverPort();
+    servicePortProbe.close();
+    const QUrl alphaEndpoint(QStringLiteral("https://127.0.0.1:%1/wave")
+                                 .arg(alphaServicePort));
+
+    EventStore alphaStore(directory.filePath(QStringLiteral("alpha-wave.db")));
+    const auto alphaStoreFailure = alphaStore.open();
+    QVERIFY2(!alphaStoreFailure.has_value(), "alpha's canonical event store could not open");
+    LocalTransport alphaTransport(alphaStore);
 
     LocalPasswordChecker alphaPassword(QStringLiteral("alpha.localhost"));
     LocalPasswordChecker betaPassword(QStringLiteral("beta.localhost"));
@@ -241,7 +282,7 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
     QXmppClient bob;
     Server::ProviderXmppControl alphaProvider(
         Host{QStringLiteral("alpha.localhost")},
-        QUrl(QStringLiteral("https://api.alpha.localhost/wave")),
+        alphaEndpoint,
         QStringLiteral("test-only-provider-password"), QStringLiteral("127.0.0.1"),
         alphaClientPort, alphaAuthorities);
     Server::ProviderXmppControl betaProvider(
@@ -294,6 +335,16 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
     QVERIFY2(alphaProvider.trustProvider(QStringLiteral("beta.localhost"))
                  && betaProvider.trustProvider(QStringLiteral("alpha.localhost")),
              "the providers could not establish explicit mutual trust for the test");
+    Server::ProviderServiceServer alphaService(
+        alphaStore, alphaTransport, Host{QStringLiteral("alpha.localhost")},
+        alphaProvider.trustPolicy(), QStringLiteral("/wave"));
+    const auto alphaServiceFailure = alphaService.listen(
+        alphaServicePort, alphaAuthorities.first(), alphaPrivateKey,
+        {betaAuthorities.first(), gammaAuthorities.first()},
+        nullptr, QHostAddress::LocalHost);
+    QVERIFY2(!alphaServiceFailure.has_value(),
+             qPrintable(alphaServiceFailure ? alphaServiceFailure->reason
+                                            : QStringLiteral("alpha provider service failed to listen")));
     std::optional<Server::ProviderService> discovered;
     QString discoveryError;
     alphaProvider.discoverProvider(QStringLiteral("beta.localhost"),
@@ -377,11 +428,11 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
     QCOMPARE(parsedInvitation->conversation, invitation.conversation);
     QVERIFY2(received->body().isEmpty(), "the federated invitation disclosed a message body");
 
-    std::optional<Server::ProviderInvalidationNotice> receivedInvalidation;
+    QList<Server::ProviderInvalidationNotice> receivedInvalidations;
     connect(&betaProvider, &Server::ProviderXmppControl::invalidationNoticeReceived,
-            &betaProvider, [&receivedInvalidation](const QString &conversation, qint64 seq) {
-                receivedInvalidation = Server::ProviderInvalidationNotice{
-                    ConversationId{conversation}, Seq{seq}};
+            &betaProvider, [&receivedInvalidations](const QString &conversation, qint64 seq) {
+                receivedInvalidations.append(Server::ProviderInvalidationNotice{
+                    ConversationId{conversation}, Seq{seq}});
             });
     bool invalidationAccepted = false;
     QString invalidationError;
@@ -392,49 +443,207 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
                 invalidationAccepted = accepted;
                 invalidationError = error;
             });
-    EventStore store(directory.filePath(QStringLiteral("alpha-wave.db")));
-    const auto storeFailure = store.open();
-    QVERIFY2(!storeFailure.has_value(), "alpha's canonical test store could not open");
-    LocalTransport transport(store);
     const Actor owner{QStringLiteral("alice@alpha.localhost")};
-    transport.setActor(owner);
+    alphaTransport.setActor(owner);
+    InsertBlock alphaBlock;
+    alphaBlock.block = BlockId{QStringLiteral("00000000-4000-4000-8000-000000000001")};
+    alphaBlock.parentThread = ThreadId{QStringLiteral("root")};
+    alphaBlock.positionIntent = InsertIntent::end();
+    alphaBlock.body = QStringLiteral("alpha original");
+    InsertBlock betaBlock;
+    betaBlock.block = BlockId{QStringLiteral("00000000-4000-4000-8000-000000000002")};
+    betaBlock.parentThread = ThreadId{QStringLiteral("root")};
+    betaBlock.positionIntent = InsertIntent::end();
+    betaBlock.body = QStringLiteral("beta original");
     OperationBatch opening = OperationBatch::create(
         invitation.conversation,
         {Operation{CreateConversation{invitation.conversation,
                                       Host{QStringLiteral("alpha.localhost")},
                                       QStringLiteral("Federated"), std::nullopt}},
          Operation{AddParticipant{Actor{QStringLiteral("bob@beta.localhost")},
-                                  Role::Participant}}});
+                                  Role::Participant}},
+         Operation{alphaBlock}, Operation{betaBlock}});
     QList<OperationOutcome> openingOutcomes;
-    connect(&transport, &WaveTransport::batchResolved, &transport,
+    connect(&alphaTransport, &WaveTransport::batchResolved, &alphaTransport,
             [&openingOutcomes](const ConversationId &, const QString &,
                                const QList<OperationOutcome> &outcomes) {
                 openingOutcomes = outcomes;
             });
-    transport.submit(opening);
-    QVERIFY2(openingOutcomes.size() == 2
+    alphaTransport.submit(opening);
+    QVERIFY2(openingOutcomes.size() == 4
                  && std::holds_alternative<Applied>(openingOutcomes.last()),
              "alpha could not commit the conversation and beta membership for invalidation");
+
+    Server::ProviderTrustPolicy gammaTrust;
+    QVERIFY2(gammaTrust.trust(QStringLiteral("alpha.localhost")),
+             "gamma could not trust alpha as the home whose service it is testing");
+    Server::ProviderServiceClient gammaClient(
+        Host{QStringLiteral("gamma.localhost")},
+        Server::ProviderService{Host{QStringLiteral("alpha.localhost")},
+                                QStringLiteral("wave-provider@alpha.localhost"), alphaEndpoint},
+        gammaTrust, gammaAuthorities.first(), gammaPrivateKey, alphaAuthorities);
+    QVERIFY2(!gammaClient.configurationError(),
+             "gamma's independent provider client configuration was rejected");
+    bool gammaMembershipDone = false;
+    std::optional<Wire::Membership> gammaMembership;
+    QString gammaMembershipError;
+    gammaClient.membership([&](std::optional<Wire::Membership> membership, QString error) {
+        gammaMembership = std::move(membership);
+        gammaMembershipError = std::move(error);
+        gammaMembershipDone = true;
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(gammaMembershipDone, 10000);
+    QVERIFY2(!gammaMembership && !gammaMembershipError.isEmpty(),
+             "a third provider without home trust received membership inventory");
+
+    Wire::Request gammaHistoryRequest;
+    gammaHistoryRequest.conversation = invitation.conversation;
+    gammaHistoryRequest.history = HistoryExpectation::verifyAgainst(Canonical::genesisHash());
+    bool gammaHistoryDone = false;
+    std::optional<Wire::Frame> gammaHistory;
+    QString gammaHistoryError;
+    gammaClient.history(gammaHistoryRequest,
+        [&](std::optional<Wire::Frame> frame, QString error) {
+            gammaHistory = std::move(frame);
+            gammaHistoryError = std::move(error);
+            gammaHistoryDone = true;
+        });
+    QTRY_VERIFY_WITH_TIMEOUT(gammaHistoryDone, 10000);
+    QVERIFY2(!gammaHistory && !gammaHistoryError.isEmpty(),
+             "a third provider without home trust received history");
+
+    Wire::Submit gammaSubmit;
+    gammaSubmit.conversation = invitation.conversation;
+    gammaSubmit.batchId = QUuid::createUuid().toString(QUuid::WithoutBraces).toLower();
+    gammaSubmit.operations = {Operation{RenameConversation{QStringLiteral("gamma write")}}};
+    gammaSubmit.contentHash = Canonical::batchContentHash(
+        gammaSubmit.conversation, gammaSubmit.operations);
+    bool gammaSubmitDone = false;
+    std::optional<Server::ProviderBatchResult> gammaSubmitResult;
+    QString gammaSubmitError;
+    gammaClient.submit(Actor{QStringLiteral("attacker@gamma.localhost")}, gammaSubmit,
+        [&](std::optional<Server::ProviderBatchResult> result, QString error) {
+            gammaSubmitResult = std::move(result);
+            gammaSubmitError = std::move(error);
+            gammaSubmitDone = true;
+        });
+    QTRY_VERIFY_WITH_TIMEOUT(gammaSubmitDone, 10000);
+    QVERIFY2(!gammaSubmitResult && !gammaSubmitError.isEmpty(),
+             "a third provider without home trust reached the batch write path");
+    QCOMPARE(alphaStore.committedSeq(invitation.conversation), Seq{4});
 
     Server::UserStore users(directory.path());
     const auto usersFailure = users.open();
     QVERIFY2(!usersFailure.has_value(),
              qPrintable(usersFailure ? usersFailure->reason
                                      : QStringLiteral("alpha's socket user store could not open")));
-    Server::SocketServer waveServer(store, users, transport,
+    Server::SocketServer waveServer(alphaStore, users, alphaTransport,
                                     QStringLiteral("alpha.localhost"));
     waveServer.setProviderXmppControl(&alphaProvider);
 
-    const Server::ProviderInvalidationNotice invalidation{invitation.conversation, Seq{3}};
-    // SocketServer clears the shared transport actor until a peer authenticates;
-    // this integration test invokes its writer directly, so restore the owner.
-    transport.setActor(owner);
-    transport.submit(OperationBatch::create(
+    {
+    EventStore betaReplica(directory.filePath(QStringLiteral("beta-wave.db")));
+    const auto betaReplicaFailure = betaReplica.open();
+    QVERIFY2(!betaReplicaFailure.has_value(), "beta's durable replica store could not open");
+    Server::ProviderReplicaSync replicaSync(
+        Host{QStringLiteral("beta.localhost")}, betaReplica, betaProvider,
+        betaAuthorities.first(), betaPrivateKey, alphaAuthorities, 60000);
+    const QString betaUserDirectory = directory.filePath(QStringLiteral("beta-users"));
+    QVERIFY2(QDir().mkpath(betaUserDirectory), "could not create beta's local user directory");
+    Server::UserStore betaUsers(betaUserDirectory);
+    const auto betaUsersFailure = betaUsers.open();
+    QVERIFY2(!betaUsersFailure.has_value(), "beta's local user store could not open");
+    const Actor bobActor{QStringLiteral("bob@beta.localhost")};
+    const auto bobCreateFailure = betaUsers.createUser(bobActor, QStringLiteral("Bob"),
+                                                       QStringLiteral("bob-password"));
+    QVERIFY2(bobCreateFailure.has_value(), "beta could not create its local test user");
+    LocalTransport betaTransport(betaReplica);
+    Server::SocketServer betaWaveServer(betaReplica, betaUsers, betaTransport,
+                                        QStringLiteral("beta.localhost"));
+    betaWaveServer.setProviderReplicaSync(&replicaSync);
+    quint16 betaWsPort = 0;
+    const auto betaListenFailure = betaWaveServer.listen(0, &betaWsPort);
+    QVERIFY2(!betaListenFailure.has_value(), "beta's consumer socket listener could not start");
+    Wire::WebSocketTransport betaSocket(
+        QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(betaWsPort)));
+    betaSocket.setCredentials(bobActor, QStringLiteral("bob-password"));
+    QList<QList<OperationOutcome>> betaOutcomes;
+    QList<QList<ConversationId>> betaMemberships;
+    connect(&betaSocket, &WaveTransport::batchResolved, &betaSocket,
+            [&betaOutcomes](const ConversationId &, const QString &,
+                            const QList<OperationOutcome> &outcomes) {
+                betaOutcomes.append(outcomes);
+            });
+    connect(&betaSocket, &WaveTransport::membershipAnnounced, &betaSocket,
+            [&betaMemberships](const QList<ConversationId> &conversations) {
+                betaMemberships.append(conversations);
+            });
+    betaSocket.connectToHost();
+    QTRY_COMPARE_WITH_TIMEOUT(betaSocket.connectionState(), ConnectionState::Online, 10000);
+    replicaSync.start();
+    QTRY_COMPARE_WITH_TIMEOUT(betaReplica.committedSeq(invitation.conversation).value,
+                              qint64(4), 10000);
+    QVERIFY2(replicaSync.canServeReplica(invitation.conversation),
+             "beta did not mark the inventory-authorized replica as servable");
+    QVERIFY2(alphaStore.actorMayRead(
+                 invitation.conversation, Actor{QStringLiteral("bob@beta.localhost")}),
+             "alpha's parent log did not retain beta's admitted member");
+    QVERIFY2(betaReplica.actorMayRead(
+                 invitation.conversation, Actor{QStringLiteral("bob@beta.localhost")}),
+             "beta's initial replica did not retain its parent member projection");
+
+    const Server::ProviderInvalidationNotice invalidation{invitation.conversation, Seq{5}};
+    ReplaceBody betaEdit{betaBlock.block, Revision{1},
+                         QStringLiteral("beta concurrent edit")};
+    QTRY_VERIFY_WITH_TIMEOUT(std::any_of(
+                                 betaMemberships.cbegin(), betaMemberships.cend(),
+                                 [&invitation](const auto &conversations) {
+                                     return conversations.contains(invitation.conversation);
+                                 }),
+                             10000);
+    const auto remoteBatch = OperationBatch::create(invitation.conversation,
+                                                    {Operation{betaEdit}});
+    betaSocket.submit(remoteBatch);
+    // The remote request is now in flight while alpha commits its independent
+    // block edit; the home serializes both under one canonical event sequence.
+    alphaTransport.setActor(owner);
+    alphaTransport.submit(OperationBatch::create(
         invitation.conversation,
-        {Operation{RenameConversation{QStringLiteral("Committed update")}}}));
+        {Operation{ReplaceBody{alphaBlock.block, Revision{1},
+                               QStringLiteral("alpha concurrent edit")}}}));
     QVERIFY2(openingOutcomes.size() == 1
                  && std::holds_alternative<Applied>(openingOutcomes.first()),
-             "alpha's rename did not commit before publishing the invalidation hint");
+             "alpha's concurrent block edit did not commit");
+    QTRY_VERIFY_WITH_TIMEOUT(std::any_of(
+                                 receivedInvalidations.cbegin(), receivedInvalidations.cend(),
+                                 [&invalidation](const auto &notice) {
+                                     return notice.seq == invalidation.seq;
+                                 }),
+                             10000);
+    QTRY_COMPARE_WITH_TIMEOUT(betaOutcomes.size(), 1, 10000);
+    const auto firstOutcomes = betaOutcomes.first();
+    QVERIFY2(firstOutcomes.size() == 1
+                 && std::holds_alternative<Applied>(firstOutcomes.first()),
+             "the home did not accept beta's concurrently submitted block edit");
+    QTRY_COMPARE_WITH_TIMEOUT(betaReplica.committedSeq(invitation.conversation).value,
+                              qint64(6), 10000);
+
+    betaSocket.submit(remoteBatch);
+    QTRY_COMPARE_WITH_TIMEOUT(betaOutcomes.size(), 2, 10000);
+    QCOMPARE(betaOutcomes.last().size(), firstOutcomes.size());
+    QCOMPARE(std::get<Applied>(betaOutcomes.last().first()).seq,
+             std::get<Applied>(firstOutcomes.first()).seq);
+    QCOMPARE(alphaStore.committedSeq(invitation.conversation), Seq{6});
+    const auto alphaEditEvent = alphaStore.eventAt(invitation.conversation, Seq{5});
+    const auto betaEditEvent = alphaStore.eventAt(invitation.conversation, Seq{6});
+    QVERIFY2(alphaEditEvent && betaEditEvent,
+             "home log did not retain both independently submitted edits");
+    QCOMPARE(std::get<ReplaceBody>(alphaEditEvent->operation).block, alphaBlock.block);
+    QCOMPARE(std::get<ReplaceBody>(betaEditEvent->operation).block, betaBlock.block);
+    QTRY_VERIFY_WITH_TIMEOUT(std::any_of(
+                                 receivedInvalidations.cbegin(), receivedInvalidations.cend(),
+                                 [](const auto &notice) { return notice.seq == Seq{6}; }),
+                             10000);
     QElapsedTimer invalidationTimer;
     invalidationTimer.start();
     while (!invalidationAccepted && invalidationError.isEmpty()
@@ -443,11 +652,124 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
     QVERIFY2(invalidationAccepted,
              qPrintable(invalidationError + QLatin1Char('\n')
                         + xmppLog.join(QLatin1Char('\n'))));
-    QTRY_VERIFY_WITH_TIMEOUT(receivedInvalidation.has_value(), 10000);
-    QVERIFY2(receivedInvalidation.has_value(),
+    QTRY_VERIFY_WITH_TIMEOUT(!receivedInvalidations.isEmpty(), 10000);
+    QVERIFY2(!receivedInvalidations.isEmpty(),
              "beta did not receive the live invalidation over the authenticated S2S link");
-    QCOMPARE(receivedInvalidation->conversation, invalidation.conversation);
-    QCOMPARE(receivedInvalidation->seq, invalidation.seq);
+    QVERIFY2(std::all_of(receivedInvalidations.cbegin(), receivedInvalidations.cend(),
+                         [&invalidation](const auto &notice) {
+                             return notice.conversation == invalidation.conversation;
+                         }),
+             "beta received an invalidation for an unexpected conversation");
+    QVERIFY2(std::any_of(receivedInvalidations.cbegin(), receivedInvalidations.cend(),
+                         [](const auto &notice) { return notice.seq == Seq{6}; }),
+             "beta did not receive the second committed invalidation after its forwarded edit");
+
+    const ConversationId child{QString(32, QLatin1Char('2'))
+                               + QStringLiteral("@alpha.localhost")};
+    const Actor carolActor{QStringLiteral("carol@beta.localhost")};
+    alphaTransport.setActor(owner);
+    alphaTransport.submit(OperationBatch::create(
+        child,
+        {Operation{CreateConversation{
+                       child, Host{QStringLiteral("alpha.localhost")},
+                       QStringLiteral("Child only"),
+                       ConversationAnchor{invitation.conversation,
+                                         Anchor{alphaBlock.block, Position::null()}}}},
+         Operation{AddParticipant{carolActor, Role::Participant}}}));
+    QVERIFY2(openingOutcomes.size() == 2
+                 && std::holds_alternative<Applied>(openingOutcomes.last()),
+             "alpha could not commit the private child and beta's child-only member");
+    QTRY_COMPARE_WITH_TIMEOUT(betaReplica.committedSeq(child), Seq{2}, 10000);
+    QVERIFY2(replicaSync.canServeReplica(child),
+             "beta did not inventory the child through its current child-only member");
+    QVERIFY2(alphaStore.actorMayRead(invitation.conversation, bobActor),
+             "alpha's parent ACL lost beta's parent member while creating the child");
+    QVERIFY2(betaReplica.actorMayRead(invitation.conversation, bobActor),
+             "beta's parent-only member lost its parent conversation access");
+    QVERIFY2(!betaReplica.actorMayRead(child, bobActor),
+             "replication made a parent-only beta member a child member");
+    QVERIFY2(betaReplica.actorMayRead(child, carolActor),
+             "the child-only beta member did not receive the child replica");
+    QVERIFY2(!betaReplica.actorMayRead(invitation.conversation, carolActor),
+             "child membership leaked the parent conversation to the child-only actor");
+
+    Wire::Request gammaChildRequest;
+    gammaChildRequest.conversation = child;
+    gammaChildRequest.history = HistoryExpectation::verifyAgainst(Canonical::genesisHash());
+    bool gammaChildDone = false;
+    std::optional<Wire::Frame> gammaChildHistory;
+    QString gammaChildError;
+    gammaClient.history(gammaChildRequest,
+        [&](std::optional<Wire::Frame> frame, QString error) {
+            gammaChildHistory = std::move(frame);
+            gammaChildError = std::move(error);
+            gammaChildDone = true;
+        });
+    QTRY_VERIFY_WITH_TIMEOUT(gammaChildDone, 10000);
+    QVERIFY2(!gammaChildHistory && !gammaChildError.isEmpty(),
+             "the third provider received the private child history");
+
+    int duplicateNoticeCatchups = 0;
+    connect(&replicaSync, &Server::ProviderReplicaSync::caughtUp, &replicaSync,
+            [&duplicateNoticeCatchups, &invalidation](const ConversationId &conversation, Seq) {
+                if (conversation == invalidation.conversation)
+                    ++duplicateNoticeCatchups;
+            });
+    for (int i = 1; i <= 2; ++i) {
+        QVERIFY2(alphaProvider.sendInvalidationNotice(
+                     QStringLiteral("beta.localhost"),
+                     Server::ProviderInvalidationNotice{invitation.conversation, Seq{4}}),
+                 "alpha could not send a duplicate stale invalidation hint");
+        QTRY_VERIFY_WITH_TIMEOUT(duplicateNoticeCatchups >= i, 10000);
+        QCOMPARE(betaReplica.committedSeq(invitation.conversation), Seq{6});
+    }
+
+    alphaService.stopListening();
+    alphaTransport.setActor(owner);
+    alphaTransport.submit(OperationBatch::create(
+        invitation.conversation,
+        {Operation{ReplaceBody{alphaBlock.block, Revision{2},
+                               QStringLiteral("edit while beta is offline")}}}));
+    QVERIFY2(openingOutcomes.size() == 1
+                 && std::holds_alternative<Applied>(openingOutcomes.first()),
+             "alpha could not commit while beta's provider service link was offline");
+    bool outageObserved = false;
+    connect(&replicaSync, &Server::ProviderReplicaSync::syncFailed, &replicaSync,
+            [&outageObserved](const ConversationId &, const QString &) {
+                outageObserved = true;
+            });
+    replicaSync.reconcileNow();
+    QTRY_VERIFY_WITH_TIMEOUT(outageObserved, 10000);
+    QCOMPARE(betaReplica.committedSeq(invitation.conversation), Seq{6});
+    }
+
+    const auto serviceRestartFailure = alphaService.listen(
+        alphaServicePort, alphaAuthorities.first(), alphaPrivateKey, betaAuthorities,
+        nullptr, QHostAddress::LocalHost);
+    QVERIFY2(!serviceRestartFailure.has_value(),
+             qPrintable(serviceRestartFailure ? serviceRestartFailure->reason
+                                              : QStringLiteral("alpha service could not restart")));
+    EventStore restartedReplica(directory.filePath(QStringLiteral("beta-wave.db")));
+    const auto reopenedFailure = restartedReplica.open();
+    QVERIFY2(!reopenedFailure.has_value(), "beta could not reopen its durable replica after restart");
+    QCOMPARE(restartedReplica.committedSeq(invitation.conversation), Seq{6});
+    betaProvider.stop();
+    QTRY_VERIFY_WITH_TIMEOUT(!betaProvider.isConnected(), 5000);
+    Server::ProviderXmppControl restartedBetaProvider(
+        Host{QStringLiteral("beta.localhost")},
+        QUrl(QStringLiteral("https://api.beta.localhost/wave")),
+        QStringLiteral("test-only-provider-password"), QStringLiteral("127.0.0.1"),
+        betaClientPort, betaAuthorities);
+    QVERIFY2(restartedBetaProvider.trustProvider(QStringLiteral("alpha.localhost")),
+             "restarted beta provider could not restore its explicit alpha trust");
+    restartedBetaProvider.start();
+    QTRY_VERIFY_WITH_TIMEOUT(restartedBetaProvider.isConnected(), 10000);
+    Server::ProviderReplicaSync restartedSync(
+        Host{QStringLiteral("beta.localhost")}, restartedReplica, restartedBetaProvider,
+        betaAuthorities.first(), betaPrivateKey, alphaAuthorities, 60000);
+    restartedSync.reconcileNow();
+    QTRY_COMPARE_WITH_TIMEOUT(restartedReplica.committedSeq(invitation.conversation),
+                              Seq{7}, 10000);
 }
 
 QTEST_GUILESS_MAIN(TestProviderFederation)

@@ -4,6 +4,7 @@
 #include "wave/Types.h"
 
 #include <QSet>
+#include <QStringList>
 #include <QSslCertificate>
 #include <QUrl>
 #include <QObject>
@@ -48,6 +49,7 @@ public:
     bool trust(const QString &domain);
     bool revoke(const QString &domain);
     bool trusts(const QString &domain) const;
+    QStringList trustedProviders() const;
 
 private:
     QSet<QString> m_domains;
@@ -117,6 +119,7 @@ public:
         const ProviderTrustPolicy &trust);
 
 Q_SIGNALS:
+    void providerConnected();
     void connectionError(const QString &detail);
     /// Availability is advisory and must never be used as an ACL decision.
     void peerAvailabilityChanged(const QString &bareJid, bool available);

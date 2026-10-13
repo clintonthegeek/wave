@@ -13,6 +13,7 @@
 #include "wave/server/ConversationRegistry.h"
 #include "wave/server/SocketServer.h"
 #include "wave/server/ProviderServiceServer.h"
+#include "wave/server/ProviderReplicaSync.h"
 #include "wave/server/UserStore.h"
 #include "wave/collabtext/CollabTextDocument.h"
 #include "wave/collabtext/DurableIdentityAllocator.h"
@@ -268,6 +269,7 @@ int main(int argc, char **argv)
         Wave::Server::SocketServer sockets(store, users, transport, homeDomain);
         std::unique_ptr<Wave::Server::ProviderXmppControl> providerXmpp;
         std::unique_ptr<Wave::Server::ProviderServiceServer> providerService;
+        std::unique_ptr<Wave::Server::ProviderReplicaSync> replicaSync;
         const QString xmppPassword = qEnvironmentVariable("WAVE_XMPP_PASSWORD");
         if (!xmppPassword.isEmpty()) {
             const QString endpointText = qEnvironmentVariable("WAVE_PROVIDER_ENDPOINT");
@@ -354,7 +356,12 @@ int main(int argc, char **argv)
                 return 7;
             }
             sockets.setProviderXmppControl(providerXmpp.get());
+            replicaSync = std::make_unique<Wave::Server::ProviderReplicaSync>(
+                Wave::Host{homeDomain}, store, *providerXmpp,
+                serviceCertificates.first(), serviceKey, clientAuthorities);
+            sockets.setProviderReplicaSync(replicaSync.get());
             providerXmpp->start();
+            replicaSync->start();
         }
         quint16 bound = 0;
         if (const auto failure = sockets.listen(requested, &bound)) {

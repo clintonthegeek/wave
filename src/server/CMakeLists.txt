@@ -17,6 +17,7 @@ set(waveserver_PUBLIC_HEADERS
     include/wave/server/ProviderXmpp.h
     include/wave/server/ProviderServiceServer.h
     include/wave/server/ProviderServiceClient.h
+    include/wave/server/ProviderReplicaSync.h
 )
 
 add_library(waveserver STATIC
@@ -27,6 +28,7 @@ add_library(waveserver STATIC
     src/ProviderXmpp.cpp
     src/ProviderServiceServer.cpp
     src/ProviderServiceClient.cpp
+    src/ProviderReplicaSync.cpp
 )
 add_library(Wave::Server ALIAS waveserver)
 

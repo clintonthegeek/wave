@@ -692,6 +692,19 @@ ProjectionState ConversationProjection::applyAll(const QList<Event> &events)
 
 bool ConversationProjection::rebuild(const EventStore &store, const ConversationId &conversation)
 {
+    return rebuildImpl(store, conversation, true);
+}
+
+bool ConversationProjection::rebuildInTransaction(
+    const EventStore &store, const ConversationId &conversation)
+{
+    return rebuildImpl(store, conversation, false);
+}
+
+bool ConversationProjection::rebuildImpl(const EventStore &store,
+                                           const ConversationId &conversation,
+                                           bool manageTransaction)
+{
     m_error.clear();
     if (!m_live) {
         m_error = QStringLiteral("cannot materialise a throwaway projection");
@@ -701,7 +714,7 @@ bool ConversationProjection::rebuild(const EventStore &store, const Conversation
         m_error = QStringLiteral("history does not verify at seq %1").arg(broken->value);
         return false;
     }
-    if (!m_database.transaction()) {
+    if (manageTransaction && !m_database.transaction()) {
         m_error = m_database.lastError().text();
         return false;
     }
@@ -728,11 +741,12 @@ bool ConversationProjection::rebuild(const EventStore &store, const Conversation
         for (const auto &event : store.eventsAfter(conversation, NoSeq)) {
             applyUnchecked(event);
         }
-        if (!m_database.commit()) {
+        if (manageTransaction && !m_database.commit()) {
             throw std::runtime_error(m_database.lastError().text().toStdString());
         }
     } catch (const std::exception &error) {
-        m_database.rollback();
+        if (manageTransaction)
+            m_database.rollback();
         m_state = before;
         rebuildDocument(before);
         m_error = QString::fromUtf8(error.what());

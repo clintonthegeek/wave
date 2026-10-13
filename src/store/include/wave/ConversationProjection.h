@@ -280,10 +280,18 @@ public:
     /// carries the diagnosis. Other conversations and canonical rows are untouched.
     bool rebuild(const EventStore &store, const ConversationId &conversation);
 
+    /// Rebuilds this conversation's projection using an already-open transaction
+    /// on `database`. Used when a complete replica page and its projection must
+    /// commit or roll back together.
+    bool rebuildInTransaction(const EventStore &store,
+                              const ConversationId &conversation);
+
     /// The tables this class owns, in the order the byte-comparison test walks them.
     static QList<QByteArray> projectionTables();
 
 private:
+    bool rebuildImpl(const EventStore &store, const ConversationId &conversation,
+                     bool manageTransaction);
     ProjectionState applyUnchecked(const Event &event);
     void applyDocumentEvent(const ProjectionState &before, const Event &event);
     void rebuildDocument(const ProjectionState &state);

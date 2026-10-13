@@ -25,6 +25,8 @@ class QWebSocket;
 namespace Wave::Server
 {
 
+class ProviderReplicaSync;
+
 /// The host's side of the socket: accepts connections, authenticates them, and answers the
 /// client frames. Drafts are relayed and never written.
 ///
@@ -63,6 +65,7 @@ public:
     /// chooses the port — can find out what it got without guessing.
     std::optional<Failed> listen(quint16 port, quint16 *boundPort = nullptr);
     void setProviderXmppControl(ProviderXmppControl *control);
+    void setProviderReplicaSync(ProviderReplicaSync *sync);
 
     /// Stops listening. Connected sockets are **not** closed: a client that is mid-batch gets
     /// to finish it, because a batch that is committed and unanswered is a batch the client
@@ -199,6 +202,7 @@ private:
     /// outlive the call, which is why it is a map and not a single pointer.
     QHash<QString, PendingBatch> m_pendingBatches;
     ProviderXmppControl *m_providerXmpp = nullptr;
+    ProviderReplicaSync *m_providerReplicaSync = nullptr;
 
     /// Per publisher, per block. A client that ignores its own throttle still
     /// cannot make every keystroke a broadcast.

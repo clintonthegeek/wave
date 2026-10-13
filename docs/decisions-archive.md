@@ -3222,3 +3222,27 @@ reconciliation is explicitly assigned to T-704, so publication alone does not
 complete that task. T-704 stays open until the T-706 replica consumer provides
 the required catch-up evidence. The full dev suite passes 20/20, and the focused
 live provider and entitlement tests pass.
+
+## 2026-10-13 — Provider replicas use the same verified event store
+
+T-706 joined the provider service and XMPP invalidation publisher with a real
+durable replica consumer. The home remains the only writer. A notice is only a
+fetch hint: each provider inventories current membership and advances from its
+persisted sequence/hash after the service client verifies a complete history
+page. Startup, reconnect and periodic inventory use the same path, so missed,
+repeated and stale notices do not need separate correctness rules.
+
+The independent-provider ACL test exposed an important storage detail: accepting
+replica event rows without rebuilding the projections made a complete replica
+appear empty to local authorization checks. `ingestDelivered` now builds
+producer claims, anchor pins and conversation projections inside the same
+transaction as the verified page. The transaction boundary matters because an
+ACL decision must never see a frontier that has committed without the derived
+membership state corresponding to those events.
+
+The recovery gate now runs through Beta's actual WebSocket consumer route as
+well as the provider service: concurrent edits are serialized at Alpha, an
+identical batch retry returns the retained result, private-child visibility is
+checked independently from its parent, and a restarted Beta store catches up
+after Alpha's service outage. This closes T-704's catch-up requirement along
+with T-706; there is no consumer-install compatibility obligation to preserve.

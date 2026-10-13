@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "wave/server/SocketServer.h"
+#include "wave/server/ProviderReplicaSync.h"
 
 #include "wave/wire/Frames.h"
 
 #include <QDateTime>
+#include <QPointer>
 #include <QWebSocket>
 #include <QWebSocketServer>
 
@@ -83,6 +85,41 @@ std::optional<Failed> SocketServer::listen(quint16 port, quint16 *boundPort)
 void SocketServer::setProviderXmppControl(ProviderXmppControl *control)
 {
     m_providerXmpp = control;
+}
+
+void SocketServer::setProviderReplicaSync(ProviderReplicaSync *sync)
+{
+    m_providerReplicaSync = sync;
+    if (sync == nullptr)
+        return;
+    connect(sync, &ProviderReplicaSync::pageCommitted, this,
+            [this](const ConversationId &conversation, Seq) {
+                deliverToSubscribers(conversation);
+                for (Peer *peer : m_peers)
+                    announceMembership(*peer);
+            });
+    connect(sync, &ProviderReplicaSync::membershipRefreshed, this,
+            [this, sync](const QString &, const QList<ConversationId> &) {
+                for (Peer *peer : m_peers) {
+                    for (auto it = peer->subscriptions.begin();
+                         it != peer->subscriptions.end();) {
+                        if (!isHomeConversation(*it) && !sync->canServeReplica(*it))
+                            it = peer->subscriptions.erase(it);
+                        else
+                            ++it;
+                    }
+                    announceMembership(*peer);
+                }
+            });
+    connect(sync, &ProviderReplicaSync::syncFailed, this,
+            [this, sync](const ConversationId &conversation, const QString &) {
+                if (sync->canServeReplica(conversation))
+                    return;
+                for (Peer *peer : m_peers) {
+                    peer->subscriptions.remove(conversation);
+                    announceMembership(*peer);
+                }
+            });
 }
 
 void SocketServer::stopListening()
@@ -273,7 +310,10 @@ void SocketServer::handleAuth(Peer &peer, const Wire::Auth &auth)
 
 void SocketServer::handleSubmit(Peer &peer, const Wire::Submit &submit)
 {
-    if (!isHomeConversation(submit.conversation)) {
+    const bool remoteHome = !isHomeConversation(submit.conversation);
+    if (remoteHome
+        && (m_providerReplicaSync == nullptr
+            || !m_providerReplicaSync->canServeReplica(submit.conversation))) {
         sendRefusal(peer, QStringLiteral("conversation belongs to another provider"));
         return;
     }
@@ -321,7 +361,7 @@ void SocketServer::handleSubmit(Peer &peer, const Wire::Submit &submit)
         if (!canonical || *canonical != domain)
             continue;
         const bool trusted = m_providerXmpp != nullptr && m_providerXmpp->trustsProvider(domain);
-        if (domain != m_homeDomain && !trusted) {
+        if (!remoteHome && domain != m_homeDomain && !trusted) {
             sendRefusal(peer, QStringLiteral("participant provider %1 is not trusted (control=%2, trusted=%3)")
                                    .arg(domain)
                                    .arg(m_providerXmpp != nullptr ? QStringLiteral("present")
@@ -329,6 +369,47 @@ void SocketServer::handleSubmit(Peer &peer, const Wire::Submit &submit)
                                    .arg(trusted));
             return;
         }
+    }
+
+    if (remoteHome) {
+        const Actor actor = *peer.actor;
+        const QPointer<QWebSocket> socket(peer.socket);
+        m_providerReplicaSync->forward(
+            actor, submit,
+            [this, socket, submit](std::optional<ProviderBatchResult> result,
+                                   QString error) {
+                Peer *requester = nullptr;
+                if (socket) {
+                    for (Peer *candidate : m_peers) {
+                        if (candidate->socket == socket) {
+                            requester = candidate;
+                            break;
+                        }
+                    }
+                }
+                if (!result || !error.isEmpty()) {
+                    if (requester != nullptr) {
+                        QList<OperationOutcome> outcomes;
+                        const QString reason = error.isEmpty()
+                            ? QStringLiteral("provider service request failed") : error;
+                        for (qsizetype i = 0; i < submit.operations.size(); ++i)
+                            outcomes.append(Failed{reason, true});
+                        send(*requester, Wire::Resolved{submit.conversation,
+                                                       submit.batchId, outcomes});
+                    }
+                    return;
+                }
+                if (std::holds_alternative<Wire::RefusalFrame>(*result)) {
+                    if (requester != nullptr)
+                        sendRefusal(*requester,
+                                    QStringLiteral("home refused forwarded submission"));
+                    return;
+                }
+                const auto &response = std::get<ProviderBatchResponse>(*result);
+                if (requester != nullptr)
+                    send(*requester, response.resolved);
+            });
+        return;
     }
 
     // The envelope is authenticated, so the actor comes from the session and never from the
@@ -407,7 +488,9 @@ void SocketServer::onBatchResolved(const ConversationId &conversation, const QSt
 
 void SocketServer::handleRequest(Peer &peer, const Wire::Request &request)
 {
-    if (!isHomeConversation(request.conversation)) {
+    if (!isHomeConversation(request.conversation)
+        && (m_providerReplicaSync == nullptr
+            || !m_providerReplicaSync->canServeReplica(request.conversation))) {
         sendRefusal(peer, QStringLiteral("conversation belongs to another provider"));
         return;
     }
@@ -458,20 +541,29 @@ void SocketServer::announceMembership(Peer &peer)
     if (!peer.actor.has_value())
         return;
 
-    const auto current = m_store.conversationsFor(*peer.actor);
-    if (!current.has_value())
+    const auto held = m_store.conversationsFor(*peer.actor);
+    if (!held.has_value())
         return;
-    if (peer.toldMembership && *current == peer.announcedMembership)
+    QList<ConversationId> current;
+    for (const ConversationId &conversation : *held) {
+        if (isHomeConversation(conversation)
+            || (m_providerReplicaSync != nullptr
+                && m_providerReplicaSync->canServeReplica(conversation)))
+            current.append(conversation);
+    }
+    if (peer.toldMembership && current == peer.announcedMembership)
         return;
 
     peer.toldMembership = true;
-    peer.announcedMembership = *current;
-    send(peer, Wire::Membership{*current});
+    peer.announcedMembership = current;
+    send(peer, Wire::Membership{current});
 }
 
 void SocketServer::handleSubscribe(Peer &peer, const Wire::Subscribe &subscribe)
 {
-    if (!isHomeConversation(subscribe.conversation)) {
+    if (!isHomeConversation(subscribe.conversation)
+        && (m_providerReplicaSync == nullptr
+            || !m_providerReplicaSync->canServeReplica(subscribe.conversation))) {
         sendRefusal(peer, QStringLiteral("conversation belongs to another provider"));
         return;
     }
@@ -514,7 +606,9 @@ void SocketServer::handleSubscribe(Peer &peer, const Wire::Subscribe &subscribe)
 
 void SocketServer::handleUnsubscribe(Peer &peer, const ConversationId &conversation)
 {
-    if (!isHomeConversation(conversation)) {
+    if (!isHomeConversation(conversation)
+        && (m_providerReplicaSync == nullptr
+            || !m_providerReplicaSync->canServeReplica(conversation))) {
         sendRefusal(peer, QStringLiteral("conversation belongs to another provider"));
         return;
     }
@@ -595,6 +689,12 @@ void SocketServer::relayWithdraw(const Actor &author, const ConversationId &conv
         if (!peer->subscriptions.contains(conversation))
             continue;
         if (!m_store.actorMayRead(conversation, *peer->actor)) {
+            peer->subscriptions.remove(conversation);
+            continue;
+        }
+        if (!isHomeConversation(conversation)
+            && (m_providerReplicaSync == nullptr
+                || !m_providerReplicaSync->canServeReplica(conversation))) {
             peer->subscriptions.remove(conversation);
             continue;
         }
