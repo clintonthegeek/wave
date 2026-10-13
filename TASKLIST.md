@@ -759,12 +759,19 @@ reclamation or offline outgoing queue is claimed by this gate.
   canonical anchored-create payload round-trips. No new operation or alpha
   migration is required. Full offscreen CTest passed 17/17, release
   configure/build and `git diff --check` passed.
-- [ ] **T-601 — `SubConversation` as its own ACL-protected object.**
+- [x] **T-601 — `SubConversation` as its own ACL-protected object.** **Done 2026-10-13.**
   Not a hidden block. Create and initial invitations commit atomically; the child
   has its own participant set, event log and ACL. The server must never transmit
   content or the child id to a non-participant.
   *Done when:* a test asserts a non-participant's wire traffic contains no bytes
   of the sub-conversation — not that the client merely failed to render it.
+  Evidence: host admission requires current parent writer membership, same-host
+  root parent, a live block and a recognized or detached position identity;
+  child creation and invitations commit in one batch. The raw-socket test proves
+  Carol receives only parent membership and the same ID-free `refused` bytes for
+  child history, subscribe, draft and submit probes; child-only Bob cannot read
+  the parent, and an invalid invite leaves no child. Socket target 26/26, full
+  offscreen CTest 17/17, release configure/build and `git diff --check` passed.
 - [ ] **T-602 — Anchor rendering in the parent.**
   *Done when:* an actor who may read both parent and child can follow the anchor;
   a parent-only reader cannot infer the child id or content.

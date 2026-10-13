@@ -30,6 +30,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 #include <QWebSocket>
+#include <QUuid>
 
 using namespace Wave;
 
@@ -75,6 +76,7 @@ private Q_SLOTS:
     void aDraftReachesAnotherReaderAndLeavesTheLogAlone();
     void aDepartingEditorWithdrawsThePreview();
     void aDraftFromSomeoneWhoMayNotReadIsRefused();
+    void anchoredChildHasIndependentAclAndNeverLeaksToParentOnlyMember();
 
 private:
     /// Spins the event loop until `predicate` holds or the deadline passes.
@@ -1306,6 +1308,153 @@ void TestSocket::aDraftFromSomeoneWhoMayNotReadIsRefused()
              "a preview from an actor who may not read was not refused");
     QCOMPARE(m_store->committedSeq(*wave), seq);
     QVERIFY(sam->token().isEmpty());
+}
+
+void TestSocket::anchoredChildHasIndependentAclAndNeverLeaksToParentOnlyMember()
+{
+    const Actor alice{QStringLiteral("clinton@waves.local")};
+    const Actor bob{QStringLiteral("sam@waves.local")};
+    const Actor carol{QStringLiteral("carol@waves.local")};
+    QVERIFY(m_users->createUser(carol, QStringLiteral("Carol"), QStringLiteral("carol-password"))
+                .has_value());
+
+    ConversationWriter *writer = writerFor(alice);
+    const auto parent = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                   QStringLiteral("Shared parent"));
+    QVERIFY2(parent.has_value(), "could not create the parent conversation");
+    QVERIFY(writer->addParticipant(*parent, carol, Role::Participant));
+    const auto anchorBlock = writer->appendToRoot(*parent, QStringLiteral("shared anchor"));
+    QVERIFY2(anchorBlock.has_value(), "could not create the live parent anchor block");
+
+    auto *aliceSocket = loggedIn(alice, QStringLiteral("clinton-password"));
+    QVERIFY2(waitFor([&] { return !aliceSocket->isOffline(); }, 10000),
+             "Alice did not authenticate before creating the child");
+
+    const ConversationId child{QStringLiteral("%1@waves.local")
+        .arg(QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-')))};
+    const CreateConversation create{child, Host{QStringLiteral("waves.local")},
+                                    QStringLiteral("Private child"),
+                                    ConversationAnchor{*parent, Anchor{*anchorBlock, Position::null()}}};
+    QList<QList<OperationOutcome>> aliceAnswers;
+    QObject guard;
+    connect(aliceSocket, &WaveTransport::batchResolved, &guard,
+            [&aliceAnswers](const ConversationId &, const QString &,
+                            const QList<OperationOutcome> &outcomes) { aliceAnswers.append(outcomes); });
+    const OperationBatch childBatch = OperationBatch::create(
+        child, {Operation{create}, Operation{AddParticipant{bob, Role::Participant}}});
+    aliceSocket->submit(childBatch);
+    QVERIFY2(waitFor([&] { return !aliceAnswers.isEmpty(); }),
+             "the host did not resolve the atomic child-create and invitation batch");
+    QVERIFY2(!aliceAnswers.first().isEmpty()
+                 && std::all_of(aliceAnswers.first().cbegin(), aliceAnswers.first().cend(),
+                                [](const OperationOutcome &outcome) {
+                                    return std::holds_alternative<Applied>(outcome);
+                                }),
+             "a valid anchored child and initial invite did not commit together");
+    QVERIFY(m_store->actorMayRead(child, alice));
+    QVERIFY(m_store->actorMayRead(child, bob));
+    QVERIFY2(!m_store->actorMayRead(*parent, bob),
+             "child membership incorrectly granted access to the parent log");
+    QVERIFY2(!m_store->actorMayRead(child, carol),
+             "parent membership incorrectly granted access to the child log");
+
+    // A malformed invitation is part of the same transaction: no child identity
+    // or creator-only orphan may remain after any invitation fails.
+    const ConversationId failedChild{QStringLiteral("%1@waves.local")
+        .arg(QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-')))};
+    const Actor malformed{QStringLiteral("not-an-address")};
+    const CreateConversation failedCreate{
+        failedChild, Host{QStringLiteral("waves.local")}, QStringLiteral("Must not exist"),
+        ConversationAnchor{*parent, Anchor{*anchorBlock, Position::null()}}};
+    const OperationBatch failedBatch = OperationBatch::create(
+        failedChild, {Operation{failedCreate}, Operation{AddParticipant{malformed, Role::Participant}}});
+    aliceAnswers.clear();
+    aliceSocket->submit(failedBatch);
+    QVERIFY2(waitFor([&] { return !aliceAnswers.isEmpty(); }),
+             "the host did not resolve the invalid invitation batch");
+    QVERIFY2(!m_store->actorMayRead(failedChild, alice)
+                 && !m_store->conversations().contains(failedChild),
+             "a failed invitation left a partially created child object");
+
+    // Authenticate a raw Carol socket so the assertion inspects the actual
+    // server frames, including membership and constant refusals.
+    const Wire::Hello::Offer offer{true, {1, 2},
+                                   {QStringLiteral("wdlt1"), QStringLiteral("wpos2")}};
+    QWebSocket carolSocket;
+    QStringList receivedBytes;
+    QList<Wire::Frame> receivedFrames;
+    connect(&carolSocket, &QWebSocket::textMessageReceived, &guard,
+            [&receivedBytes, &receivedFrames](const QString &message) {
+                receivedBytes.append(message);
+                const auto frame = Wire::decode(message.toUtf8());
+                if (frame)
+                    receivedFrames.append(*frame);
+            });
+    carolSocket.open(QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(m_port)));
+    QVERIFY2(waitFor([&] { return carolSocket.state() == QAbstractSocket::ConnectedState; }),
+             "Carol's raw WebSocket never connected");
+    const Wire::Hello hello{carol, QStringLiteral("carol-password"), offer};
+    const auto helloBytes = Wire::encode(Wire::Frame{hello});
+    QVERIFY2(helloBytes.has_value(), "Carol's authentication frame did not encode");
+    carolSocket.sendTextMessage(QString::fromUtf8(*helloBytes));
+    QVERIFY2(waitFor([&] {
+                 return std::any_of(receivedFrames.cbegin(), receivedFrames.cend(),
+                                    [](const Wire::Frame &frame) {
+                                        return std::holds_alternative<Wire::Membership>(frame);
+                                    });
+             }),
+             "the server did not send Carol her membership frame");
+    const auto membership = std::find_if(receivedFrames.cbegin(), receivedFrames.cend(),
+                                         [](const Wire::Frame &frame) {
+                                             return std::holds_alternative<Wire::Membership>(frame);
+                                         });
+    QCOMPARE(std::get<Wire::Membership>(*membership).conversations,
+             QList<ConversationId>({*parent}));
+    for (const QString &bytes : receivedBytes) {
+        QVERIFY2(!bytes.contains(child.value),
+                 "server-to-Carol wire bytes disclosed the child id before she guessed it");
+        QVERIFY2(!bytes.contains(QStringLiteral("Private child")),
+                 "server-to-Carol wire bytes disclosed the child's create content");
+    }
+
+    const auto sendAndExpectRefusal = [&](const Wire::Frame &frame, const QString &route) {
+        const auto bytes = Wire::encode(frame);
+        QVERIFY2(bytes.has_value(), qPrintable(route + QStringLiteral(" frame did not encode")));
+        const auto previous = std::count_if(receivedFrames.cbegin(), receivedFrames.cend(),
+                                            [](const Wire::Frame &received) {
+                                                return std::holds_alternative<Wire::RefusalFrame>(received);
+                                            });
+        carolSocket.sendTextMessage(QString::fromUtf8(*bytes));
+        QVERIFY2(waitFor([&] {
+                     return std::count_if(receivedFrames.cbegin(), receivedFrames.cend(),
+                                          [](const Wire::Frame &received) {
+                                              return std::holds_alternative<Wire::RefusalFrame>(received);
+                                          }) > previous;
+                 }),
+                 qPrintable(route + QStringLiteral(" did not receive a constant refusal")));
+        const QString refusalBytes = receivedBytes.last();
+        QCOMPARE(refusalBytes, QStringLiteral("{\"type\":\"refused\"}"));
+        QVERIFY2(!refusalBytes.contains(child.value), "the refusal disclosed the guessed child id");
+    };
+    sendAndExpectRefusal(Wire::Request{child}, QStringLiteral("history request"));
+    sendAndExpectRefusal(Wire::Subscribe{child}, QStringLiteral("subscription"));
+    sendAndExpectRefusal(Wire::PublishDraft{DraftPreview{child, *anchorBlock, FirstRevision,
+                                                          QStringLiteral("private draft"), 0}},
+                         QStringLiteral("draft publication"));
+    const OperationBatch guessedSubmit = OperationBatch::create(
+        child, {Operation{RenameConversation{QStringLiteral("probe")}}});
+    sendAndExpectRefusal(
+        Wire::Submit{child, guessedSubmit.batchId, guessedSubmit.operations,
+                     Canonical::batchContentHash(child, guessedSubmit.operations)},
+        QStringLiteral("operation submission"));
+    const OperationBatch duplicateCreate = OperationBatch::create(
+        child, {Operation{CreateConversation{child, Host{QStringLiteral("waves.local")},
+                                             QStringLiteral("probe"), std::nullopt}}});
+    sendAndExpectRefusal(
+        Wire::Submit{child, duplicateCreate.batchId, duplicateCreate.operations,
+                     Canonical::batchContentHash(child, duplicateCreate.operations)},
+        QStringLiteral("duplicate create submission"));
+    carolSocket.close();
 }
 
 QTEST_MAIN(TestSocket)

@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–5 passed; T-403 through T-410 and T-500–T-505 are complete. T-600 binds private-object lifecycle and visibility; Stage 6 implementation now begins. **Current task: T-601**, implement the independent ACL-protected child object.
+Stages 0–5 passed; T-403 through T-410 and T-500–T-505 are complete. T-600 binds private-object lifecycle; T-601 implements the independent ACL-protected child object and passes its wire privacy gate. **Current task: T-602**, render the anchor only where both independent ACLs authorize the actor.
 
 ## Boundaries that govern the next work
 

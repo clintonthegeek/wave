@@ -37,9 +37,11 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-Stages 0–4 passed. T-403 through T-410 are complete. The app/server require
-protocol 2 and the pinned CollabText-backed `Document`. **Next is T-500**, the
-offline queue and snapshot recovery specification. The exact gates are indexed
+Stages 0–5 passed. T-403 through T-410 and T-500 through T-505 are complete.
+The app/server require protocol 2 and the pinned CollabText-backed `Document`.
+T-600 binds private-object lifecycle and T-601 passes the child ACL wire gate.
+**Next is T-602**, rendering anchors only where both independent ACLs authorize
+the actor. The exact gates are indexed
 in [current state](PROJECT-STATE.md), the [task queue](../TASKLIST.md)
 and the [stage-4 plan](plans/2026-10-10-t406-collabtext-integration.md).
 The [stage-3 plan](plans/2026-10-10-stage3-live-typing.md) records the completed

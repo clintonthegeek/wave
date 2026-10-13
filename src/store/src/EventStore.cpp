@@ -1009,6 +1009,19 @@ bool EventStore::actorMayRead(const ConversationId &conversation, const Actor &a
     return query.next();
 }
 
+std::optional<bool> EventStore::conversationExists(const ConversationId &conversation) const
+{
+    if (!isOpen() || conversation.isNull())
+        return std::nullopt;
+
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral("SELECT 1 FROM conversation WHERE id = ?"));
+    query.addBindValue(conversation.value);
+    if (!query.exec())
+        return std::nullopt;
+    return query.next();
+}
+
 std::optional<QList<ConversationId>> EventStore::conversationsFor(const Actor &actor) const
 {
     if (!isOpen() || actor.isNull())

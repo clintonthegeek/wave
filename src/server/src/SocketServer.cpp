@@ -257,6 +257,23 @@ void SocketServer::handleSubmit(Peer &peer, const Wire::Submit &submit)
         return;
     }
 
+    // A submit to an existing object is also an existence probe. Refuse it at
+    // the socket boundary before LocalTransport can return a `Resolved` frame
+    // that echoes the private conversation id. A create for a genuinely new id
+    // is the one exception: it cannot have membership yet, and anchored-create
+    // authority is checked against the parent during admission. A duplicate
+    // create for a private id is refused here too.
+    const bool createsObject = !submit.operations.isEmpty()
+        && std::holds_alternative<CreateConversation>(submit.operations.first());
+    if (!peer.actor.has_value() || !m_store.actorMayRead(submit.conversation, *peer.actor)) {
+        const std::optional<bool> exists = createsObject
+            ? m_store.conversationExists(submit.conversation) : std::optional<bool>{true};
+        if (!createsObject || !exists || *exists) {
+            sendRefusal(peer, QStringLiteral("submit to a conversation this actor may not read"));
+            return;
+        }
+    }
+
     // The envelope is authenticated, so the actor comes from the session and never from the
     // frame. A client that could name its own actor would be a client that could be anybody.
     m_transport.setActor(*peer.actor);

@@ -105,12 +105,76 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
     QList<Event> staged;
     staged.reserve(batch.operations.size());
 
-    for (const Operation &operation : batch.operations) {
+    for (qsizetype operationIndex = 0; operationIndex < batch.operations.size(); ++operationIndex) {
+        const Operation &operation = batch.operations.at(operationIndex);
         const auto *create = std::get_if<CreateConversation>(&operation);
-        const OperationOutcome outcome = create && create->conversation != batch.conversation
+        OperationOutcome outcome = create && create->conversation != batch.conversation
             ? OperationOutcome{Rejected{Rejected::Reason::MalformedIdentifier,
                 QStringLiteral("create identity does not match batch conversation")}}
             : HostValidator::validate(operation, actor, working);
+
+        if (create && create->anchor && std::holds_alternative<Applied>(outcome)) {
+            // A child id is disclosed only by this child log's membership. Its
+            // anchor is therefore an admission reference, never an ACL shortcut.
+            // Check parent access before looking at its projection so a caller
+            // cannot distinguish a missing parent from a private one.
+            const ConversationAnchor &anchor = *create->anchor;
+            if (!m_store.actorMayRead(anchor.conversation, actor)) {
+                outcome = Refusal::instance();
+            } else {
+                ConversationProjection &parent = projectionFor(anchor.conversation);
+                const ProjectionState &parentState = parent.state();
+                if (!parent.lastError().isEmpty()) {
+                    outcome = Failed{parent.lastError(), true};
+                } else if (!HostValidator::mayWriteBlocks(parentState, actor)) {
+                    outcome = Refusal::instance();
+                } else if (parentState.conversation != anchor.conversation
+                           || parentState.host != create->host
+                           || create->conversation.hostSuffix() != parentState.host.domain) {
+                    outcome = Rejected{Rejected::Reason::MalformedIdentifier,
+                                       QStringLiteral("child and parent must share a host")};
+                } else {
+                    const QList<Event> parentEvents = m_store.eventsAfter(anchor.conversation, NoSeq);
+                    const auto *parentCreate = parentEvents.isEmpty()
+                        ? nullptr : std::get_if<CreateConversation>(&parentEvents.first().operation);
+                    const BlockProjection *block = parentState.block(anchor.anchor.block);
+                    if (!parentCreate || parentCreate->anchor) {
+                        outcome = Rejected{Rejected::Reason::MalformedPayload,
+                                           QStringLiteral("sub-conversations cannot be nested")};
+                    } else if (!block) {
+                        outcome = Rejected{Rejected::Reason::BlockMissing,
+                                           anchor.anchor.block.value};
+                    } else if (block->deleted) {
+                        outcome = Rejected{Rejected::Reason::BlockDeleted,
+                                           anchor.anchor.block.value};
+                    } else {
+                        const AnchorResolution resolution = parent.document().resolveAnchor(
+                            anchor.anchor.block, anchor.anchor.position);
+                        const auto *anchorStatus = std::get_if<AnchorStatus>(&resolution);
+                        if (anchorStatus && *anchorStatus == AnchorStatus::Stale) {
+                            outcome = Rejected{Rejected::Reason::MalformedPayload,
+                                               QStringLiteral("anchor position is not recognized")};
+                        } else if (anchorStatus && *anchorStatus == AnchorStatus::Gone) {
+                            outcome = Rejected{Rejected::Reason::BlockMissing,
+                                               anchor.anchor.block.value};
+                        }
+                    }
+                }
+            }
+        }
+
+        // Create and its initial invitations are a single child-log batch. Do
+        // not accept later child operations in that same create transaction: a
+        // failed invitation must leave no child to discover or join.
+        if (operationIndex > 0 && !std::holds_alternative<AddParticipant>(operation)
+            && std::any_of(batch.operations.cbegin(), batch.operations.cbegin() + operationIndex,
+                           [](const Operation &prior) {
+                               const auto *priorCreate = std::get_if<CreateConversation>(&prior);
+                               return priorCreate && priorCreate->anchor.has_value();
+                           })) {
+            outcome = Rejected{Rejected::Reason::MalformedPayload,
+                               QStringLiteral("anchored creation batches may contain invitations only")};
+        }
         outcomes.append(outcome);
 
         if (!std::holds_alternative<Applied>(outcome)) {

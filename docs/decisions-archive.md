@@ -3071,3 +3071,21 @@ revocation. `tst_wire` verifies the anchored create payload's exact canonical
 bytes and round trip. Full dev CTest passed 17/17 with loopback enabled, release
 configure/build passed, and `git diff --check` passed. T-601–T-603 now have
 separate object/ACL, rendering and end-to-end privacy gates.
+
+## 2026-10-13 — T-601: enforce private child-object admission and wire ACL
+
+Anchored creation now validates the parent's current writer membership before
+examining its identity or content, then requires a same-host root parent, live
+anchor block, and a position the document adapter can resolve or has detached
+under ADR 0009. The child remains an ordinary independent conversation id with
+its own log and membership projection; the existing atomic batch transaction
+commits the create and initial invitations together.
+
+The wire audit found that unauthorized submissions reached `LocalTransport`
+and were returned as `Resolved`, echoing the guessed conversation id. The socket
+now refuses non-member submissions before dispatch, like history, subscribe and
+draft routes. A raw WebSocket test verifies Carol's membership and ID-free
+constant refusals across these routes, proves Bob's child membership does not
+grant parent reads, and verifies a failed initial invitation leaves no child.
+The socket target passed 26/26, full offscreen dev CTest passed 17/17, release
+configure/build passed, and `git diff --check` passed.

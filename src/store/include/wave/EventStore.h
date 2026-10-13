@@ -217,6 +217,11 @@ public:
     /// one refusal.
     bool actorMayRead(const ConversationId &conversation, const Actor &actor) const;
 
+    /// Whether the canonical identity table contains `conversation`.
+    /// `nullopt` means the lookup could not be answered; callers handling a
+    /// potentially private id must fail closed on that case.
+    std::optional<bool> conversationExists(const ConversationId &conversation) const;
+
     /// The conversations `actor` may currently read, in join order.
     ///
     /// The same predicate as `actorMayRead`: `left_seq` unset, any role. Nothing
