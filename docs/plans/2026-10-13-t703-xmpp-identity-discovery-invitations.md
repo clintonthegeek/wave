@@ -39,16 +39,18 @@ selected beta's reported S2S listener port, but did not log whether its backend
 socket connected or whether bytes reached that listener. Beta emitted no
 incoming-server log and sent no stream response before the discovery timeout.
 An isolated listener probe confirmed that QXmpp exposes two `QXmppSslServer`
-listeners on IPv4, and a raw TCP connection to the second listener succeeds;
-the probe received no response to a plaintext stream opening. This still does
-not identify whether the production S2S socket is accepted and stalled inside
-QXmpp, or whether the proxy delivers it incorrectly. The cross-provider S2S
-handshake, bare-account routing, advisory presence filtering and live revocation
-remain unproven. The next diagnostic must log backend connect/errors, bytes in
-both directions, and QXmpp's incoming-server socket signals. The temporary
-fixture corrupted memory during failure cleanup, so it was removed rather than
-kept as a failing test. The same-domain full-JID discovery and invitation
-checks still pass;
+listeners on IPv4, and a raw TCP connection to the second listener succeeds.
+Its `QXmppSslServer::newConnection` signal fires, and the accepted socket's
+`readyRead` contains the complete 197-byte stream opening, but QXmpp sends no
+response. This proves the failure can be reproduced without the proxy and
+narrows it to QXmpp's incoming S2S stream handling or this minimal handshake;
+the exact parser/negotiation requirement remains unknown. The cross-provider
+S2S handshake, bare-account routing, advisory presence filtering and live
+revocation remain unproven. The next diagnostic should compare this minimal
+opening against QXmpp's expected stream setup and capture its incoming-stream
+logs and errors. The temporary full fixture corrupted memory during failure
+cleanup, so it was removed rather than kept as a failing test. The same-domain
+full-JID discovery and invitation checks still pass;
 codec and policy tests cover malformed identity, default-deny and revocation,
 but none substitutes for the cross-provider wire gate. Do not mark T-703
 complete until the remaining live evidence passes.
