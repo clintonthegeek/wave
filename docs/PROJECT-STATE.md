@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–4 passed; T-403 through T-410 and T-500–T-502 are complete. **Current task: T-503**, replay queued batches after verified catch-up and prove convergence after an outage and restart. The v6 local queue persists immutable actor-scoped batches and final receipts beneath `WaveTransport`; the accepted-view snapshot remains a cache over verified history.
+Stages 0–4 passed; T-403 through T-410 and T-500–T-502, T-504 are complete. **Current task: T-503**, add catch-up-before-upload and ordered retry for durable batches under the stage-5 sequencing plan.
 
 ## Boundaries that govern the next work
 

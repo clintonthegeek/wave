@@ -90,12 +90,11 @@ struct DraftPreview
 ///   * **No refusal that varies.** See `Refusal`; §7.3 requires byte-identical
 ///     refusals and this header is where that is guaranteed.
 ///
-/// ## What this interface deliberately does not have yet
+/// ## What this interface deliberately does not expose
 ///
-///   * **An outgoing queue.** Stage 5 needs one, and where it lives is a stage-5
-///     decision: above the transport it is conversation-model state that must be
-///     replayed after a crash, below it it is a property of the connection.
-///     Adding it now would be a guess.
+///   * Queue records, retry order, or persistence controls. Stage 5 places a
+///     durable decorator below this seam, so the writer still submits immutable
+///     batches without knowing how they survive a connection loss.
 ///
 /// `publishDraft` is on this interface and is not a submission. A draft is a
 /// rendering hint (§9.4). It has no outcome, no sequence number, and no path

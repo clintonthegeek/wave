@@ -457,6 +457,7 @@ StoreConversationSource::StoreConversationSource(EventStore &store,
         connect(m_transport, &WaveTransport::batchResolved, this,
                 [this](const ConversationId &conversation, const QString &,
                        const QList<OperationOutcome> &outcomes) {
+                    Q_EMIT pendingChangesChanged();
                     const bool applied = std::any_of(outcomes.cbegin(), outcomes.cend(),
                                                       [](const OperationOutcome &outcome) {
                                                           return std::holds_alternative<Applied>(outcome);
@@ -981,6 +982,19 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
 
     m_error.clear();
     return view;
+}
+
+std::optional<int> StoreConversationSource::pendingOperationCount() const
+{
+    if (m_actor.isNull())
+        return 0;
+    const PendingOutgoingCount count = m_local.pendingOutgoingOperationCount(m_actor);
+    if (const auto *failure = std::get_if<Failed>(&count)) {
+        m_error = failure->reason;
+        return std::nullopt;
+    }
+    m_error.clear();
+    return std::get<int>(count);
 }
 
 QString StoreConversationSource::describe() const

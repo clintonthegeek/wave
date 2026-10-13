@@ -3001,3 +3001,18 @@ the canonical host sequence unchanged. The user confirmed there is no existing
 installation base, so schema v6 drops the alpha queue transactionally instead
 of carrying a compatibility migration. Full dev CTest passed 16/16 and the
 release build passed.
+
+## 2026-10-12 — T-504: prove cache-only offline window reads
+
+The real window reports durable queued operations through the
+`ConversationSource` read seam. Queue counts are actor-scoped and distinguish a
+storage read failure from zero; receipt changes refresh the status display. The
+status labels queued work as waiting to sync, keeping it distinct from accepted
+history and from unsaved editor text.
+
+The integration fixture opens a WebSocket-backed client without connecting,
+reads previously accepted cached content, and writes one operation through the
+durable queue. After closing it, a fresh window opens with its own disconnected
+transport and reconstructs the accepted view while reporting the retained queue.
+The complete dev suite passed 17/17, including loopback integration; the release
+configure/build and diff check passed. T-503 now owns catch-up and ordered retry.

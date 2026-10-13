@@ -58,8 +58,13 @@ struct StoredOutgoingBatch
 };
 
 using OutgoingBatchList = std::variant<QList<StoredOutgoingBatch>, Failed>;
+using PendingOutgoingCount = std::variant<int, Failed>;
 
-/// `local.db`: read state, and nothing that is canonical.
+/// `local.db`: per-device read state and recovery metadata, never canonical history.
+///
+/// The read cursor and accepted-view snapshots are disposable local conveniences.
+/// Producer identities/counters and committed outgoing batches are recovery
+/// authority: losing or recreating them can reuse identities or lose user work.
 ///
 /// ## Why this is a separate file and a separate class
 ///
@@ -151,6 +156,8 @@ public:
     std::optional<Failed> enqueueOutgoingBatch(const Actor &actor, const OperationBatch &batch);
     /// Returns pending/in-flight batches in local creation order for retry.
     OutgoingBatchList retryableOutgoingBatches(const Actor &actor) const;
+    /// Counts queued operations without exposing their contents to the shell.
+    PendingOutgoingCount pendingOutgoingOperationCount(const Actor &actor) const;
     /// Marks a batch in flight, or records its final receipt idempotently.
     std::optional<Failed> markOutgoingInFlight(const Actor &actor, const QString &batchId);
     std::optional<Failed> resolveOutgoingBatch(const Actor &actor,

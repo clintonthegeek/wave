@@ -156,6 +156,23 @@ target_include_directories(tst_optimistic PRIVATE
 add_test(NAME tst_optimistic COMMAND tst_optimistic)
 set_tests_properties(tst_optimistic PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+# T-504: a restarted Wave window reads its accepted local snapshot without a
+# socket and reports durable queued work separately from accepted content.
+add_executable(tst_offline_window tst_offline_window.cpp)
+target_link_libraries(tst_offline_window PRIVATE
+    Wave::Shell
+    Wave::Store
+    Wave::Wire
+    Qt6::Test
+    Qt6::WebSockets
+)
+target_include_directories(tst_offline_window PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/shell/src
+    ${CMAKE_SOURCE_DIR}/src/shell/include/wave/shell
+)
+add_test(NAME tst_offline_window COMMAND tst_offline_window)
+set_tests_properties(tst_offline_window PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(tst_collabtext_adoption tst_collabtext_adoption.cpp)
 target_link_libraries(tst_collabtext_adoption PRIVATE
     Wave::CollabTextAdapter

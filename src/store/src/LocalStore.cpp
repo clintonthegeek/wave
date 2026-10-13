@@ -837,6 +837,35 @@ OutgoingBatchList LocalStore::retryableOutgoingBatches(const Actor &actor) const
     return batches;
 }
 
+PendingOutgoingCount LocalStore::pendingOutgoingOperationCount(const Actor &actor) const
+{
+    if (!m_open || actor.isNull()) {
+        m_error = QStringLiteral("invalid pending outgoing count request");
+        return Failed{m_error, false};
+    }
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "SELECT operations FROM outgoing_batch WHERE actor = ? "
+        "AND state IN ('pending', 'in_flight') ORDER BY created_at, batch_id COLLATE BINARY"));
+    query.addBindValue(actor.address);
+    if (!query.exec()) {
+        m_error = QStringLiteral("cannot count pending outgoing operations: %1")
+                      .arg(query.lastError().text());
+        return Failed{m_error, true};
+    }
+    int count = 0;
+    while (query.next()) {
+        const auto operations = decodeOperationList(query.value(0).toByteArray());
+        if (!operations || operations->size() > std::numeric_limits<int>::max() - count) {
+            m_error = QStringLiteral("pending outgoing batch is corrupt or operation count overflows");
+            return Failed{m_error, false};
+        }
+        count += operations->size();
+    }
+    m_error.clear();
+    return count;
+}
+
 std::optional<Failed> LocalStore::markOutgoingInFlight(const Actor &actor, const QString &batchId)
 {
     if (!m_open || actor.isNull() || batchId.isEmpty()) {

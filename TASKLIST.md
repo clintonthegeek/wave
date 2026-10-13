@@ -705,13 +705,18 @@ reclamation or offline outgoing queue is claimed by this gate.
   `LocalStore`, enqueue/receipt write failures remain retryable, conflicting
   receipts fail closed, and duplicate ack leaves host sequence unchanged;
   full CTest passes 16/16 and release build passes.
+- [x] **T-504 — Offline read.**
+  Opening a conversation never touches the network. *Done when:* the real
+  window opens cached content with the network unavailable and labels pending
+  changes honestly. Sequencing plan places this cache-only window gate before
+  T-503's reconnect sender. Evidence: a real WebSocket-backed window opened
+  accepted cached content while disconnected, durably queued an edit, then a
+  fresh window reopened without connecting and showed the accepted content plus
+  the queued count. Full dev CTest passed 17/17 with loopback enabled; release
+  configure/build and `git diff --check` passed.
 - [ ] **T-503 — Reconnect and merge.**
   *Done when:* catch-up precedes upload where required by T-500, and two
   independently edited clients converge after an outage and restart.
-- [ ] **T-504 — Offline read.**
-  Opening a conversation never touches the network. *Done when:* the real
-  window opens cached content with the network unavailable and labels pending
-  changes honestly.
 - [ ] **T-505 — Interruption tests.**
   Kill the network mid-edit, reconnect, assert no lost writes. *Done when:*
   before/after fsync, between send/ack, rejection and revoked membership cases

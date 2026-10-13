@@ -13,7 +13,8 @@
 #include <optional>
 
 /// The GUI's read side: what conversations exist, what one of them looks like,
-/// and when any of that changed.
+/// and when any of that changed. It also reports a local pending-operation count
+/// for status text; pending work never becomes part of `ConversationView`.
 ///
 /// ## Why this is a fourth seam and not a method on an existing one
 ///
@@ -374,10 +375,18 @@ public:
         return true;
     }
 
+    /// Number of durably queued operations waiting for the host. This is a local
+    /// status hint, never part of the shared conversation view or its history.
+    /// Sources without a durable outgoing queue report zero.
+    virtual std::optional<int> pendingOperationCount() const { return 0; }
+
     /// A human-readable name for logs and diagnostics. **Never branch on this.**
     virtual QString describe() const = 0;
 
 Q_SIGNALS:
+    /// The local outgoing queue count changed; it does not imply shared history changed.
+    void pendingChangesChanged();
+
     /// Anything behind `conversations()` changed: a conversation appeared, was
     /// removed, was renamed, gained or lost a participant, or moved in the list.
     ///

@@ -111,6 +111,7 @@ public:
 
     QList<ConversationSummary> conversations() const override;
     std::optional<ConversationView> conversation(const ConversationId &id) const override;
+    std::optional<int> pendingOperationCount() const override;
 
     /// §9.2: the view folded from the events this actor may see with `seq <= upTo`.
     ///

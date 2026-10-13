@@ -178,6 +178,8 @@ void MainWindow::buildUi()
                 this, &MainWindow::onSourceChanged);
         connect(m_source, &ConversationSource::conversationChanged,
                 this, &MainWindow::onSourceChanged);
+        connect(m_source, &ConversationSource::pendingChangesChanged,
+                this, &MainWindow::updateStatus);
     }
 
     m_list->setSource(m_source);
@@ -365,8 +367,19 @@ void MainWindow::updateStatus()
     }
 
     const QString cacheDiagnostic = m_source ? m_source->describe() : i18n("no local cache");
-    statusBar()->showMessage(i18n("%1 wave(s) — %2 — %3", m_list->visibleCount(), authority,
-                                  cacheDiagnostic));
+    QString message = i18n("%1 wave(s) — %2 — %3", m_list->visibleCount(), authority,
+                           cacheDiagnostic);
+    if (m_source) {
+        const std::optional<int> pending = m_source->pendingOperationCount();
+        if (!pending.has_value()) {
+            message += i18n(" — pending changes unavailable");
+        } else if (*pending == 1) {
+            message += i18n(" — 1 change waiting to sync");
+        } else if (*pending > 1) {
+            message += i18n(" — %1 changes waiting to sync", *pending);
+        }
+    }
+    statusBar()->showMessage(message);
 }
 
 QString MainWindow::statusText() const
