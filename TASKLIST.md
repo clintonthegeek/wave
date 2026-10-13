@@ -905,9 +905,14 @@ reclamation or offline outgoing queue is claimed by this gate.
   are immediate. See [ADR 0024](docs/adr/0024-robot-credential-sessions.md)
   and the [T-803 plan](docs/plans/2026-10-13-t803-robots.md). Evidence: all 23
   dev CTest targets and the release build pass.
-- [ ] **T-804 — Gadgets as typed embedded documents.**
-  *Done when:* typed state replays and renders across two clients without a
-  canonical HTML blob or cross-client script authority.
+- [x] **T-804 — Gadgets as typed embedded documents.** **Done 2026-10-13.**
+  The registered `checklist/v1` node uses ordinary revision-checked whole-body
+  replacement and renders through native checkboxes. Unknown historical nodes
+  retain their exact body string and render as non-editable unsupported content;
+  unknown writes are refused. See [spec 0005 §6](docs/specs/0005-stage8-typed-extensions.md#6-t-804--gadgets),
+  [ADR 0020](docs/adr/0020-stage8-typed-extension-boundaries.md), and the
+  [T-804 plan](docs/plans/2026-10-13-t804-gadgets.md). Evidence: all 24 dev
+  CTest targets and the release build pass.
 - [ ] **T-805 — Semantic playback.**
   "Next edit", "next contribution", "next participant change".
   *Done when:* each control lands on the next authorized matching event and

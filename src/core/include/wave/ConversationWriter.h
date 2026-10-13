@@ -160,6 +160,14 @@ public:
                      Revision expectedRevision,
                      const QString &body);
 
+    /// Whole-body typed replacement. This deliberately bypasses the shared-text
+    /// update factory because the payload is declarative structured state.
+    bool replaceTypedBody(const ConversationId &conversation,
+                          const BlockId &block,
+                          Revision expectedRevision,
+                          const QString &body,
+                          BodyFormat format);
+
     /// Publishes one opaque Document update. The caller creates and retains the
     /// exact update bytes from its local document session; the writer does not
     /// reinterpret engine data or mint an event-local producer identity.

@@ -18,18 +18,18 @@ namespace Wave
 
 /// A node of a typed block body.
 ///
-/// Wave 0.1 defines exactly one kind: `Text`. The others exist because
-/// `body_format: application/wave-blocks+json` is a *node array* (§4.5.3), and
-/// a node array with one kind is a string soup wearing a type. The enumeration
-/// is closed so that adding a kind is a spec amendment rather than an implicit
-/// extension, and so that an implementation can preserve a kind it does not
-/// render instead of dropping content on the floor.
+/// `body_format: application/wave-blocks+json` is a *node array* (§4.5.3).
+/// Registered nodes are closed by the binding protocol and specs; an
+/// implementation preserves an unrecognized historical node instead of
+/// dropping content or treating it as executable markup.
 enum class TypedNodeKind : std::uint8_t {
     Text,        // the only kind Wave 0.1 requires
     LineBreak,
     Emphasis,    // stage 1's inline formatting, §12's largest provisional area
     Link,
     Attachment,  // stage 8, a typed node and never a blob (§4.5.3)
+    Checklist,   // stage 8, declarative checklist/v1 data
+    Unsupported, // historical node from a format this reader does not know
 };
 
 struct TypedNode
@@ -42,6 +42,9 @@ struct TypedNode
     bool bold = false;
     bool italic = false;
     std::optional<AttachmentReference> attachment;
+    std::optional<ChecklistData> checklist;
+    /// Original JSON node for an unsupported historical node.
+    QString rawJson;
 
     friend bool operator==(const TypedNode &, const TypedNode &) = default;
 };
@@ -76,7 +79,10 @@ public:
 
     BodyFormat format() const { return m_format; }
     const QList<TypedNode> &nodes() const { return m_nodes; }
+    /// Returns the canonical body, or the exact historical input when it
+    /// contains an unsupported node. Such a body is readable but not writable.
     QString canonicalBody() const;
+    bool hasUnsupportedNodes() const;
 
     /// The body's text with all formatting flattened. For search, for
     /// notification text, and for the `text/plain` format itself. Not a
@@ -92,6 +98,7 @@ public:
 private:
     BodyFormat m_format;
     QList<TypedNode> m_nodes;
+    QString m_originalCanonicalBody;
 };
 
 /// The outcome of a local body write, which is the local half of §4.6's

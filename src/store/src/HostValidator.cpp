@@ -316,8 +316,12 @@ OperationOutcome HostValidator::validateInsert(const InsertBlock &payload,
                                payload.bodyFormat.id());
     }
     QString bodyError;
-    if (!BlockBody::fromCanonicalBody(payload.bodyFormat, payload.body, &bodyError))
+    const auto body = BlockBody::fromCanonicalBody(payload.bodyFormat, payload.body, &bodyError);
+    if (!body || body->hasUnsupportedNodes()) {
+        if (body && body->hasUnsupportedNodes())
+            bodyError = QStringLiteral("body contains an unsupported typed node");
         return rejectedOutcome(Rejected::Reason::MalformedPayload, bodyError);
+    }
     // §4.0: "`block_id` … MUST NOT already exist (for `insert`)."
     if (state.hasBlock(payload.block)) {
         return rejectedOutcome(Rejected::Reason::BlockAlreadyExists, payload.block.value);
@@ -338,8 +342,12 @@ OperationOutcome HostValidator::validateReplaceBody(const ReplaceBody &payload,
         return rejectedOutcome(Rejected::Reason::UnregisteredFormat, payload.bodyFormat.id());
     }
     QString bodyError;
-    if (!BlockBody::fromCanonicalBody(payload.bodyFormat, payload.body, &bodyError))
+    const auto body = BlockBody::fromCanonicalBody(payload.bodyFormat, payload.body, &bodyError);
+    if (!body || body->hasUnsupportedNodes()) {
+        if (body && body->hasUnsupportedNodes())
+            bodyError = QStringLiteral("body contains an unsupported typed node");
         return rejectedOutcome(Rejected::Reason::MalformedPayload, bodyError);
+    }
     const BlockProjection *row = state.block(payload.block);
     // §4.6: "Block MUST exist and MUST NOT be deleted."
     if (row == nullptr) {

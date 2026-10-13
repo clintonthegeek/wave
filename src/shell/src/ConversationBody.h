@@ -42,6 +42,8 @@ struct RenderedBlock
     int depth = 0;
     QList<InlineFormatRun> formattedRuns;
     QList<AttachmentReference> attachments;
+    std::optional<ChecklistData> checklist;
+    bool unsupported = false;
 
     friend bool operator==(const RenderedBlock &, const RenderedBlock &) = default;
 };
@@ -137,6 +139,8 @@ public:
     /// control that is present and does nothing is worse than one that is absent.
     void setReadOnly(bool readOnly);
     bool isReadOnly() const { return m_readOnly; }
+    void setCanWrite(bool canWrite);
+    void setChecklistItemsEnabled(bool enabled);
 
     /// The text of the placeholder shown when there are no live blocks.
     QString emptyText() const;
@@ -210,6 +214,7 @@ public:
     /// Refreshes only preview labels, preserving any open local editor and caret.
     void setRemoteDrafts(const QHash<QString, QList<RemoteDraftDisplay>> &drafts);
     QString renderedDraftsFor(const BlockId &block) const;
+    void setChecklistItemChecked(const BlockId &block, const QString &itemId, bool checked);
 
     /// The body text shown for `block`, or nothing if it is not on screen. So a test can
     /// assert what the pane *displays* rather than what it was handed.
@@ -225,6 +230,7 @@ Q_SIGNALS:
     /// the revision, because the revision is the *host's* answer about what the user was
     /// shown and only the pane knows which read produced it.
     void editCommitted(const Wave::BlockId &block, const QString &body);
+    void checklistItemToggled(const Wave::BlockId &block, const QString &itemId, bool checked);
 
     /// The user's current block text/caret, not a durable edit.
     void editingChanged(const Wave::BlockId &block, const QString &body, int cursor);
@@ -335,6 +341,7 @@ private:
     std::optional<BlockId> m_insertingBelow;
     /// T-117. See `setReadOnly`.
     bool m_readOnly = false;
+    bool m_canWrite = true;
     /// Which block's chrome a hover revealed, so leaving read-only hides exactly that row and
     /// returning to the head restores it rather than leaving the document with no hover at all.
     QSet<QString> m_chromeShown;

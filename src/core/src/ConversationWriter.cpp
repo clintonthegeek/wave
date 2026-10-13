@@ -372,6 +372,25 @@ bool ConversationWriter::replaceBody(const ConversationId &conversation,
     return submitOne(conversation, replace) != Submission::Refused;
 }
 
+bool ConversationWriter::replaceTypedBody(const ConversationId &conversation,
+                                           const BlockId &block,
+                                           Revision expectedRevision,
+                                           const QString &body,
+                                           BodyFormat format)
+{
+    if (!format.isValid() || format == BodyFormat::textPlain()) {
+        m_error = QStringLiteral("typed body replacement requires a registered structured format");
+        m_lastSubmission = Submission::Refused;
+        return false;
+    }
+    ReplaceBody replace;
+    replace.block = block;
+    replace.expectedRevision = expectedRevision;
+    replace.body = body;
+    replace.bodyFormat = std::move(format);
+    return submitOne(conversation, replace) != Submission::Refused;
+}
+
 bool ConversationWriter::applyTextUpdate(const ConversationId &conversation,
                                          const BlockId &block,
                                          const QByteArray &update,

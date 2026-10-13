@@ -396,11 +396,22 @@ bool assembleView(const ProjectionState &state,
         block.id = BlockId{row.id};
         block.body = row.body;
         if (const auto typedBody = document.body(block.id); typedBody) {
-            block.body = typedBody->toPlainText();
+            block.body.clear();
             for (const TypedNode &node : typedBody->nodes()) {
                 if (node.kind == TypedNodeKind::Attachment && node.attachment) {
                     block.attachments.append(*node.attachment);
+                } else if (node.kind == TypedNodeKind::Checklist && node.checklist) {
+                    block.checklist = *node.checklist;
+                    block.canonicalBody = typedBody->canonicalBody();
+                } else if (node.kind == TypedNodeKind::Unsupported) {
+                    block.unsupportedBody = typedBody->canonicalBody();
+                    block.canonicalBody = block.unsupportedBody;
                 } else {
+                    if (node.kind == TypedNodeKind::Text || node.kind == TypedNodeKind::Emphasis
+                        || node.kind == TypedNodeKind::Link)
+                        block.body += node.text;
+                    else if (node.kind == TypedNodeKind::LineBreak)
+                        block.body += QLatin1Char('\n');
                     block.formattedRuns.append(
                         InlineFormatRun{node.text, node.target, node.bold, node.italic});
                 }

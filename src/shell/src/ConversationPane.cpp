@@ -5,6 +5,7 @@
 #include "ConversationComposer.h"
 
 #include "wave/ConversationWriter.h"
+#include "wave/Document.h"
 
 #include <KLocalizedString>
 
@@ -16,6 +17,8 @@
 #include <QScrollArea>
 #include <QStackedWidget>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace Wave
 {
@@ -38,6 +41,7 @@ ConversationPane::ConversationPane(QWidget *parent)
     m_pauseTimer.setInterval(750);
     connect(&m_pauseTimer, &QTimer::timeout, this, &ConversationPane::flushPauseEdit);
     buildUi();
+    m_body->setCanWrite(false);
     showNothing();
 }
 
@@ -223,6 +227,8 @@ void ConversationPane::buildUi()
 
     connect(m_body, &ConversationBody::blockActivated, this, &ConversationPane::beginEditing);
     connect(m_body, &ConversationBody::editCommitted, this, &ConversationPane::commitEdit);
+    connect(m_body, &ConversationBody::checklistItemToggled,
+            this, &ConversationPane::toggleChecklistItem);
     connect(m_body, &ConversationBody::editCancelled, this, &ConversationPane::cancelEdit);
     connect(m_body, &ConversationBody::editingChanged, this,
             &ConversationPane::onEditingChanged);
@@ -407,6 +413,7 @@ void ConversationPane::setWriter(ConversationWriter *writer)
         m_writer->disconnect(this);
 
     m_writer = writer;
+    m_body->setCanWrite(writer != nullptr);
     // The composer holds its own pointer, because `isWritable()` is a question it must
     // answer without reaching into the pane. Two references to one writer, not two
     // writers.
@@ -630,6 +637,17 @@ void ConversationPane::refreshRemoteDrafts()
 
 void ConversationPane::onSubmissionResolved(const ConversationId &conversation, const QString &reason)
 {
+    const auto pendingChecklist = m_pendingChecklistToggles.find(conversation.value);
+    if (pendingChecklist != m_pendingChecklistToggles.end()) {
+        const PendingChecklistToggle toggle = pendingChecklist.value();
+        m_pendingChecklistToggles.erase(pendingChecklist);
+        if (!reason.isEmpty() && m_view.has_value() && m_view->id == conversation) {
+            m_body->setChecklistItemChecked(toggle.block, toggle.itemId, toggle.previous);
+            m_composer->reportError(reason);
+        }
+        if (m_view.has_value() && m_view->id == conversation)
+            m_body->setChecklistItemsEnabled(true);
+    }
     // Only for the conversation on screen. An answer about a wave the user has since
     // closed must not clear a pending block belonging to the one they are looking at —
     // which is the same class of bug as a selection following a row.
@@ -875,6 +893,76 @@ void ConversationPane::commitEdit(const BlockId &block, const QString &body)
     // The source's change signal re-renders. Waiting for it rather than rendering here
     // means the block on screen is the one the host holds, not the one the client hoped
     // for — and it is the same rule as everywhere else in this pane.
+}
+
+void ConversationPane::toggleChecklistItem(const BlockId &block, const QString &itemId,
+                                            bool checked)
+{
+    if (!m_atHead || !m_writer || !m_view)
+        return;
+    const BlockSummary *summary = nullptr;
+    for (const ThreadSummary &thread : m_view->threads) {
+        const auto found = std::find_if(thread.blocks.cbegin(), thread.blocks.cend(),
+            [&block](const BlockSummary &candidate) { return candidate.id == block; });
+        if (found != thread.blocks.cend()) {
+            summary = &*found;
+            break;
+        }
+    }
+    if (!summary || !summary->checklist || summary->canonicalBody.isEmpty())
+        return;
+    const auto previousItem = std::find_if(summary->checklist->items.cbegin(),
+        summary->checklist->items.cend(), [&itemId](const ChecklistItem &item) {
+            return item.id == itemId;
+        });
+    if (previousItem == summary->checklist->items.cend())
+        return;
+    const bool previousChecked = previousItem->checked;
+
+    const ConversationId conversation = m_view->id;
+    m_pendingChecklistToggles.insert(conversation.value,
+        PendingChecklistToggle{block, itemId, previousItem->checked});
+    m_body->setChecklistItemsEnabled(false);
+    QString error;
+    auto parsed = BlockBody::fromCanonicalBody(BodyFormat::waveBlocksJson(),
+                                                summary->canonicalBody, &error);
+    if (!parsed || parsed->hasUnsupportedNodes()) {
+        m_pendingChecklistToggles.remove(conversation.value);
+        m_body->setChecklistItemChecked(block, itemId, previousChecked);
+        m_body->setChecklistItemsEnabled(true);
+        m_composer->reportError(i18n("This checklist could not be updated."));
+        return;
+    }
+    QList<TypedNode> nodes = parsed->nodes();
+    bool foundItem = false;
+    for (TypedNode &node : nodes) {
+        if (node.kind != TypedNodeKind::Checklist || !node.checklist)
+            continue;
+        for (ChecklistItem &item : node.checklist->items) {
+            if (item.id == itemId) {
+                item.checked = checked;
+                foundItem = true;
+            }
+        }
+    }
+    if (!foundItem) {
+        m_pendingChecklistToggles.remove(conversation.value);
+        m_body->setChecklistItemChecked(block, itemId, previousChecked);
+        m_body->setChecklistItemsEnabled(true);
+        return;
+    }
+    const QString canonical = BlockBody::fromNodes(BodyFormat::waveBlocksJson(),
+                                                    std::move(nodes)).canonicalBody();
+    m_writer->replaceTypedBody(conversation, block, summary->revision, canonical,
+                               BodyFormat::waveBlocksJson());
+    if (m_writer->submission() == ConversationWriter::Submission::Refused) {
+        m_pendingChecklistToggles.remove(conversation.value);
+        m_body->setChecklistItemChecked(block, itemId, previousChecked);
+        m_body->setChecklistItemsEnabled(true);
+        m_composer->reportError(m_writer->lastError());
+    } else {
+        m_composer->reportError(QString());
+    }
 }
 
 QString ConversationPane::displayedBody(const BlockId &block) const

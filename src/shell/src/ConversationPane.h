@@ -205,6 +205,7 @@ public:
     /// committing to nothing — silently, which is the failure mode this whole feature is
     /// about avoiding.
     void commitEdit(const BlockId &block, const QString &body);
+    void toggleChecklistItem(const BlockId &block, const QString &itemId, bool checked);
 
     /// Abandons an edit. Nothing was sent, so nothing is withdrawn.
     void cancelEdit(const BlockId &block);
@@ -483,6 +484,14 @@ private:
         QString body;
     };
     QHash<QString, PendingEdit> m_pendingEdits;
+
+    struct PendingChecklistToggle
+    {
+        BlockId block;
+        QString itemId;
+        bool previous = false;
+    };
+    QHash<QString, PendingChecklistToggle> m_pendingChecklistToggles;
 
     /// A stale edit whose answer arrived while its conversation was not on screen.
     ///

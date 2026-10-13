@@ -247,3 +247,19 @@ target_compile_definitions(tst_search PRIVATE
 )
 target_link_libraries(tst_search PRIVATE Wave::Store Qt6::Test)
 add_test(NAME tst_search COMMAND tst_search)
+
+# T-804: declarative checklist validation, replay, native rendering and conflict behavior.
+add_executable(tst_gadgets tst_gadgets.cpp)
+target_compile_definitions(tst_gadgets PRIVATE
+    WAVE_STAGE8_FIXTURE_PATH="${CMAKE_SOURCE_DIR}/docs/specs/fixtures/0003-stage8-typed-extensions.json"
+)
+target_link_libraries(tst_gadgets PRIVATE
+    Wave::Shell Wave::Server Wave::Wire Wave::Store Qt6::Widgets Qt6::WebSockets
+    Qt6::Test KF6::I18n
+)
+target_include_directories(tst_gadgets PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/shell/src
+    ${CMAKE_SOURCE_DIR}/src/shell/include/wave/shell
+)
+add_test(NAME tst_gadgets COMMAND tst_gadgets)
+set_tests_properties(tst_gadgets PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

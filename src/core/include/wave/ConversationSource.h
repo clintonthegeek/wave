@@ -199,6 +199,9 @@ struct BlockSummary
     bool deleted = false;
     QList<InlineFormatRun> formattedRuns;
     QList<AttachmentReference> attachments;
+    std::optional<ChecklistData> checklist;
+    QString unsupportedBody;
+    QString canonicalBody;
     QList<SubConversationLink> subConversations;
 
     friend bool operator==(const BlockSummary &, const BlockSummary &) = default;

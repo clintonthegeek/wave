@@ -14,6 +14,7 @@
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QCheckBox>
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QTextCharFormat>
@@ -435,7 +436,9 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     // unclickable tombstones for the same reason.
     if (!block.deleted) {
         row->setCursor(Qt::IBeamCursor);
-        row->setToolTip(i18n("Click to edit this block."));
+        row->setToolTip(block.unsupportedBody.isEmpty()
+                            ? i18n("Click to edit this block.")
+                            : i18n("This content uses an unsupported format and cannot be edited."));
     }
 
     auto *rowLayout = new QHBoxLayout(row);
@@ -526,7 +529,9 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
         body->setToolTip(i18n("This block was deleted. Its replies still resolve against it."));
         row->setProperty("deletedBlock", true);
     } else {
-        body->setText(block.body);
+        body->setText(block.unsupportedBody.isEmpty()
+                          ? block.body
+                          : i18n("Unsupported document content"));
     }
 
     author->installEventFilter(this);
@@ -536,6 +541,45 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
         rowLayout->addWidget(formattedBody, 1);
     else
         rowLayout->addWidget(body, 1);
+
+    if (block.checklist && block.unsupportedBody.isEmpty() && !block.deleted) {
+        auto *checklist = new QWidget(row);
+        checklist->setObjectName(QStringLiteral("checklistGadget"));
+        auto *checklistLayout = new QVBoxLayout(checklist);
+        checklistLayout->setContentsMargins(0, 0, 0, 0);
+        auto *label = new QLabel(block.checklist->label, checklist);
+        label->setObjectName(QStringLiteral("checklistLabel"));
+        label->setTextFormat(Qt::PlainText);
+        label->setWordWrap(true);
+        checklistLayout->addWidget(label);
+        for (const ChecklistItem &item : block.checklist->items) {
+            auto *itemRow = new QWidget(checklist);
+            auto *itemLayout = new QHBoxLayout(itemRow);
+            itemLayout->setContentsMargins(0, 0, 0, 0);
+            auto *check = new QCheckBox(itemRow);
+            check->setObjectName(QStringLiteral("checklistItem"));
+            check->setProperty("itemId", item.id);
+            check->setAccessibleName(item.text);
+            check->setChecked(item.checked);
+            check->setEnabled(!m_readOnly && m_canWrite);
+            connect(check, &QCheckBox::toggled, this,
+                    [this, blockId = block.id, itemId = item.id](bool checked) {
+                QTimer::singleShot(0, this, [this, blockId, itemId, checked] {
+                    Q_EMIT checklistItemToggled(blockId, itemId, checked);
+                });
+            });
+            auto *itemLabel = new QLabel(item.text, itemRow);
+            itemLabel->setObjectName(QStringLiteral("checklistItemLabel"));
+            itemLabel->setTextFormat(Qt::PlainText);
+            itemLabel->setWordWrap(true);
+            itemLayout->addWidget(check, 0, Qt::AlignTop);
+            itemLayout->addWidget(itemLabel, 1);
+            checklistLayout->addWidget(itemRow);
+        }
+        rowLayout->addWidget(checklist, 1);
+    }
+    if (!block.unsupportedBody.isEmpty())
+        body->setToolTip(i18n("This content is preserved but this client does not support its format."));
 
     for (const AttachmentReference &attachment : block.attachments) {
         auto *attachmentLabel = new QLabel(row);
@@ -642,7 +686,8 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     m_rows.insert(block.id.value, row);
     m_rendered.append(
         RenderedBlock{block.id, participantLocalPart(block.author.address), block.body, block.deleted, depth,
-                      block.formattedRuns, block.attachments});
+                          block.formattedRuns, block.attachments, block.checklist,
+                          !block.unsupportedBody.isEmpty()});
     updateDraftLabel(block.id.value);
 }
 
@@ -700,6 +745,21 @@ QString ConversationBody::renderedDraftsFor(const BlockId &block) const
 {
     const QLabel *label = m_draftLabels.value(block.value, nullptr);
     return label ? label->text() : QString();
+}
+
+void ConversationBody::setChecklistItemChecked(const BlockId &block, const QString &itemId,
+                                                bool checked)
+{
+    QWidget *row = m_rows.value(block.value, nullptr);
+    if (!row)
+        return;
+    for (QCheckBox *item : row->findChildren<QCheckBox *>(QStringLiteral("checklistItem"))) {
+        if (item->property("itemId").toString() != itemId)
+            continue;
+        const QSignalBlocker blocker(item);
+        item->setChecked(checked);
+        return;
+    }
 }
 
 QPushButton *ConversationBody::deleteButtonFor(const BlockId &block) const
@@ -816,6 +876,8 @@ void ConversationBody::setReadOnly(bool readOnly)
     if (m_readOnly == readOnly)
         return;
     m_readOnly = readOnly;
+    for (QCheckBox *item : findChildren<QCheckBox *>(QStringLiteral("checklistItem")))
+        item->setEnabled(!m_readOnly && m_canWrite);
 
     if (readOnly) {
         // Any editor open is closed rather than left usable: an editor whose editor the pane has
@@ -840,6 +902,19 @@ void ConversationBody::setReadOnly(bool readOnly)
     }
 }
 
+void ConversationBody::setCanWrite(bool canWrite)
+{
+    m_canWrite = canWrite;
+    for (QCheckBox *item : findChildren<QCheckBox *>(QStringLiteral("checklistItem")))
+        item->setEnabled(m_canWrite && !m_readOnly);
+}
+
+void ConversationBody::setChecklistItemsEnabled(bool enabled)
+{
+    for (QCheckBox *item : findChildren<QCheckBox *>(QStringLiteral("checklistItem")))
+        item->setEnabled(enabled && m_canWrite && !m_readOnly);
+}
+
 bool ConversationBody::startEditing(const BlockId &block)
 {
     if (m_readOnly)
@@ -855,7 +930,7 @@ bool ConversationBody::startEditing(const BlockId &block)
 
     const auto entry = std::find_if(m_rendered.cbegin(), m_rendered.cend(),
                                     [&block](const RenderedBlock &row) { return row.id == block; });
-    if (entry == m_rendered.cend())
+    if (entry == m_rendered.cend() || entry->unsupported)
         return false;
 
     // §4.6 refuses `replace_body` on a deleted block, so the affordance is not offered
@@ -1186,7 +1261,7 @@ bool ConversationBody::eventFilter(QObject *watched, QEvent *event)
             const BlockId block{id};
             const auto entry = std::find_if(m_rendered.cbegin(), m_rendered.cend(),
                                             [&block](const RenderedBlock &row) { return row.id == block; });
-            if (entry != m_rendered.cend() && !entry->deleted)
+            if (entry != m_rendered.cend() && !entry->deleted && !entry->unsupported)
                 Q_EMIT blockActivated(block);
         }
         return QWidget::eventFilter(watched, event);

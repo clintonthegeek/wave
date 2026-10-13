@@ -366,6 +366,22 @@ struct InlineFormatRun
     friend bool operator==(const InlineFormatRun &, const InlineFormatRun &) = default;
 };
 
+/// Declarative checklist state carried by the registered checklist/v1 body node.
+struct ChecklistItem
+{
+    QString id;
+    QString text;
+    bool checked = false;
+    friend bool operator==(const ChecklistItem &, const ChecklistItem &) = default;
+};
+
+struct ChecklistData
+{
+    QString label;
+    QList<ChecklistItem> items;
+    friend bool operator==(const ChecklistData &, const ChecklistData &) = default;
+};
+
 QString blockKindId(BlockAttrs::Kind kind);
 
 // ---------------------------------------------------------------------------

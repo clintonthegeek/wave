@@ -3314,3 +3314,21 @@ The existing reconnect test intentionally supplies the same actor with an empty
 password before restarting the host. Preserving the token for the same actor
 and clearing it on actor change restored that contract. All 23 dev CTest targets
 and the release build pass; T-804 is next.
+
+## 2026-10-13 — T-804 keeps gadgets declarative and revision checked
+
+The first gadget is a single registered `checklist/v1` node in the existing
+typed block format. The host validates exact fields, Unicode scalar limits,
+stable item ids and item counts; a native checkbox submits the complete typed
+body through the existing `block.replace_body` revision check. No script or
+HTML enters the log. Unknown historical nodes retain their original body string
+and render as unsupported plain text with body editing disabled, while the host
+rejects attempts to write an unsupported type or version.
+
+The two-client gate found that adding a raw canonical-body field to every
+`BlockSummary` changed equality for ordinary text snapshots even though their
+visible state had not changed. `StoreConversationSource` now supplies that field
+only for checklist editing and unsupported fallback. `tst_gadgets` verifies
+member parity, the stale-revision rollback, restart and historical replay, and
+non-member denial at both socket and source boundaries. All 24 dev tests and the
+release build pass; T-805 is next.
