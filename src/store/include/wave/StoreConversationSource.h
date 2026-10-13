@@ -6,6 +6,7 @@
 
 #include <QObject>
 #include <QSqlDatabase>
+#include <QHash>
 #include <QString>
 
 namespace Wave
@@ -126,6 +127,8 @@ public:
     ///
     /// `upTo` past `visible_seq` yields the head, not a disclosure.
     std::optional<ConversationView> conversation(const ConversationId &id, Seq upTo) const override;
+    std::optional<SemanticEventResult> nextSemanticEvent(
+        const ConversationId &id, Seq after, SemanticEventKind kind) const override;
 
     /// `ConversationSource::markRead`, advancing §6's cursor to the conversation's
     /// current high-water mark. A SQL failure returns false and leaves the stored
@@ -178,6 +181,7 @@ private:
     LocalStore &m_local;
     Actor m_actor;
     mutable QString m_error;
+    mutable QHash<QString, QPair<Seq, QList<QPair<Seq, SemanticEventKind>>>> m_semanticIndex;
 };
 
 } // namespace Wave

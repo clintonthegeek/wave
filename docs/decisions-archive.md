@@ -3332,3 +3332,15 @@ only for checklist editing and unsupported fallback. `tst_gadgets` verifies
 member parity, the stale-revision rollback, restart and historical replay, and
 non-member denial at both socket and source boundaries. All 24 dev tests and the
 release build pass; T-805 is next.
+
+## 2026-10-13 — T-805 semantic playback is an authorized derived read
+
+Semantic navigation now lives behind `ConversationSource`. The store builds
+and caches a disposable event-kind index only after verifying canonical
+history; it checks current membership before returning a target or head, and
+rebuilds when the log advances or a source restarts. Each UI action routes its
+sequence through the ordinary historical view, leaving replay as the single
+renderer. Parent and private-child histories are queried independently, and
+revocation prevents even the head from being returned. The store-backed gate
+also drives all three playback controls. All 25 dev CTest targets and the
+release build passed; the coordinated Stage-8 demo gate remains.

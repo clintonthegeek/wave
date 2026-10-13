@@ -913,10 +913,14 @@ reclamation or offline outgoing queue is claimed by this gate.
   [ADR 0020](docs/adr/0020-stage8-typed-extension-boundaries.md), and the
   [T-804 plan](docs/plans/2026-10-13-t804-gadgets.md). Evidence: all 24 dev
   CTest targets and the release build pass.
-- [ ] **T-805 — Semantic playback.**
-  "Next edit", "next contribution", "next participant change".
-  *Done when:* each control lands on the next authorized matching event and
-  the historical document matches ordinary playback at that sequence.
+- [x] **T-805 — Semantic playback.** **Done 2026-10-13.**
+  `ConversationSource` finds the next authorized edit, contribution or
+  participant change; the shell exposes all three actions and renders each
+  result through ordinary historical playback. `tst_semantic_playback` covers
+  head fallback, replay equality, index rebuild, private-child ACL separation,
+  revocation and control signals. See [ADR 0025](docs/adr/0025-semantic-playback-read-seam.md)
+  and the [T-805 plan](docs/plans/2026-10-13-t805-semantic-playback.md).
+  Evidence: all 25 dev CTest targets and the release build pass.
 
 ---
 

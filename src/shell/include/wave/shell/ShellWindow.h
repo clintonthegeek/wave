@@ -137,6 +137,7 @@ private:
     /// sequence and hands it to the pane. The window is the one holding a source, so this is where
     /// the fetch belongs — the pane emits the sequence and nothing else.
     void onPlaybackPositionRequested(const Wave::Seq &seq);
+    void onSemanticEventRequested(Wave::SemanticEventKind kind, const Wave::Seq &after);
 
     void onConversationActivated(const ConversationId &conversation);
     void onSourceChanged();

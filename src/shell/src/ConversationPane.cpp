@@ -184,6 +184,8 @@ void ConversationPane::buildUi()
     m_playback->setObjectName(QStringLiteral("conversationPlayback"));
     connect(m_playback, &PlaybackBar::positionRequested, this,
             &ConversationPane::playbackPositionRequested);
+    connect(m_playback, &PlaybackBar::semanticEventRequested, this,
+            &ConversationPane::semanticEventRequested);
     openLayout->addWidget(m_playback);
     m_playback->show();
     openLayout->addSpacing(8);

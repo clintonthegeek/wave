@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–7 passed, T-704/T-706 recovery gates and T-801–T-804 are complete; Stage 8 remains behind the coordinated protocol-3 boundary. Next: T-805, semantic playback; T-707 remains dormant unless strategy changes.
+Stages 0–7 passed; T-704/T-706 and T-801–T-805 are complete. Stage 8 now needs its coordinated demo gate before the protocol-3 release; T-707 remains dormant unless strategy changes.
 
 ## Boundaries that govern the next work
 

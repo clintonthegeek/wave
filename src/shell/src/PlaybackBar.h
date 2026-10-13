@@ -83,11 +83,15 @@ public:
     /// The scrubber, exposed so a test drives *it* rather than synthesising a drag. A scrub is a
     /// value, not a gesture, and testing the gesture would be testing Qt.
     QSlider *slider() const { return m_slider; }
+    QPushButton *nextEditButton() const { return m_nextEdit; }
+    QPushButton *nextContributionButton() const { return m_nextContribution; }
+    QPushButton *nextParticipantChangeButton() const { return m_nextParticipantChange; }
 
 Q_SIGNALS:
     /// The reader scrubbed to `seq`, or Play advanced to it. One signal for both: they are the
     /// same request, and the receiver has no reason to know which produced it.
     void positionRequested(const Wave::Seq &seq);
+    void semanticEventRequested(Wave::SemanticEventKind kind, const Wave::Seq &after);
 
 private:
     /// Advances one sequence and asks for the next view, or stops at the head.
@@ -100,6 +104,9 @@ private:
 
     QPushButton *m_play = nullptr;
     QPushButton *m_pause = nullptr;
+    QPushButton *m_nextEdit = nullptr;
+    QPushButton *m_nextContribution = nullptr;
+    QPushButton *m_nextParticipantChange = nullptr;
     QSlider *m_slider = nullptr;
     QLabel *m_label = nullptr;
     QTimer *m_timer = nullptr;

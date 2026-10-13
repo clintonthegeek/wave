@@ -46,6 +46,31 @@ PlaybackBar::PlaybackBar(QWidget *parent)
     layout->addWidget(m_pause, 0);
     m_pause->hide(); // Shown while playing; the other two are shown here on purpose.
 
+    const auto addSemanticButton = [this, layout](const QString &name, const QString &accessibleName,
+                                                   const QString &icon, const QString &tooltip,
+                                                   SemanticEventKind kind) {
+        auto *button = new QPushButton(this);
+        button->setObjectName(name);
+        button->setAccessibleName(accessibleName);
+        button->setIcon(QIcon::fromTheme(icon));
+        button->setToolTip(tooltip);
+        button->setFixedWidth(30);
+        connect(button, &QPushButton::clicked, this,
+                [this, kind] { Q_EMIT semanticEventRequested(kind, position()); });
+        layout->addWidget(button, 0);
+        return button;
+    };
+    m_nextEdit = addSemanticButton(QStringLiteral("playbackNextEditButton"), i18n("Next edit"),
+                                   QStringLiteral("edit-rename"), i18n("Go to the next edit."),
+                                   SemanticEventKind::Edit);
+    m_nextContribution = addSemanticButton(
+        QStringLiteral("playbackNextContributionButton"), i18n("Next contribution"),
+        QStringLiteral("list-add"), i18n("Go to the next contribution."), SemanticEventKind::Contribution);
+    m_nextParticipantChange = addSemanticButton(
+        QStringLiteral("playbackNextParticipantChangeButton"), i18n("Next participant change"),
+        QStringLiteral("system-users"), i18n("Go to the next participant change."),
+        SemanticEventKind::ParticipantChange);
+
     // Zero is "before anything happened" — a legitimate position, not an off state. The slider's
     // minimum is therefore 0 and not 1, because §4.1's `conversation.create` is event 1 and
     // scrubbing to it should show the conversation with no content rather than snap to it.

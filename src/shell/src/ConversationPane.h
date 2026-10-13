@@ -306,6 +306,7 @@ Q_SIGNALS:
     /// Signal rather than a slot, so nothing inside the widget can answer it: the pane is not
     /// allowed to decide what a sequence renders to, because that decision needs the events.
     void playbackPositionRequested(const Wave::Seq &seq);
+    void semanticEventRequested(Wave::SemanticEventKind kind, const Wave::Seq &after);
 
     /// The user followed a private child link from the parent. The window asks
     /// `ConversationSource` for the current authorized view before opening it.

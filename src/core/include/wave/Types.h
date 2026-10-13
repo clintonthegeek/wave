@@ -58,6 +58,18 @@ struct RevisionTag {};
 using Seq = Counter<SeqTag>;
 inline constexpr Seq NoSeq{0};
 
+/// Read-only semantic navigation categories over accepted conversation events.
+enum class SemanticEventKind : std::uint8_t { Edit, Contribution, ParticipantChange };
+
+/// The authorized ceiling and optional next matching event. A missing outer
+/// optional means the conversation is not readable; an empty `match` means the
+/// reader is already at the last matching event.
+struct SemanticEventResult
+{
+    Seq authorizedHead;
+    std::optional<Seq> match;
+};
+
 /// The per-block counter, incremented by each body replacement. This is the
 /// conflict-detection unit and it is deliberately *not* `Seq`: a move changes
 /// structure and does not increment it, so an unrelated concurrent body edit

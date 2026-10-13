@@ -123,6 +123,8 @@ void MainWindow::buildUi()
     // reaching past the seam; this is the same gesture with the fetch on this side of it.
     connect(m_conversation, &ConversationPane::playbackPositionRequested,
             this, &MainWindow::onPlaybackPositionRequested);
+    connect(m_conversation, &ConversationPane::semanticEventRequested,
+            this, &MainWindow::onSemanticEventRequested);
     connect(m_conversation, &ConversationPane::subConversationRequested,
             this, &MainWindow::onConversationActivated);
 
@@ -284,6 +286,16 @@ void MainWindow::onPlaybackPositionRequested(const Seq &seq)
     // and the head go through the same code — which is what makes "the same document, earlier"
     // true rather than merely intended.
     m_conversation->setConversation(view);
+}
+
+void MainWindow::onSemanticEventRequested(SemanticEventKind kind, const Seq &after)
+{
+    if (!m_source || !m_open)
+        return;
+    const auto result = m_source->nextSemanticEvent(*m_open, after, kind);
+    if (!result)
+        return;
+    onPlaybackPositionRequested(result->match.value_or(result->authorizedHead));
 }
 
 void MainWindow::onDoneRequested(const ConversationId &conversation)

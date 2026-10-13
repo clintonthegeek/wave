@@ -345,6 +345,17 @@ public:
         return conversation(id);
     }
 
+    /// Find the next event of `kind` after `after`, bounded by current access.
+    /// Sources without history return no result.
+    virtual std::optional<SemanticEventResult> nextSemanticEvent(
+        const ConversationId &id, Seq after, SemanticEventKind kind) const
+    {
+        Q_UNUSED(id)
+        Q_UNUSED(after)
+        Q_UNUSED(kind)
+        return std::nullopt;
+    }
+
     /// §6: records that this user has read `conversation` up to what they can see.
     ///
     /// On this interface, beside the reads, and not as a separate "read state"

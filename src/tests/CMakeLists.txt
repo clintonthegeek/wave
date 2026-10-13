@@ -74,6 +74,12 @@ target_link_libraries(tst_store_source PRIVATE Wave::Store Qt6::Sql Qt6::Test)
 add_test(NAME tst_store_source COMMAND tst_store_source)
 set_tests_properties(tst_store_source PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(tst_semantic_playback tst_semantic_playback.cpp)
+target_link_libraries(tst_semantic_playback PRIVATE Wave::Store Wave::Shell Qt6::Sql Qt6::Widgets Qt6::Test KF6::I18n)
+target_include_directories(tst_semantic_playback PRIVATE ${CMAKE_SOURCE_DIR}/src/shell/src)
+add_test(NAME tst_semantic_playback COMMAND tst_semantic_playback)
+set_tests_properties(tst_semantic_playback PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_test(NAME tst_seam_guard
     COMMAND ${CMAKE_COMMAND}
         -DSOURCE_HEADERS=${CMAKE_SOURCE_DIR}/src/core/include

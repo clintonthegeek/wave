@@ -1046,6 +1046,51 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
     return view;
 }
 
+std::optional<SemanticEventResult> StoreConversationSource::nextSemanticEvent(
+    const ConversationId &id, Seq after, SemanticEventKind kind) const
+{
+    // Check current access before reading or returning even the authorized head.
+    const auto visible = visibleSeqFor(id);
+    if (!visible) {
+        m_error.clear();
+        return std::nullopt;
+    }
+    m_error.clear();
+
+    const Seq head = m_store.committedSeq(id);
+    auto indexed = m_semanticIndex.constFind(id.value);
+    if (indexed == m_semanticIndex.cend() || indexed->first != head) {
+        // The index is derived data. Rebuild only from a verified canonical log;
+        // a questionable or undecodable history yields no semantic answer.
+        if (m_store.historyBreakpoint(id)) {
+            m_error = QStringLiteral("cannot build semantic index from unverifiable history");
+            return std::nullopt;
+        }
+        QList<QPair<Seq, SemanticEventKind>> entries;
+        for (const Event &event : m_store.eventsUpTo(id, head)) {
+            std::optional<SemanticEventKind> eventKind;
+            if (std::holds_alternative<ReplaceBody>(event.operation)
+                || std::holds_alternative<ApplyDelta>(event.operation))
+                eventKind = SemanticEventKind::Edit;
+            else if (std::holds_alternative<InsertBlock>(event.operation))
+                eventKind = SemanticEventKind::Contribution;
+            else if (std::holds_alternative<AddParticipant>(event.operation)
+                     || std::holds_alternative<RemoveParticipant>(event.operation))
+                eventKind = SemanticEventKind::ParticipantChange;
+            if (eventKind)
+                entries.append(qMakePair(event.seq, *eventKind));
+        }
+        m_semanticIndex.insert(id.value, qMakePair(head, entries));
+        indexed = m_semanticIndex.constFind(id.value);
+    }
+
+    for (const auto &entry : indexed->second) {
+        if (entry.first > after && entry.first <= *visible && entry.second == kind)
+            return SemanticEventResult{*visible, entry.first};
+    }
+    return SemanticEventResult{*visible, std::nullopt};
+}
+
 std::optional<int> StoreConversationSource::pendingOperationCount() const
 {
     if (m_actor.isNull())
