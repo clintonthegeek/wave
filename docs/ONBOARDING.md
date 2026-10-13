@@ -37,13 +37,19 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-Stages 0–5 passed. T-403 through T-410 and T-500 through T-505 are complete.
+Stages 0–6 passed. T-403 through T-410, T-500 through T-505, and T-600 through
+T-603 are complete.
 The app/server require protocol 2 and the pinned CollabText-backed `Document`.
 T-600 binds private-object lifecycle, T-601 passes the child ACL wire gate,
 T-602 renders links only where both independent ACLs authorize the actor, and
 T-603 proves participant-set divergence across reconnect and playback. Stage 6
-passed. **Next is T-700**, specifying federation authority and provider
-catch-up. The exact gates are indexed
+passed. T-700 binds the home authority, provider trust, provider service vs
+XMPP roles, contiguous replica frontier, revocation and private-object rules;
+read [spec 0004](specs/0004-provider-federation.md) and [ADR 0019](adr/0019-provider-authority-and-xmpp-data-boundary.md).
+**Next is T-703**, XMPP identity, discovery, presence and invitations. T-702
+bound the local socket endpoint to its canonical home domain; provider-to-provider
+forwarding remains T-705.
+The exact gates are indexed
 in [current state](PROJECT-STATE.md), the [task queue](../TASKLIST.md)
 and the [stage-4 plan](plans/2026-10-10-t406-collabtext-integration.md).
 The [stage-3 plan](plans/2026-10-10-stage3-live-typing.md) records the completed
@@ -114,7 +120,8 @@ specs for most tasks.
 widgets:
 
 - **`WaveTransport`** — how operations travel. `LocalTransport` (stage 1),
-  `WebSocketTransport` (2), `XmppTransport` (7).
+  `WebSocketTransport` (2). Stage 7 adds authenticated provider service routing;
+  XMPP supplies identity, discovery, invitations and invalidation (ADR 0019).
 - **`Document`** — block content and within-block anchor resolution.
   `WholeDocumentDocument` (1–3), a CRDT later (4).
 - **`FederationAdapter`** — provider-to-provider. A no-op until stage 7.

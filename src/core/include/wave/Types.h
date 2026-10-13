@@ -71,8 +71,9 @@ inline constexpr Revision FirstRevision{1};
 // Addresses
 // ---------------------------------------------------------------------------
 
-/// A provider: the domain part of an actor address. Exactly one host is
-/// authoritative for a conversation at every stage (§1).
+/// A provider: the canonical lowercase IDNA A-label DNS domain of an actor
+/// address. Exactly one host is authoritative for a conversation at every
+/// stage (§1, spec 0004). Use `canonicalProviderDomain` for user/config input.
 struct Host
 {
     QString domain;
@@ -80,6 +81,12 @@ struct Host
     bool isNull() const { return domain.isEmpty(); }
     friend bool operator==(const Host &, const Host &) = default;
 };
+
+/// Converts a provider DNS domain to its persisted form: lowercase IDNA
+/// A-labels, with no trailing dot or IP literal. Empty means invalid. Kept in
+/// Wave::Core so writers can form canonical conversation ids without depending
+/// on the store's event validator.
+std::optional<QString> canonicalProviderDomain(const QString &domain);
 
 /// An addressable participant, `<username>@<host>` in Wave's address shape.
 /// Becomes a JID at stage 7 (ADR 0002), which is why nothing above

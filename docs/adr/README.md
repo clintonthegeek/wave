@@ -7,7 +7,7 @@ advice.** If your change contradicts one, stop and follow the
 | # | Title | Status |
 |---|---|---|
 | [0001](0001-collapse-wave-wavelet-split.md) | Collapse the wave/wavelet split at stage 0 | accepted |
-| [0002](0002-federation-substrate-xmpp.md) | Federation substrate: XMPP, not Matrix, not MUC | accepted |
+| [0002](0002-federation-substrate-xmpp.md) | Federation substrate: XMPP, not Matrix, not MUC | accepted; `XmppTransport` consequence partly superseded by 0019 |
 | [0003](0003-crdt-not-ot.md) | CRDT at stage 4, not operational transformation | **superseded by 0004** |
 | [0004](0004-crdt-engine-gated-not-chosen.md) | CRDT engine is gated, not chosen; collabtext pending named fixes | **superseded by 0005** |
 | [0005](0005-crdt-alternatives-rejected.md) | CRDT alternatives rejected; the gate itself needs revisiting | accepted |
@@ -24,6 +24,7 @@ advice.** If your change contradicts one, stop and follow the
 | [0016](0016-offline-queue-and-snapshot-frontier.md) | Offline queue and accepted snapshot frontier | accepted |
 | [0017](0017-durable-queue-progress-and-reconnect.md) | Durable queue progress and reconnect | accepted |
 | [0018](0018-private-subconversations-are-independent-acl-scopes.md) | Private sub-conversations are independent ACL scopes | accepted |
+| [0019](0019-provider-authority-and-xmpp-data-boundary.md) | One home authority; XMPP is control and invalidation | accepted |
 
 ## How to write one
 

@@ -1028,26 +1028,6 @@ bool isLowerHex(QStringView text)
     return true;
 }
 
-bool isHostName(QStringView host)
-{
-    // The spec never defines this. What is defined is that there is exactly one
-    // authoritative host per conversation and that it is fixed at creation
-    // (§1, §1.1), so what a validator can honestly enforce is "non-empty, no
-    // `@`, no whitespace, and at least one dot". Whether that is the right
-    // grammar for a provider domain is a stage-7 question, and a validator that
-    // guessed a full RFC 1035 rule would be a compatibility obligation nobody
-    // agreed to.
-    if (host.isEmpty() || !host.contains(u'.')) {
-        return false;
-    }
-    for (const QChar c : host) {
-        if (c == u'@' || c.isSpace()) {
-            return false;
-        }
-    }
-    return true;
-}
-
 } // namespace
 
 bool isWellFormed(const ConversationId &id)
@@ -1056,7 +1036,8 @@ bool isWellFormed(const ConversationId &id)
     if (at != 32) {
         return false;
     }
-    return isLowerHex(QStringView{id.value}.left(32)) && isHostName(QStringView{id.value}.mid(33));
+    const auto domain = canonicalProviderDomain(id.value.mid(33));
+    return isLowerHex(QStringView{id.value}.left(32)) && domain && *domain == id.value.mid(33);
 }
 
 bool isWellFormed(const BlockId &id)
@@ -1098,12 +1079,15 @@ bool isWellFormed(const Actor &actor)
     if (actor.address.indexOf(u'@', at + 1) >= 0) {
         return false;
     }
-    return isHostName(QStringView{actor.address}.mid(at + 1));
+    const QString domain = actor.address.mid(at + 1);
+    const auto canonicalDomain = canonicalProviderDomain(domain);
+    return canonicalDomain && *canonicalDomain == domain;
 }
 
 bool isWellFormed(const Host &host)
 {
-    return isHostName(host.domain);
+    const auto canonicalDomain = canonicalProviderDomain(host.domain);
+    return canonicalDomain && *canonicalDomain == host.domain;
 }
 
 } // namespace Canonical

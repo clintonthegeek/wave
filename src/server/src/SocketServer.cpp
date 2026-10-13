@@ -26,12 +26,15 @@ std::optional<int> selectProtocol(const Wire::Hello::Offer &offer)
 }
 
 SocketServer::SocketServer(EventStore &store, UserStore &users, LocalTransport &transport,
-                           QObject *parent)
+                           QString homeDomain, QObject *parent)
     : QObject(parent)
     , m_store(store)
     , m_users(users)
     , m_transport(transport)
+    , m_homeDomain(std::move(homeDomain))
 {
+    if (const auto canonical = canonicalProviderDomain(m_homeDomain))
+        m_homeDomain = *canonical;
     m_transport.setActor(Actor{});
     connect(&m_transport, &WaveTransport::batchResolved, this, &SocketServer::onBatchResolved);
     m_draftTimer.setSingleShot(true);
@@ -50,6 +53,16 @@ SocketServer::~SocketServer()
 
 std::optional<Failed> SocketServer::listen(quint16 port, quint16 *boundPort)
 {
+    const auto canonicalHome = canonicalProviderDomain(m_homeDomain);
+    if (!canonicalHome) {
+        return Failed{QStringLiteral("configured provider domain is invalid"), false};
+    }
+    for (const ConversationId &conversation : m_store.conversations()) {
+        if (!isHomeConversation(conversation)) {
+            return Failed{QStringLiteral("event store contains a conversation for another provider"), false};
+        }
+    }
+
     auto *server = new QWebSocketServer(QStringLiteral("wave"), QWebSocketServer::NonSecureMode, this);
     if (!server->listen(QHostAddress::LocalHost, port)) {
         const QString reason = QStringLiteral("cannot listen on port %1: %2")
@@ -212,6 +225,10 @@ void SocketServer::handleHello(Peer &peer, const Wire::Hello &hello)
         sendRefusal(peer, QStringLiteral("login failed for %1").arg(hello.user.address));
         return;
     }
+    if (!isLocalActor(session->user)) {
+        sendRefusal(peer, QStringLiteral("actor is not owned by this provider"));
+        return;
+    }
     const auto selected = selectProtocol(hello.offer);
     if (!selected.has_value()) {
         send(peer, Wire::UnsupportedVersionFrame{kSupportedProtocols});
@@ -236,6 +253,10 @@ void SocketServer::handleAuth(Peer &peer, const Wire::Auth &auth)
         sendRefusal(peer, QStringLiteral("token rejected"));
         return;
     }
+    if (!isLocalActor(session->user)) {
+        sendRefusal(peer, QStringLiteral("actor is not owned by this provider"));
+        return;
+    }
     peer.actor = session->user;
     peer.protocolVersion = *selected;
     // The validated bearer token gets a fresh expiry without asking the user to
@@ -247,6 +268,10 @@ void SocketServer::handleAuth(Peer &peer, const Wire::Auth &auth)
 
 void SocketServer::handleSubmit(Peer &peer, const Wire::Submit &submit)
 {
+    if (!isHomeConversation(submit.conversation)) {
+        sendRefusal(peer, QStringLiteral("conversation belongs to another provider"));
+        return;
+    }
     // The stated content hash is **not** trusted. §7.1's dedupe rests on the hash being the
     // operations' content, and a peer that could assert any hash would make every retry a new
     // batch. So it is recomputed here and a disagreement is a refusal.
@@ -317,6 +342,10 @@ void SocketServer::onBatchResolved(const ConversationId &conversation, const QSt
 
 void SocketServer::handleRequest(Peer &peer, const Wire::Request &request)
 {
+    if (!isHomeConversation(request.conversation)) {
+        sendRefusal(peer, QStringLiteral("conversation belongs to another provider"));
+        return;
+    }
     // Before the history check. A mismatch frame carries the host's hash, and a
     // non-member who quoted one would otherwise learn that the conversation exists
     // and where its chain stands. §7.3: the refusal is the whole answer.
@@ -377,6 +406,10 @@ void SocketServer::announceMembership(Peer &peer)
 
 void SocketServer::handleSubscribe(Peer &peer, const Wire::Subscribe &subscribe)
 {
+    if (!isHomeConversation(subscribe.conversation)) {
+        sendRefusal(peer, QStringLiteral("conversation belongs to another provider"));
+        return;
+    }
     // One check for "not held" and "not a member". Both are `actorMayRead` false, and
     // both get the same refusal, so the wire cannot say which. A hosting-only check
     // was the disclosure: any authenticated peer could subscribe to any conversation
@@ -416,6 +449,10 @@ void SocketServer::handleSubscribe(Peer &peer, const Wire::Subscribe &subscribe)
 
 void SocketServer::handleUnsubscribe(Peer &peer, const ConversationId &conversation)
 {
+    if (!isHomeConversation(conversation)) {
+        sendRefusal(peer, QStringLiteral("conversation belongs to another provider"));
+        return;
+    }
     // The same check as subscribe. Unsubscribing from something this actor may not
     // read is still a read of the question "does this exist for me".
     if (!peer.actor.has_value() || !m_store.actorMayRead(conversation, *peer.actor)) {
@@ -427,6 +464,10 @@ void SocketServer::handleUnsubscribe(Peer &peer, const ConversationId &conversat
 
 void SocketServer::handlePublishDraft(Peer &peer, const Wire::PublishDraft &publish)
 {
+    if (!isHomeConversation(publish.draft.conversation)) {
+        sendRefusal(peer, QStringLiteral("conversation belongs to another provider"));
+        return;
+    }
     if (!peer.actor.has_value() || !m_store.actorMayRead(publish.draft.conversation, *peer.actor)) {
         sendRefusal(peer, QStringLiteral("draft a conversation this actor may not read"));
         return;
@@ -440,6 +481,10 @@ void SocketServer::handlePublishDraft(Peer &peer, const Wire::PublishDraft &publ
 
 void SocketServer::handleWithdrawDraft(Peer &peer, const Wire::WithdrawDraft &withdraw)
 {
+    if (!isHomeConversation(withdraw.conversation)) {
+        sendRefusal(peer, QStringLiteral("conversation belongs to another provider"));
+        return;
+    }
     if (!peer.actor.has_value() || !m_store.actorMayRead(withdraw.conversation, *peer.actor)) {
         sendRefusal(peer, QStringLiteral("draft a conversation this actor may not read"));
         return;
@@ -541,6 +586,19 @@ void SocketServer::armDraftTimer(qint64 nowMs)
         return;
     }
     m_draftTimer.start(static_cast<int>(qMax<qint64>(0, due - nowMs)));
+}
+
+bool SocketServer::isHomeConversation(const ConversationId &conversation) const
+{
+    return conversation.hostSuffix() == m_homeDomain;
+}
+
+bool SocketServer::isLocalActor(const Actor &actor) const
+{
+    const qsizetype at = actor.address.lastIndexOf(QLatin1Char('@'));
+    if (at <= 0 || at == actor.address.size() - 1)
+        return false;
+    return actor.address.mid(at + 1) == m_homeDomain;
 }
 
 void SocketServer::deliverToSubscribers(const ConversationId &conversation)

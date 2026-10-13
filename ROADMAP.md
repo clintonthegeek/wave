@@ -233,9 +233,11 @@ learns it needs a replica; Bob's provider submits operations to the home
 provider, which validates, incorporates and distributes.
 
 XMPP supplies identity, discovery, presence, invitations and provider-to-provider
-routing. The first distributed release uses XMPP messages only as **invalidation
-notices** — conversation id and version — after which the receiver asks the wave
-service for events past the version it holds. See `docs/adr/0002-federation-substrate-xmpp.md`.
+routing. The provider service carries submissions and history over authenticated
+service connections; XMPP carries targeted invitation notices and lossy
+**invalidation notices** — conversation id and version — after which the receiver
+asks the wave service for events past its verified frontier. See ADRs 0002 and
+0019 and the binding [provider federation spec](docs/specs/0004-provider-federation.md).
 
 **Gate:** two independently-run providers, one user on each, one shared
 conversation.

@@ -3124,3 +3124,40 @@ text at the head or in historical parent playback. Playback remains a local
 source read. Search is deferred to T-802 because the product has no search route
 or index yet. The full dev suite passed 17/17, release configure/build passed,
 and `git diff --check` passed; Stage 6 is complete.
+
+## 2026-10-13 — T-700 provider authority and catch-up
+
+Stage 7 now has a binding boundary before provider implementation. One home
+owns each canonical `<random-id>@<provider-domain>` conversation, membership,
+sequence, accepted bytes and idempotency receipts. Provider replicas are
+complete verified caches; actor-facing reads retain ACL-filtered gap semantics.
+This distinction prevents a replica from claiming a verified prefix after
+silently skipping an event.
+
+XMPP remains useful for domain identity, service discovery, targeted committed
+invitation notices and lossy invalidation, but it is not the history or
+submission protocol. ADR 0002's old `XmppTransport` consequence blurred that
+boundary, so ADR 0019 supersedes that consequence and keeps the rest of ADR 0002,
+including the XMPP choice and MUC rejection. XEP-0060's transient payloadless
+notification form has no item ID, so the preferred version hint uses a bounded
+persistent notification-only node with version as item ID; if a service cannot
+provide that, a direct two-field invalidation is permitted.
+
+There is no Wave install base or retained deployment data. T-701 therefore
+starts with canonical host-qualified IDs and carries no old local-ID migration
+or fallback resolver. The new provider spec and fixture cover invitation,
+trust, revocation, uncertainty, catch-up, mismatch, gaps and private-object
+isolation for T-701–T-706.
+
+## 2026-10-13 — T-702 local home authority
+
+The socket server now has one configured canonical home domain, selected by
+`WAVE_HOST` (development default `waves.local`). It refuses to start on a log
+containing foreign-home conversations, refuses sessions for actors outside its
+own domain, and checks the home before looking up any requested conversation
+or processing a submission/draft. The foreign-create regression proves no
+foreign object is persisted; a foreign history request gets the same constant
+refusal, and a mismatched store cannot be bound to another home. Provider-level
+authenticated forwarding and canonical remote event responses remain T-705,
+where that route exists. Focused authority test and full dev CTest (17/17),
+release configure/build and `git diff --check` passed.

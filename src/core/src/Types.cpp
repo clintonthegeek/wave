@@ -1,8 +1,74 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "wave/Types.h"
 
+#include <QUrl>
+
 namespace Wave
 {
+
+std::optional<QString> canonicalProviderDomain(const QString &domain)
+{
+    if (domain.isEmpty() || domain.endsWith(QLatin1Char('.'))) {
+        return std::nullopt;
+    }
+    for (const QChar character : domain) {
+        if (character.isSpace() || character == QLatin1Char('@') || character == QLatin1Char('/')
+            || character == QLatin1Char('\\') || character == QLatin1Char(':')
+            || character == QLatin1Char('#') || character == QLatin1Char('?')
+            || character == QLatin1Char('[') || character == QLatin1Char(']')) {
+            return std::nullopt;
+        }
+    }
+
+    const QByteArray ace = QUrl::toAce(domain);
+    if (ace.isEmpty() || ace.size() > 253) {
+        return std::nullopt;
+    }
+    const QString canonical = QString::fromLatin1(ace).toLower();
+    if (canonical.endsWith(QLatin1Char('.')) || QUrl::fromAce(canonical.toLatin1()).isEmpty()
+        || QUrl::toAce(QUrl::fromAce(canonical.toLatin1())).toLower() != canonical.toLatin1()) {
+        return std::nullopt;
+    }
+
+    const QStringList labels = canonical.split(QLatin1Char('.'), Qt::KeepEmptyParts);
+    if (labels.size() < 2) {
+        return std::nullopt;
+    }
+    for (const QString &label : labels) {
+        if (label.isEmpty() || label.size() > 63 || label.startsWith(QLatin1Char('-'))
+            || label.endsWith(QLatin1Char('-'))) {
+            return std::nullopt;
+        }
+        for (const QChar character : label) {
+            const bool lower = character >= QLatin1Char('a') && character <= QLatin1Char('z');
+            const bool digit = character >= QLatin1Char('0') && character <= QLatin1Char('9');
+            if (!lower && !digit && character != QLatin1Char('-')) {
+                return std::nullopt;
+            }
+        }
+    }
+
+    // Numeric dotted quads are IP literals, not provider DNS identities.
+    if (labels.size() == 4) {
+        bool ipv4 = true;
+        for (const QString &label : labels) {
+            if (label.isEmpty() || label.size() > 3) {
+                ipv4 = false;
+                break;
+            }
+            bool ok = false;
+            const int octet = label.toInt(&ok);
+            if (!ok || octet > 255) {
+                ipv4 = false;
+                break;
+            }
+        }
+        if (ipv4) {
+            return std::nullopt;
+        }
+    }
+    return canonical;
+}
 
 QString roleId(Role role)
 {

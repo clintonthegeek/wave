@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–6 passed; T-403 through T-410, T-500–T-505 and T-600–T-603 are complete. Private child membership remains independent across live reads, reconnect and playback. **Current task: T-700**, specify federation authority and provider catch-up before implementing the first provider boundary.
+Stages 0–6 passed; T-403 through T-410, T-500–T-505 and T-600–T-603 are complete. T-700–T-702 bind canonical provider IDs and local home authority; `WAVE_HOST` selects the server's home, and foreign-home submissions/reads are refused. **Current task: T-703**, XMPP identity, discovery, presence and invitations.
 
 ## Boundaries that govern the next work
 

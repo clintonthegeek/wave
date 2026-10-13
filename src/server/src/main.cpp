@@ -97,6 +97,7 @@ void usage(QTextStream &out)
         << "  revoke <address>            revoke every session for a user\n"
         << "  listen [port]            accept WebSocket clients on 127.0.0.1 (port 0 picks one)\n\n"
         << "Data directory: $WAVE_SERVER_DATA, else the standard app data location.\n"
+        << "Provider domain: $WAVE_HOST, else waves.local.\n"
         << "The canonical log is wave.db in that directory. Credentials are server.db, beside it.\n";
 }
 
@@ -254,7 +255,8 @@ int main(int argc, char **argv)
         // here is what `SocketServer`'s constructor sets, and it is correct for a process that
         // has no identity of its own. The log stays this process's `EventStore`.
         Wave::LocalTransport transport(store);
-        Wave::Server::SocketServer sockets(store, users, transport);
+        const QString homeDomain = qEnvironmentVariable("WAVE_HOST", QStringLiteral("waves.local"));
+        Wave::Server::SocketServer sockets(store, users, transport, homeDomain);
         quint16 bound = 0;
         if (const auto failure = sockets.listen(requested, &bound)) {
             out << "cannot listen: " << failure->reason << "\n";

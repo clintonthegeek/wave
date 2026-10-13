@@ -1,0 +1,148 @@
+{
+  "fixture": "wave-provider-federation-v1",
+  "spec": "../0004-provider-federation.md",
+  "adr": "../../adr/0019-provider-authority-and-xmpp-data-boundary.md",
+  "purpose": "Normative provider authority, catch-up, retry, revocation, and private-object vectors for T-701 through T-706.",
+  "providers": {
+    "alpha": { "domain": "alpha.example", "role": "home", "trustedPeers": ["beta.example", "gamma.example"] },
+    "beta": { "domain": "beta.example", "role": "remote", "trustedPeers": ["alpha.example"] },
+    "gamma": { "domain": "gamma.example", "role": "remote", "trustedPeers": ["alpha.example"] },
+    "rogue": { "domain": "rogue.example", "role": "untrusted", "trustedPeers": [] }
+  },
+  "actors": {
+    "alice": { "bareJid": "alice@alpha.example", "provider": "alpha" },
+    "bob": { "bareJid": "bob@beta.example", "provider": "beta" },
+    "carol": { "bareJid": "carol@alpha.example", "provider": "alpha" },
+    "dave": { "bareJid": "dave@gamma.example", "provider": "gamma" },
+    "mallory": { "bareJid": "mallory@rogue.example", "provider": "rogue" }
+  },
+  "conversations": {
+    "parent": {
+      "id": "11111111111111111111111111111111@alpha.example",
+      "home": "alpha.example",
+      "members": ["alice", "bob", "carol", "dave"],
+      "canonicalEvents": [
+        { "seq": 1, "event": "conversation.create by alice" },
+        { "seq": 2, "event": "block.insert by alice" },
+        { "seq": 3, "event": "conversation.add_participant bob by alice" },
+        { "seq": 4, "event": "conversation.add_participant carol by alice" },
+        { "seq": 5, "event": "conversation.add_participant dave by alice" },
+        { "seq": 6, "event": "block.apply_delta by bob" }
+      ]
+    },
+    "child": {
+      "id": "22222222222222222222222222222222@alpha.example",
+      "home": "alpha.example",
+      "parent": "parent",
+      "members": ["alice", "bob"],
+      "canonicalEvents": [
+        { "seq": 1, "event": "conversation.create(anchor=parent:block-1) by alice" },
+        { "seq": 2, "event": "conversation.add_participant bob by alice" },
+        { "seq": 3, "event": "block.insert by bob" }
+      ]
+    }
+  },
+  "frontiers": {
+    "parent_seq_0": { "seq": 0, "historyHash": "H0" },
+    "parent_seq_6": { "seq": 6, "historyHash": "H6" },
+    "child_seq_0": { "seq": 0, "historyHash": "H0" },
+    "child_seq_3": { "seq": 3, "historyHash": "C3" }
+  },
+  "cases": [
+    {
+      "id": "T701-canonical-home-id",
+      "request": { "creator": "alice", "localProvider": "alpha", "randomHex": "33333333333333333333333333333333", "requestedHome": "alpha.example" },
+      "expect": { "conversationId": "33333333333333333333333333333333@alpha.example", "accepted": true }
+    },
+    {
+      "id": "T701-no-legacy-or-impersonation",
+      "requests": [
+        { "id": "local-only-id", "authenticatedProvider": "alpha.example", "action": "home-write" },
+        { "id": "11111111111111111111111111111111@alpha.example", "authenticatedProvider": "beta.example", "action": "create-or-append-as-home" },
+        { "id": "11111111111111111111111111111111@alpha.example", "authenticatedProvider": "alpha.example", "actor": "bob@beta.example", "action": "assert-local-user" }
+      ],
+      "expect": { "outcomes": ["refused", "refused", "refused"], "eventsAppended": 0, "detailsDisclosed": false }
+    },
+    {
+      "id": "T702-home-serializes-concurrent-submissions",
+      "requests": [
+        { "provider": "beta", "actor": "bob", "batchId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "operations": ["edit-A"] },
+        { "provider": "alpha", "actor": "alice", "batchId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "operations": ["edit-B"] }
+      ],
+      "expect": { "canonicalWriter": "alpha", "uniqueIncreasingSequences": true, "relayMayAssignSequence": false, "eventBytesFromHomeOnly": true }
+    },
+    {
+      "id": "T702-uncertain-batch-retry",
+      "request": { "provider": "beta", "actor": "bob", "conversation": "parent", "batchId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "body": "immutable exact ordered bytes" },
+      "steps": ["alpha commits events 7..7 and receipt", "response is lost", "beta retries the exact request"],
+      "expect": { "appendedEventCount": 1, "sameReceipt": true, "sameAcceptedEventBytes": true }
+    },
+    {
+      "id": "T702-batch-id-content-reuse",
+      "requests": [
+        { "provider": "beta", "actor": "bob", "batchId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "body": "first bytes" },
+        { "provider": "beta", "actor": "bob", "batchId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "body": "different bytes" }
+      ],
+      "expect": { "first": "home outcome", "second": "refused", "secondAppendedEvents": 0 }
+    },
+    {
+      "id": "T703-provider-and-actor-binding",
+      "requests": [
+        { "tlsPeer": "beta.example", "actor": "bob@beta.example", "conversation": "parent", "authenticated": true },
+        { "tlsPeer": "beta.example", "actor": "mallory@rogue.example", "conversation": "parent", "authenticated": true },
+        { "tlsPeer": "rogue.example", "actor": "mallory@rogue.example", "conversation": "parent", "authenticated": false }
+      ],
+      "expect": { "outcomes": ["authorize according to current membership", "refused", "refused"], "fallbackToDialbackOnly": false }
+    },
+    {
+      "id": "T703-committed-invitation-is-not-a-second-grant",
+      "steps": ["alpha commits AddParticipant(bob) in parent", "alpha sends targeted invitation notification; notification is dropped", "beta performs membership inventory"],
+      "expect": { "bobCurrentMember": true, "inventoryContainsParent": true, "notificationGrantsAccess": false, "titleInNotification": false }
+    },
+    {
+      "id": "T704-loss-duplicate-and-reconnect-catchup",
+      "steps": ["beta holds parent frontier (4,H4)", "alpha commits seq 5 and seq 6", "notice for seq 5 is lost", "duplicate notice for seq 6 arrives", "beta requests history after (4,H4)"],
+      "expect": { "pageSequences": [5, 6], "frontierAfterCommit": "(6,H6)", "duplicateNoticeCreatesNoEvent": true }
+    },
+    {
+      "id": "T704-gap-page-does-not-advance",
+      "request": { "provider": "beta", "after": "(4,H4)" },
+      "malformedPage": { "sequences": [5, 7], "endpointHash": "H7" },
+      "expect": { "pageApplied": false, "frontierRemains": "(4,H4)", "nextRequestAfter": "(4,H4)" }
+    },
+    {
+      "id": "T704-history-mismatch-quarantines-replica",
+      "request": { "provider": "beta", "after": "(4,wrong-hash)" },
+      "expect": { "outcome": "history mismatch", "eventsReturned": 0, "replicaServedAsVerified": false, "repair": "rebuild from (0,H0) while authorized" }
+    },
+    {
+      "id": "T705-no-history-in-xmpp",
+      "xmppItems": [
+        { "conversation": "parent", "itemId": "6", "payload": null },
+        { "conversation": "child", "itemId": "3", "payload": null }
+      ],
+      "expect": { "noticeFields": ["conversation_id", "seq"], "eventBytes": false, "operationBytes": false, "historyHash": false, "authorizationGrant": false }
+    },
+    {
+      "id": "T706-private-child-scopes",
+      "requests": [
+        { "provider": "beta", "actor": "bob", "conversation": "parent", "action": "history" },
+        { "provider": "beta", "actor": "bob", "conversation": "child", "action": "history" },
+        { "provider": "alpha", "actor": "carol", "conversation": "child", "action": "history" },
+        { "provider": "gamma", "actor": "dave", "conversation": "child", "action": "history" },
+        { "provider": "rogue", "actor": "mallory", "conversation": "child", "action": "history" }
+      ],
+      "expect": { "outcomes": ["authorized", "authorized", "refused", "refused", "refused"], "unauthorizedResponsesConstant": true }
+    },
+    {
+      "id": "T706-revoke-last-remote-member",
+      "steps": ["alpha commits RemoveParticipant(bob) from child", "beta inventory and requests child history", "alpha commits RemoveParticipant(bob) from parent", "beta requests parent history as bob"],
+      "expect": { "childFutureHistory": "refused", "parentFutureHistory": "refused", "deliveredBytesRecalled": false, "homeLogRewritten": false }
+    },
+    {
+      "id": "T706-home-outage",
+      "steps": ["disconnect alpha", "bob edits cached parent", "attempt submit", "restore alpha and retry exact batch"],
+      "expect": { "canonicalWriteWhileHomeDown": false, "localEdit": "pending", "retryChangesBatchIdOrBytes": false, "acceptedExactlyOnceAfterRecovery": true }
+    }
+  ]
+}

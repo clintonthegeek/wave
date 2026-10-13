@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "wave/ConversationWriter.h"
 
+#include <QRandomGenerator>
 #include <QUuid>
 
 #include <algorithm>
@@ -18,6 +19,19 @@ namespace
 ThreadId rootThread()
 {
     return ThreadId{QStringLiteral("root")};
+}
+
+QString randomConversationLocalPart()
+{
+    QByteArray bytes(16, '\0');
+    QRandomGenerator *generator = QRandomGenerator::system();
+    for (qsizetype offset = 0; offset < bytes.size(); offset += 4) {
+        const quint32 word = generator->generate();
+        for (qsizetype byte = 0; byte < 4; ++byte) {
+            bytes[offset + byte] = static_cast<char>((word >> (24 - byte * 8)) & 0xff);
+        }
+    }
+    return QString::fromLatin1(bytes.toHex());
 }
 
 } // namespace
@@ -269,23 +283,26 @@ std::optional<BlockId> ConversationWriter::appendToRoot(const ConversationId &co
 std::optional<ConversationId> ConversationWriter::createConversation(const Host &host,
                                                                     const QString &title)
 {
-    if (host.isNull()) {
+    const std::optional<QString> canonicalDomain = canonicalProviderDomain(host.domain);
+    if (!canonicalDomain) {
         // §4.1 names an accepting host. A null one cannot be well-formed, and
-        // submitting it would spend a batch id on a rejection the client can see.
-        m_error = QStringLiteral("no host was given, so a conversation id cannot be formed");
+        // submitting an invalid provider domain would spend a batch id on a
+        // rejection the client can see. T-701 canonicalizes valid input before
+        // persisting either the host or the id.
+        m_error = QStringLiteral("provider domain is invalid, so a conversation id cannot be formed");
         m_lastSubmission = Submission::Refused;
         m_lastWasStaleRevision = false;
         return std::nullopt;
     }
 
-    // §1.1: 32 lowercase hex, then `@`, then the host. `Id128` is the 32 hex
-    // digits of a UUIDv4. Lowercased because well-formedness rejects anything else.
-    const QString local = QUuid::createUuid().toString(QUuid::Id128).toLower();
-    const ConversationId id{local + QLatin1Char('@') + host.domain};
+    // Spec 0004: all 16 bytes come from Qt's system CSPRNG; hex is lowercase.
+    const QString local = randomConversationLocalPart();
+    const Host canonicalHost{*canonicalDomain};
+    const ConversationId id{local + QLatin1Char('@') + canonicalHost.domain};
 
     CreateConversation payload;
     payload.conversation = id;
-    payload.host = host;
+    payload.host = canonicalHost;
     payload.title = title;
     payload.anchor = std::nullopt;
 

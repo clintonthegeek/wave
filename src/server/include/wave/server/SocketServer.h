@@ -47,6 +47,7 @@ public:
     SocketServer(EventStore &store,
                  UserStore &users,
                  LocalTransport &transport,
+                 QString homeDomain = QStringLiteral("waves.local"),
                  QObject *parent = nullptr);
     ~SocketServer() override;
 
@@ -153,6 +154,8 @@ private:
     void withdrawLiveDrafts(Peer &author);
     void flushDrafts();
     void armDraftTimer(qint64 nowMs);
+    bool isHomeConversation(const ConversationId &conversation) const;
+    bool isLocalActor(const Actor &actor) const;
 
     /// §9.1. True when the quote agrees, or when the caller did not quote one.
     /// A disagreement sends the mismatch frame and returns false; the caller must
@@ -175,6 +178,7 @@ private:
     EventStore &m_store;
     UserStore &m_users;
     LocalTransport &m_transport;
+    QString m_homeDomain;
     QList<Peer *> m_peers;
     quint16 m_port = 0;
     /// The last sequence delivered per conversation, so a subscription delivers only what is

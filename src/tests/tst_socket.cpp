@@ -59,6 +59,7 @@ private Q_SLOTS:
     void aWrongPasswordIsRefusedWithNothingToGoOn();
     void aFrameBeforeALoginIsRefused();
     void aSubscriptionToSomethingThisServerDoesNotHoldIsRefused();
+    void aServerRefusesConversationsOwnedByAnotherProvider();
     void twoClientsShareOneConversation();
     void aSubscribeDeliversWhatAlreadyHappened();
     void anOfflineSubmitIsAnsweredRatherThanDropped();
@@ -440,6 +441,49 @@ void TestSocket::aSubscriptionToSomethingThisServerDoesNotHoldIsRefused()
                           ->createConversation(Host{QStringLiteral("waves.local")},
                                                QStringLiteral("Not joined"));
     QVERIFY(wave.has_value());
+}
+
+void TestSocket::aServerRefusesConversationsOwnedByAnotherProvider()
+{
+    auto *client = loggedIn(Actor{QStringLiteral("clinton@waves.local")},
+                            QStringLiteral("clinton-password"));
+    QVERIFY2(waitFor([&] { return !client->isOffline(); }),
+             "the local actor did not authenticate before the authority check");
+
+    const ConversationId foreign{QStringLiteral("%1@other.example")
+                                     .arg(QStringLiteral("b").repeated(32))};
+    int refusals = 0;
+    QObject guard;
+    connect(m_server, &Server::SocketServer::refusedFrame, &guard,
+            [&refusals](const QString &) { ++refusals; });
+
+    const Operation create = CreateConversation{foreign, Host{QStringLiteral("other.example")},
+                                                  QStringLiteral("Must not exist"), std::nullopt};
+    const QList<Operation> operations{create};
+    const QString batchId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    client->submit(OperationBatch{foreign, batchId, operations});
+    QVERIFY2(waitFor([&] { return refusals == 1; }),
+             "a different provider accepted a create for a foreign home");
+    QCOMPARE(m_store->conversationExists(foreign), std::optional<bool>{false});
+
+    auto *reader = loggedIn(Actor{QStringLiteral("clinton@waves.local")},
+                            QStringLiteral("clinton-password"));
+    QVERIFY2(waitFor([&] { return !reader->isOffline(); }),
+             "the second local session did not authenticate before the history check");
+    reader->requestOperations(foreign, NoSeq);
+    QVERIFY2(waitFor([&] { return refusals == 2; }),
+             "a different provider answered a history request for a foreign home");
+
+    const auto local = writerFor(Actor{QStringLiteral("clinton@waves.local")})
+                           ->createConversation(Host{QStringLiteral("waves.local")},
+                                                QStringLiteral("Local home"));
+    QVERIFY2(local.has_value(), "could not seed a local conversation for the store-domain check");
+    Server::SocketServer mismatched(*m_store, *m_users, *m_transport,
+                                    QStringLiteral("other.example"));
+    quint16 unusedPort = 0;
+    const auto failure = mismatched.listen(0, &unusedPort);
+    QVERIFY2(failure.has_value(),
+             "a provider started with a store containing another provider's conversations");
 }
 
 void TestSocket::twoClientsShareOneConversation()

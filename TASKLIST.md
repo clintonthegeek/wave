@@ -795,17 +795,39 @@ reclamation or offline outgoing queue is claimed by this gate.
 
 ## Stage 7 — Federation
 
-- [ ] **T-700 — Specify home authority and provider catch-up.**
+- [x] **T-700 — Specify home authority and provider catch-up.** **Done 2026-10-13.**
   Settle identity, trust, invitation, invalidation, history frontiers, gaps,
   idempotency and private-object isolation per the
   [stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md).
-  *Done when:* binding spec/ADR and two-provider fixtures define T-701–T-706.
-- [ ] **T-701 — `uuid@host` conversation ids.**
-  *Done when:* old local IDs migrate or resolve under an explicit compatibility
-  rule and no provider can impersonate another home's conversation.
-- [ ] **T-702 — Home provider authority.**
-  Authoritative for membership and durable history. *Done when:* remote submits
-  receive only home-accepted event bytes and sequence numbers.
+  *Done when:* binding spec/ADR and provider fixtures define T-701–T-706.
+  Spec 0004 and ADR 0019 bind canonical identities, default-deny provider
+  trust, committed invitations, home-only admission/sequencing, authenticated
+  provider service vs XMPP roles, complete verified replica frontiers, gap
+  repair, idempotent forwarding, outage/revocation and private-child isolation.
+  Fixture 0002 gives vectors for each implementation task. Removed the
+  nonexistent local-ID migration obligation and corrected T-705's obsolete
+  `XmppTransport` route. `jq empty`, relative-link validation and
+  `git diff --check` passed.
+- [x] **T-701 — `uuid@host` conversation ids.** **Done 2026-10-13.**
+  *Done when:* every newly persisted conversation id is canonical and host-
+  qualified. The home-only acceptance/anti-impersonation guarantee is T-702,
+  where authenticated server identity is available. There is no legacy-ID
+  migration or resolution obligation because Wave has no install base or
+  retained user data. `canonicalProviderDomain` now normalizes
+  case/U-labels and rejects malformed DNS names, IP literals and trailing-dot
+  aliases; `ConversationWriter` uses it before creating a 128-bit random id,
+  and canonical storage validation rejects noncanonical persisted authorities.
+  Focused IDN/canonicalization test, full dev CTest 17/17, release configure/
+  build and `git diff --check` passed.
+- [x] **T-702 — Home provider authority.** **Done 2026-10-13.**
+  The socket server has one canonical `WAVE_HOST` home (default `waves.local`),
+  requires authenticated actors to belong to it, refuses startup if the store
+  contains another provider's conversation, and checks home ownership before
+  submission, history, subscriptions, or draft relay. A regression proves a
+  foreign-home create leaves no conversation and foreign history is refused.
+  Authenticated provider forwarding and home-issued event bytes/sequences are
+  T-705; no relay route exists yet. Focused authority test, full dev CTest 17/17,
+  release configure/build and `git diff --check` passed.
 - [ ] **T-703 — XMPP identity, discovery, presence, invitations.**
   *Done when:* one provider can discover another and invite its user with
   authenticated identities, including refusal and revocation paths.
@@ -813,10 +835,12 @@ reclamation or offline outgoing queue is claimed by this gate.
   A message carrying only conversation id and version. The receiver then asks for
   events after the version it holds. **No persistence or concurrency protocol is
   squeezed into XMPP stanzas.**
-- [ ] **T-705 — `XmppTransport`.**
-  Third implementation of T-003. If it needs conversation-model changes, the
-  boundary is wrong. *Done when:* the neutral transport tests pass for the
-  provider route and no substrate type reaches the conversation model.
+- [ ] **T-705 — Provider service transport.**
+  Authenticated Wave service route for provider membership, history and submit;
+  XMPP remains identity/discovery/invitation/invalidation only (ADR 0019).
+  *Done when:* neutral service tests pass for the provider route, the home is
+  the sole canonical writer, and no substrate type reaches the conversation
+  model.
 - [ ] **T-706 — Cross-provider replication.**
   *Done when:* two independently run providers converge after concurrent edits,
   restart and a link outage; a third unauthorized provider gets no history.

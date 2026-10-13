@@ -93,15 +93,17 @@ encrypted-looking payload that the server sends to Carol fails this gate.
 one host. ADR 0002 fixes XMPP's routing role; the home provider remains the
 single authority for admission, membership, sequence and canonical bytes.
 
-**T-700 contract:** specify global identifiers, provider/user authentication,
-home discovery, signed or authenticated forwarding, invitation and revocation,
-replica catch-up by history hash/frontier, gap repair, duplicate/idempotent
-delivery, clock assumptions, and private sub-conversation visibility. Define
-failure behavior for a disconnected home and for an untrusted provider. XMPP
-messages carry invalidation hints, not a second event log or a MUC transcript.
+**T-700 contract:** [spec 0004](../specs/0004-provider-federation.md) and
+[ADR 0019](../adr/0019-provider-authority-and-xmpp-data-boundary.md) define
+canonical IDs, provider/user authentication, home discovery, forwarding,
+invitation and revocation, verified replica frontiers, gap repair,
+duplicate/idempotent delivery, outage behavior and private-object isolation.
+The provider service carries history and submissions over authenticated service
+connections; XMPP carries identity/routing, invitation notices and lossy
+invalidation hints, never a second event log or MUC transcript.
 
 **Build order:** T-701 IDs, T-702 home authority, T-703 XMPP identity and
-invitations, T-704 invalidation/catch-up, T-705 transport implementation,
+invitations, T-704 invalidation/catch-up, T-705 provider service transport,
 T-706 two-provider replication. T-707 is an ADR reconsideration only if the
 project's stated philosophy changes; it is not on the implementation path.
 Gate with two independently run providers, one user at each, one shared

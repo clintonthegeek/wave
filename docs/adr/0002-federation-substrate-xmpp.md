@@ -1,6 +1,6 @@
 # ADR 0002 — Federation substrate: XMPP, not Matrix, not MUC
 
-**Status:** accepted · **Date:** 2026-10-04 · **Affects:** stage 7 (and the `FederationAdapter` boundary from stage 0)
+**Status:** accepted; `XmppTransport` consequence superseded in part by [ADR 0019](0019-provider-authority-and-xmpp-data-boundary.md) · **Date:** 2026-10-04 · **Affects:** stage 7 (and the `FederationAdapter` boundary from stage 0)
 
 ## Context
 
@@ -54,8 +54,10 @@ Three sub-decisions:
 
 ## Consequences
 
-- `WaveTransport` gets `LocalTransport`, `WebSocketTransport`, and later
-  `XmppTransport`. Conversation code does not know which is underneath.
+- `WaveTransport` gets `LocalTransport` and `WebSocketTransport`. Stage-7
+  provider history and submission use the provider service defined by ADR 0019;
+  XMPP remains the identity, discovery, invitation and invalidation substrate.
+  Conversation code does not know which transport is underneath.
 - We accept writing a provider. It is real work, and it is deferred to stage 7 —
   but it is *our* protocol, which is the point.
 - **The `FederationAdapter` interface must exist from stage 0**, even if the only

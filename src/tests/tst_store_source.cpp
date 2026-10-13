@@ -18,6 +18,7 @@
 #include "wave/ConversationProjection.h"
 #include "wave/ConversationWriter.h"
 #include "wave/EventStore.h"
+#include "wave/HostValidator.h"
 #include "wave/LocalStore.h"
 #include "wave/LocalTransport.h"
 #include "wave/QueuedWaveTransport.h"
@@ -323,6 +324,7 @@ private Q_SLOTS:
     void doesNotAnnounceAChangeForARejectedWrite();
     void readsBackWhatTheWriterJustWrote();
     void createsAConversationThroughTheWriter();
+    void canonicalizesProviderDomainsBeforePersistingConversationIds();
     void insertsAParagraphBetweenTwoBlocks();
     void refusesAnInsertThatNamesAMissingNeighbour();
 
@@ -1526,6 +1528,65 @@ void tst_store_source::createsAConversationThroughTheWriter()
     QCOMPARE(view->creator.address, QStringLiteral("clinton@example.net"));
     QVERIFY2(view->participants.contains(QStringLiteral("clinton@example.net")),
              "§4.1 makes the creating actor an owner, and the read side dropped them");
+}
+
+void tst_store_source::canonicalizesProviderDomainsBeforePersistingConversationIds()
+{
+    Fixture fixture;
+    QVERIFY2(!fixture.broken(), "fixture failed to open wave.db and local.db");
+
+    const auto uppercase = canonicalProviderDomain(QStringLiteral("EXAMPLE.NET"));
+    QVERIFY2(uppercase.has_value(), "a valid uppercase DNS domain was rejected instead of normalized");
+    QCOMPARE(*uppercase, QStringLiteral("example.net"));
+
+    const auto unicode = canonicalProviderDomain(QStringLiteral("BÜCHER.Example"));
+    QVERIFY2(unicode.has_value(), "a valid U-label provider domain was not converted to an A-label");
+    QCOMPARE(*unicode, QStringLiteral("xn--bcher-kva.example"));
+
+    QVERIFY2(!canonicalProviderDomain(QStringLiteral("example.net.")).has_value(),
+             "a trailing-dot domain created a second persisted spelling of the same authority");
+    QVERIFY2(!canonicalProviderDomain(QStringLiteral("127.0.0.1")).has_value(),
+             "an IPv4 literal was accepted as a provider identity");
+    QVERIFY2(!canonicalProviderDomain(QStringLiteral("bad_label.example")).has_value(),
+             "an underscore was accepted in a provider DNS label");
+
+    ConversationWriter writer(&fixture.localTransport());
+    writer.setActor(actorFor(QStringLiteral("clinton")));
+    const auto first = writer.createConversation(Host{QStringLiteral("EXAMPLE.NET")},
+                                                QStringLiteral("Uppercase input"));
+    QVERIFY2(first.has_value(), qPrintable(QStringLiteral("canonical domain create failed: %1")
+                                               .arg(writer.lastError())));
+    QCOMPARE(first->hostSuffix(), QStringLiteral("example.net"));
+    QVERIFY2(Canonical::isWellFormed(*first), "writer persisted a noncanonical home-qualified id");
+
+    const auto second = writer.createConversation(Host{QStringLiteral("BÜCHER.Example")},
+                                                 QStringLiteral("Internationalized input"));
+    QVERIFY2(second.has_value(), qPrintable(QStringLiteral("IDN create failed: %1")
+                                                .arg(writer.lastError())));
+    QCOMPARE(second->hostSuffix(), QStringLiteral("xn--bcher-kva.example"));
+    QVERIFY2(Canonical::isWellFormed(*second), "IDN create did not persist its canonical A-label");
+
+    const auto invalid = writer.createConversation(Host{QStringLiteral("example.net.")},
+                                                   QStringLiteral("Must not persist"));
+    QVERIFY2(!invalid.has_value(), "invalid provider domain was submitted to the host");
+    QCOMPARE(writer.submission(), ConversationWriter::Submission::Refused);
+    QCOMPARE(fixture.conversationSource().conversations().size(), 2);
+
+    QVERIFY2(!Canonical::isWellFormed(ConversationId{QString(32, QLatin1Char('a'))
+                                                      + QStringLiteral("@EXAMPLE.NET")}),
+             "uppercase persisted host spelling was accepted as canonical");
+
+    const ConversationId id{QString(32, QLatin1Char('a')) + QStringLiteral("@example.net")};
+    const CreateConversation mismatched{id,
+                                        Host{QStringLiteral("other.example")},
+                                        QStringLiteral("Wrong accepting host"),
+                                        std::nullopt};
+    const OperationOutcome mismatch = HostValidator::validate(Operation{mismatched},
+                                                               actorFor(QStringLiteral("clinton")),
+                                                               ProjectionState{});
+    const auto *rejected = std::get_if<Rejected>(&mismatch);
+    QVERIFY2(rejected && rejected->reason == Rejected::Reason::MalformedIdentifier,
+             "create validation accepted a host field that disagreed with the id authority");
 }
 
 void tst_store_source::insertsAParagraphBetweenTwoBlocks()
