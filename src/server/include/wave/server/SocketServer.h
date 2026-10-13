@@ -4,8 +4,10 @@
 #include "wave/DraftCoalescer.h"
 #include "wave/EventStore.h"
 #include "wave/LocalTransport.h"
+#include "wave/Operation.h"
 #include "wave/Types.h"
 #include "wave/wire/Frames.h"
+#include "wave/server/ProviderXmpp.h"
 #include "wave/server/UserStore.h"
 
 #include <QByteArray>
@@ -60,6 +62,7 @@ public:
     /// so a caller that asked for 0 — every test, and any real deployment behind something that
     /// chooses the port — can find out what it got without guessing.
     std::optional<Failed> listen(quint16 port, quint16 *boundPort = nullptr);
+    void setProviderXmppControl(ProviderXmppControl *control);
 
     /// Stops listening. Connected sockets are **not** closed: a client that is mid-batch gets
     /// to finish it, because a batch that is committed and unanswered is a batch the client
@@ -116,6 +119,14 @@ private:
             friend bool operator==(const LiveDraft &, const LiveDraft &) = default;
         };
         QList<LiveDraft> liveDrafts;
+    };
+
+    struct PendingBatch
+    {
+        Peer *peer;
+        Actor actor;
+        ConversationId conversation;
+        QList<Operation> operations;
     };
 
     void onNewConnection();
@@ -186,7 +197,8 @@ private:
     /// `batchId` → the peer to answer. `LocalTransport` is synchronous against this store, so a
     /// batch is answered during `submit`; a transport that answered later would need this to
     /// outlive the call, which is why it is a map and not a single pointer.
-    QHash<QString, Peer *> m_pendingBatches;
+    QHash<QString, PendingBatch> m_pendingBatches;
+    ProviderXmppControl *m_providerXmpp = nullptr;
 
     /// Per publisher, per block. A client that ignores its own throttle still
     /// cannot make every keystroke a broadcast.

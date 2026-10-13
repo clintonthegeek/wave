@@ -95,6 +95,16 @@
       "expect": { "outcomes": ["authorize according to current membership", "refused", "refused"], "fallbackToDialbackOnly": false }
     },
     {
+      "id": "T703-provider-service-discovery-binding",
+      "request": { "authenticatedAccount": "wave-provider@alpha.example", "feature": "urn:wave:provider:1", "identity": ["collaboration", "service"], "formType": "urn:wave:provider:1", "endpoint": "https://api.alpha.example/wave" },
+      "expect": { "home": "alpha.example", "endpointScheme": "https", "tlsIdentityMustEqualHome": true, "malformedOrUntrustedResponse": "refused" }
+    },
+    {
+      "id": "T703-invitation-notice-binding",
+      "request": { "type": "headline", "from": "wave-provider@alpha.example", "to": "bob@beta.example", "body": "", "invite": { "namespace": "urn:wave:provider:1", "conversation": "11111111111111111111111111111111@alpha.example", "home": "alpha.example", "inviter": "alice@alpha.example" } },
+      "expect": { "trustedSenderDomain": "alpha.example", "notificationOnly": true, "title": false, "events": false, "history": false, "credentials": false }
+    },
+    {
       "id": "T703-committed-invitation-is-not-a-second-grant",
       "steps": ["alpha commits AddParticipant(bob) in parent", "alpha sends targeted invitation notification; notification is dropped", "beta performs membership inventory"],
       "expect": { "bobCurrentMember": true, "inventoryContainsParent": true, "notificationGrantsAccess": false, "titleInNotification": false }
@@ -103,6 +113,11 @@
       "id": "T704-loss-duplicate-and-reconnect-catchup",
       "steps": ["beta holds parent frontier (4,H4)", "alpha commits seq 5 and seq 6", "notice for seq 5 is lost", "duplicate notice for seq 6 arrives", "beta requests history after (4,H4)"],
       "expect": { "pageSequences": [5, 6], "frontierAfterCommit": "(6,H6)", "duplicateNoticeCreatesNoEvent": true }
+    },
+    {
+      "id": "T704-direct-invalidation-message-binding",
+      "message": { "type": "headline", "from": "wave-provider@alpha.example", "to": "wave-provider@beta.example", "body": "", "invalidate": { "namespace": "urn:wave:provider:1", "conversation": "11111111111111111111111111111111@alpha.example", "seq": "6" } },
+      "expect": { "trustedSenderDomain": "alpha.example", "fields": ["conversation", "seq"], "eventBytes": false, "operationBytes": false, "historyHash": false, "membership": false, "authorizationGrant": false }
     },
     {
       "id": "T704-gap-page-does-not-advance",

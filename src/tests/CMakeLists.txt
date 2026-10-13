@@ -97,6 +97,10 @@ target_link_libraries(tst_server PRIVATE
 )
 add_test(NAME tst_server COMMAND tst_server)
 
+add_executable(tst_provider_xmpp tst_provider_xmpp.cpp)
+target_link_libraries(tst_provider_xmpp PRIVATE Wave::Server QXmpp::QXmpp Qt6::Test)
+add_test(NAME tst_provider_xmpp COMMAND tst_provider_xmpp)
+
 # The stage 2 socket's codec.
 #
 # Its central test is the one that corrupts an event's body on purpose and asserts the frame is

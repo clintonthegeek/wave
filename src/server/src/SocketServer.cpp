@@ -80,6 +80,11 @@ std::optional<Failed> SocketServer::listen(quint16 port, quint16 *boundPort)
     return std::nullopt;
 }
 
+void SocketServer::setProviderXmppControl(ProviderXmppControl *control)
+{
+    m_providerXmpp = control;
+}
+
 void SocketServer::stopListening()
 {
     for (QObject *child : children()) {
@@ -299,6 +304,33 @@ void SocketServer::handleSubmit(Peer &peer, const Wire::Submit &submit)
         }
     }
 
+    // A membership add to another provider is allowed only by explicit local
+    // provider trust. The XMPP account's authentication is not itself trust.
+    for (const Operation &operation : submit.operations) {
+        const auto *add = std::get_if<AddParticipant>(&operation);
+        if (add == nullptr)
+            continue;
+        const qsizetype at = add->participant.address.lastIndexOf(QLatin1Char('@'));
+        // Let the operation validator own malformed actor syntax so the batch
+        // receives its ordinary per-operation Refused outcome. This boundary
+        // only needs a valid domain to make the provider-trust decision.
+        if (at <= 0 || at == add->participant.address.size() - 1)
+            continue;
+        const QString domain = add->participant.address.mid(at + 1);
+        const auto canonical = canonicalProviderDomain(domain);
+        if (!canonical || *canonical != domain)
+            continue;
+        const bool trusted = m_providerXmpp != nullptr && m_providerXmpp->trustsProvider(domain);
+        if (domain != m_homeDomain && !trusted) {
+            sendRefusal(peer, QStringLiteral("participant provider %1 is not trusted (control=%2, trusted=%3)")
+                                   .arg(domain)
+                                   .arg(m_providerXmpp != nullptr ? QStringLiteral("present")
+                                                                  : QStringLiteral("absent"))
+                                   .arg(trusted));
+            return;
+        }
+    }
+
     // The envelope is authenticated, so the actor comes from the session and never from the
     // frame. A client that could name its own actor would be a client that could be anybody.
     m_transport.setActor(*peer.actor);
@@ -309,7 +341,8 @@ void SocketServer::handleSubmit(Peer &peer, const Wire::Submit &submit)
     batch.operations = submit.operations;
     // Register before submitting, not after: `LocalTransport` answers during the call, so a
     // registration made afterwards would be looking for a batch that has already been resolved.
-    m_pendingBatches.insert(batch.batchId, &peer);
+    m_pendingBatches.insert(batch.batchId,
+                            PendingBatch{&peer, *peer.actor, batch.conversation, batch.operations});
     m_transport.submit(batch);
     m_pendingBatches.remove(batch.batchId);
 }
@@ -323,8 +356,11 @@ void SocketServer::onBatchResolved(const ConversationId &conversation, const QSt
     // was waiting, so a batch submitted outside this socket (a test's writer, a future admin
     // tool) was committed and never delivered. Subscribers are owed what is in the log, not what
     // arrived by WebSocket.
-    if (Peer *peer = m_pendingBatches.value(batchId, nullptr))
-        send(*peer, Wire::Resolved{conversation, batchId, outcomes});
+    const auto pending = m_pendingBatches.find(batchId);
+    if (pending != m_pendingBatches.end()) {
+        if (pending->peer != nullptr)
+            send(*pending->peer, Wire::Resolved{conversation, batchId, outcomes});
+    }
 
     // A refusal for a *batch* is one outcome per operation and is delivered as a `Resolved`
     // whose outcomes are the constant refusal — §7.3's rule is about the bytes on the wire, and
@@ -337,6 +373,19 @@ void SocketServer::onBatchResolved(const ConversationId &conversation, const QSt
         // are told nothing; a peer who was just added or removed is told the new list.
         for (Peer *each : m_peers)
             announceMembership(*each);
+
+        if (pending != m_pendingBatches.end() && m_providerXmpp != nullptr) {
+            for (const Operation &operation : pending->operations) {
+                const auto *add = std::get_if<AddParticipant>(&operation);
+                if (add == nullptr)
+                    continue;
+                m_providerXmpp->sendCommittedInvitation(
+                    ProviderInvitationNotice{conversation,
+                                             Host{conversation.hostSuffix()},
+                                             pending->actor,
+                                             add->participant});
+            }
+        }
     }
 }
 

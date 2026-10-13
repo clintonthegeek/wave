@@ -24,6 +24,8 @@
 #include <QTextStream>
 
 #include <cstdio>
+#include <limits>
+#include <memory>
 
 namespace
 {
@@ -98,6 +100,8 @@ void usage(QTextStream &out)
         << "  listen [port]            accept WebSocket clients on 127.0.0.1 (port 0 picks one)\n\n"
         << "Data directory: $WAVE_SERVER_DATA, else the standard app data location.\n"
         << "Provider domain: $WAVE_HOST, else waves.local.\n"
+        << "XMPP: set WAVE_XMPP_PASSWORD and WAVE_PROVIDER_ENDPOINT to enable provider control.\n"
+        << "  WAVE_TRUSTED_PROVIDERS is a comma-separated allowlist; default deny.\n"
         << "The canonical log is wave.db in that directory. Credentials are server.db, beside it.\n";
 }
 
@@ -251,12 +255,46 @@ int main(int argc, char **argv)
             return 3;
         }
 
-        // The host's writer. Its actor is overwritten per authenticated submit; a null actor
-        // here is what `SocketServer`'s constructor sets, and it is correct for a process that
-        // has no identity of its own. The log stays this process's `EventStore`.
+        // The host's writer. Its actor is overwritten per authenticated submit; the provider
+        // identity is separate from the actor session, and the log stays this process's store.
         Wave::LocalTransport transport(store);
         const QString homeDomain = qEnvironmentVariable("WAVE_HOST", QStringLiteral("waves.local"));
         Wave::Server::SocketServer sockets(store, users, transport, homeDomain);
+        std::unique_ptr<Wave::Server::ProviderXmppControl> providerXmpp;
+        const QString xmppPassword = qEnvironmentVariable("WAVE_XMPP_PASSWORD");
+        if (!xmppPassword.isEmpty()) {
+            const QString endpointText = qEnvironmentVariable("WAVE_PROVIDER_ENDPOINT");
+            if (endpointText.isEmpty()) {
+                out << "cannot listen: WAVE_PROVIDER_ENDPOINT is required when WAVE_XMPP_PASSWORD is set\n";
+                return 7;
+            }
+            quint16 xmppPort = 0;
+            if (qEnvironmentVariableIsSet("WAVE_XMPP_SERVER_PORT")) {
+                bool ok = false;
+                const uint parsed = qEnvironmentVariable("WAVE_XMPP_SERVER_PORT").toUInt(&ok);
+                if (!ok || parsed == 0 || parsed > std::numeric_limits<quint16>::max()) {
+                    out << "cannot listen: WAVE_XMPP_SERVER_PORT must be between 1 and 65535\n";
+                    return 7;
+                }
+                xmppPort = static_cast<quint16>(parsed);
+            }
+            providerXmpp = std::make_unique<Wave::Server::ProviderXmppControl>(
+                Wave::Host{homeDomain}, QUrl(endpointText), xmppPassword,
+                qEnvironmentVariable("WAVE_XMPP_SERVER_HOST"), xmppPort);
+            if (const auto error = providerXmpp->configurationError()) {
+                out << "cannot listen: XMPP provider configuration: " << *error << "\n";
+                return 7;
+            }
+            const QString trusted = qEnvironmentVariable("WAVE_TRUSTED_PROVIDERS");
+            for (const QString &domain : trusted.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+                if (!providerXmpp->trustProvider(domain.trimmed())) {
+                    out << "cannot listen: invalid trusted provider domain\n";
+                    return 7;
+                }
+            }
+            sockets.setProviderXmppControl(providerXmpp.get());
+            providerXmpp->start();
+        }
         quint16 bound = 0;
         if (const auto failure = sockets.listen(requested, &bound)) {
             out << "cannot listen: " << failure->reason << "\n";

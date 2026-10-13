@@ -26,6 +26,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 # reaching the linker as a library *name* — which is what happened, and which fails with a
 # message that says nothing about a Qt component.
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Sql Network WebSockets)
+find_package(QXmppQt6 1.16 REQUIRED)
 qt_standard_project_setup()
 
 find_package(ECM 6.0 REQUIRED NO_MODULE)

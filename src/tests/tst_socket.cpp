@@ -60,6 +60,7 @@ private Q_SLOTS:
     void aFrameBeforeALoginIsRefused();
     void aSubscriptionToSomethingThisServerDoesNotHoldIsRefused();
     void aServerRefusesConversationsOwnedByAnotherProvider();
+    void aRemoteInvitationRequiresCurrentProviderTrust();
     void twoClientsShareOneConversation();
     void aSubscribeDeliversWhatAlreadyHappened();
     void anOfflineSubmitIsAnsweredRatherThanDropped();
@@ -130,6 +131,7 @@ private:
     LocalTransport *m_transport = nullptr;
     Server::UserStore *m_users = nullptr;
     Server::SocketServer *m_server = nullptr;
+    Server::ProviderXmppControl *m_providerXmpp = nullptr;
     QList<Wire::WebSocketTransport *> m_transports;
     quint16 m_port = 0;
 };
@@ -157,6 +159,10 @@ void TestSocket::initTestCase()
                 .has_value());
 
     m_server = new Server::SocketServer(*m_store, *m_users, *m_transport);
+    m_providerXmpp = new Server::ProviderXmppControl(
+        Host{QStringLiteral("waves.local")}, QUrl(QStringLiteral("https://provider.example/wave")),
+        QStringLiteral("test-only-secret"));
+    m_server->setProviderXmppControl(m_providerXmpp);
     quint16 port = 0;
     const auto listenFailure = m_server->listen(0, &port);
     QVERIFY2(!listenFailure.has_value(), qPrintable(reasonOf(listenFailure)));
@@ -169,6 +175,7 @@ void TestSocket::cleanupTestCase()
     for (Wire::WebSocketTransport *transport : m_transports)
         delete transport;
     delete m_server;
+    delete m_providerXmpp;
     delete m_users;
     delete m_transport;
     delete m_local;
@@ -253,6 +260,7 @@ void TestSocket::aConnectedClientReconnectsAfterTheHostRestarts()
              "destroying the host did not interrupt the established session");
 
     auto *replacement = new Server::SocketServer(*m_store, *m_users, *m_transport);
+    replacement->setProviderXmppControl(m_providerXmpp);
     quint16 replacementPort = 0;
     const auto failure = replacement->listen(m_port, &replacementPort);
     if (failure) {
@@ -484,6 +492,79 @@ void TestSocket::aServerRefusesConversationsOwnedByAnotherProvider()
     const auto failure = mismatched.listen(0, &unusedPort);
     QVERIFY2(failure.has_value(),
              "a provider started with a store containing another provider's conversations");
+}
+
+void TestSocket::aRemoteInvitationRequiresCurrentProviderTrust()
+{
+    const Actor owner{QStringLiteral("clinton@waves.local")};
+    const auto conversation = writerFor(owner)->createConversation(
+        Host{QStringLiteral("waves.local")}, QStringLiteral("Provider trust gate"));
+    QVERIFY2(conversation.has_value(), "cannot create the local conversation for the trust gate");
+
+    int refusals = 0;
+    QStringList refusalDetails;
+    QObject guard;
+    connect(m_server, &Server::SocketServer::refusedFrame, &guard,
+            [&refusals, &refusalDetails](const QString &detail) {
+                ++refusals;
+                refusalDetails.append(detail);
+            });
+
+    auto *untrustedClient = loggedIn(owner, QStringLiteral("clinton-password"));
+    QVERIFY2(waitFor([&] { return !untrustedClient->isOffline(); }),
+             "the owner did not authenticate before the untrusted add");
+    const Actor bob{QStringLiteral("bob@beta.example")};
+    untrustedClient->submit(OperationBatch{
+        *conversation,
+        QUuid::createUuid().toString(QUuid::WithoutBraces),
+        {Operation{AddParticipant{bob, Role::Participant}}}});
+    QVERIFY2(waitFor([&] { return refusals == 1; }),
+             "an AddParticipant for an untrusted provider was not refused");
+    QVERIFY2(!m_store->actorMayRead(*conversation, bob),
+             "the refused remote invitation entered canonical membership");
+
+    QVERIFY2(m_providerXmpp->trustProvider(QStringLiteral("beta.example")),
+             "the explicit provider trust could not be recorded");
+    QVERIFY2(m_providerXmpp->trustsProvider(QStringLiteral("beta.example")),
+             "the explicit provider trust was not retained before the socket submission");
+    auto *trustedClient = loggedIn(owner, QStringLiteral("clinton-password"));
+    QVERIFY2(waitFor([&] { return !trustedClient->isOffline(); }),
+             "the owner did not reconnect before the trusted add");
+    QList<OperationOutcome> applied;
+    connect(m_transport, &WaveTransport::batchResolved, &guard,
+            [&applied](const ConversationId &, const QString &,
+                       const QList<OperationOutcome> &outcomes) { applied = outcomes; });
+    trustedClient->submit(OperationBatch{
+        *conversation,
+        QUuid::createUuid().toString(QUuid::WithoutBraces),
+        {Operation{AddParticipant{bob, Role::Participant}}}});
+    QVERIFY2(waitFor([&] { return !applied.isEmpty() || refusals > 1; }),
+             "the trusted provider invitation produced neither a resolution nor a refusal");
+    QVERIFY2(!applied.isEmpty(),
+             qPrintable(QStringLiteral("the trusted invitation was refused: %1")
+                            .arg(refusalDetails.join(QStringLiteral("; ")))));
+    QVERIFY2(std::holds_alternative<Applied>(applied.first()),
+             "the explicitly trusted provider was not admitted by the home");
+    QVERIFY2(m_store->actorMayRead(*conversation, bob),
+             "a committed trusted invitation did not update canonical membership");
+
+    QVERIFY2(m_providerXmpp->revokeProvider(QStringLiteral("beta.example")),
+             "the provider trust entry could not be revoked");
+    const Actor dave{QStringLiteral("dave@beta.example")};
+    const auto otherConversation = writerFor(owner)->createConversation(
+        Host{QStringLiteral("waves.local")}, QStringLiteral("Revoked provider gate"));
+    QVERIFY(otherConversation.has_value());
+    auto *afterRevoke = loggedIn(owner, QStringLiteral("clinton-password"));
+    QVERIFY2(waitFor([&] { return !afterRevoke->isOffline(); }),
+             "the owner did not reconnect before the post-revocation add");
+    afterRevoke->submit(OperationBatch{
+        *otherConversation,
+        QUuid::createUuid().toString(QUuid::WithoutBraces),
+        {Operation{AddParticipant{dave, Role::Participant}}}});
+    QVERIFY2(waitFor([&] { return refusals == 2; }),
+             "a revoked provider remained eligible for a new invitation");
+    QVERIFY2(!m_store->actorMayRead(*otherConversation, dave),
+             "a post-revocation invitation entered canonical membership");
 }
 
 void TestSocket::twoClientsShareOneConversation()

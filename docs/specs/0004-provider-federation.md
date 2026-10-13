@@ -193,6 +193,35 @@ identity is the exact canonical home domain named by the conversation. A
 mismatch fails closed. Unknown features, untrusted domains or unavailable
 endpoints do not fall back to a weaker protocol.
 
+The provider's XMPP service account is `wave-provider@<canonical-domain>`.
+Its XEP-0030 disco info advertises feature
+`urn:wave:provider:1` and identity `(category=collaboration,type=service)`.
+Its XEP-0128 extended disco form has hidden `FORM_TYPE=urn:wave:provider:1`
+and exactly one `text-single` field, `endpoint`, containing an absolute HTTPS
+URI with no userinfo or fragment. The account JID's domain is the claimed home;
+the returned URI may name another host, whose T-705 TLS identity must still
+bind to that home domain.
+
+An invitation is one XMPP `headline` message addressed to the invitee's
+canonical bare JID and sent from the home's provider service account. It has no
+body and exactly one child:
+
+```xml
+<invite xmlns='urn:wave:provider:1'
+        conversation='11111111111111111111111111111111@alpha.example'
+        home='alpha.example'
+        inviter='alice@alpha.example'/>
+```
+
+The invitation element has no text, children or extra attributes. The receiver
+requires a trusted sender whose JID domain equals `home`, requires `home` to
+equal the canonical host suffix of `conversation`, and requires `inviter` to
+be a canonical actor at `home`. An absent trust entry, malformed element,
+sender/home mismatch or destination other than the intended bare JID is
+discarded. Presence and message delivery receipts never satisfy these checks.
+The element is a notification only; the recipient must still appear in the
+home's current membership inventory before accessing anything.
+
 For each authorized remote provider/conversation pair, the home may publish an
 XMPP PubSub change item on a non-public, home-controlled node. Configure it as
 a persistent notification-only node with `deliver_payloads=false`,
@@ -211,6 +240,23 @@ A PubSub service that cannot provide a publisher-selected item ID in a
 payloadless notification is not a conforming notice route; use an authenticated
 direct invalidation message with the same two fields rather than silently
 dropping the version.
+
+The direct-message fallback is a `headline` message from
+`wave-provider@<home-domain>` to `wave-provider@<entitled-peer-domain>`, with an
+empty body and exactly this one child:
+
+```xml
+<invalidate xmlns='urn:wave:provider:1'
+            conversation='11111111111111111111111111111111@alpha.example'
+            seq='6'/>
+```
+
+`seq` is a positive canonical decimal home sequence. The receiver checks the
+authenticated sender account against the conversation home and its trust
+policy, and checks that the destination is its own service account. Any extra
+attribute, child, body, or message extension is rejected. A valid notice only
+triggers catch-up from the receiver's verified frontier; even duplicate or
+lower sequence values do not advance state by themselves.
 
 Invitation notifications are distinct targeted control messages, sent only
 after the matching add-participant event commits. They are addressed to the

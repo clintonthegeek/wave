@@ -168,7 +168,7 @@ cmake --build --preset dev -j 10        # always -j 10; serial builds are slow
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-Baseline before the active T-405 edits: **16/16 ctest targets pass**; `tst_eventlog` and
+Baseline before T-703: **17/17 ctest targets pass**; `tst_eventlog` and
 `tst_foundation` cover conformance plus isolation, restart and failure recovery. `tst_seam_independence` is a CMake script that **fails the
 required test suite** if a seam header reaches another seam or a non-allowlisted Qt header — it is
 a guard, not a test with a tolerance.
@@ -190,6 +190,8 @@ Established by T-005 and T-003. They go here and nowhere else.
 - The pinned CollabText Core package is required for app/server and consumer tests.
   `Wave::CollabTextAdapter` implements `Document`; keep the engine out of
   `Wave::Core`, `Wave::Store` and `waveshell`.
+- QXmpp Qt 6 (minimum 1.16) is required by the server federation control plane;
+  keep its types out of `Wave::Core`, `Wave::Store` and `waveshell`.
 - `cmake --build --preset dev -j 10` — always pass `-j 10`; serial builds are slow
 - GUI tests need `QT_QPA_PLATFORM=offscreen`
 - `i18n()` for all user-visible strings; never a bare string literal in UI code
