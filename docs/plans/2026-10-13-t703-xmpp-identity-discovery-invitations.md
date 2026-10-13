@@ -42,9 +42,11 @@ An isolated listener probe confirmed that QXmpp exposes two `QXmppSslServer`
 listeners on IPv4, and a raw TCP connection to the second listener succeeds.
 Its `QXmppSslServer::newConnection` signal fires, and the accepted socket's
 `readyRead` contains the complete 197-byte stream opening, but QXmpp sends no
-response. This proves the failure can be reproduced without the proxy and
-narrows it to QXmpp's incoming S2S stream handling or this minimal handshake;
-the exact parser/negotiation requirement remains unknown. The cross-provider
+response. The resulting `QXmppIncomingServer` remains disconnected with an
+empty stream ID. Removing the XML declaration and adding `xml:lang` did not
+change that result. This reproduces the failure without the proxy and narrows
+it to QXmpp's incoming S2S stream handling or an untested part of this minimal
+handshake; the exact parser/negotiation requirement remains unknown. The cross-provider
 S2S handshake, bare-account routing, advisory presence filtering and live
 revocation remain unproven. The next diagnostic should compare this minimal
 opening against QXmpp's expected stream setup and capture its incoming-stream
