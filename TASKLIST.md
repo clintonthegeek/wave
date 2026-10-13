@@ -780,10 +780,18 @@ reclamation or offline outgoing queue is claimed by this gate.
   snapshot exists; links survive tombstoning. A parent-only source and real
   socket client receive no child id or content, while Alice follows the link to
   the child in the real window. Full dev CTest 17/17 and release build passed.
-- [ ] **T-603 — Participant-set divergence.**
+- [x] **T-603 — Participant-set divergence.** **Done 2026-10-13.**
   Parent and sub-conversation participants differ legitimately.
   *Done when:* Alice/Bob's private reply is absent from Carol's rendered view
   and actual wire traffic across reconnect and playback.
+  Evidence: raw socket captures prove Carol's membership, parent history and
+  subscription after token reconnect contain no child id/title/body; guessed
+  child routes are constant refusals. Bob's child membership excludes the
+  parent, and his parent-history request is refused without parent content.
+  Alice/Bob/Carol real windows prove both read boundaries and Carol's head plus
+  historical playback cuts render no child link or content. Full dev CTest
+  17/17, release configure/build, and `git diff --check` passed. Search is
+  deferred to T-802 because no search capability exists.
 
 ## Stage 7 — Federation
 

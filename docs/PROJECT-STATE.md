@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–5 passed; T-403 through T-410 and T-500–T-505 are complete. T-600 binds private-object lifecycle; T-601 passes its wire ACL gate; **T-602 now renders authorized child links in the parent**. **Current task: T-603**, prove participant-set divergence across reconnect and playback.
+Stages 0–6 passed; T-403 through T-410, T-500–T-505 and T-600–T-603 are complete. Private child membership remains independent across live reads, reconnect and playback. **Current task: T-700**, specify federation authority and provider catch-up before implementing the first provider boundary.
 
 ## Boundaries that govern the next work
 

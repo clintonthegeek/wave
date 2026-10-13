@@ -62,6 +62,7 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QSlider>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtTest>
@@ -1669,22 +1670,41 @@ void tst_optimistic::privateChildLinksRequireBothMembershipsAndOpenTheChild()
 
     Client alice(QDir(m_dir.path()).filePath(QStringLiteral("private-alice")), kClinton,
                  kClintonPassword, m_port);
+    Client childOnly(QDir(m_dir.path()).filePath(QStringLiteral("private-bob")), kSam,
+                     kSamPassword, m_port);
     Client parentOnly(QDir(m_dir.path()).filePath(QStringLiteral("private-carol")), carol,
                       QStringLiteral("carol-password"), m_port);
     QVERIFY2(alice.openedCleanly(), qPrintable(alice.openProblem));
+    QVERIFY2(childOnly.openedCleanly(), qPrintable(childOnly.openProblem));
     QVERIFY2(parentOnly.openedCleanly(), qPrintable(parentOnly.openProblem));
     QVERIFY2(alice.comeOnline(), "Alice's client did not connect");
+    QVERIFY2(childOnly.comeOnline(), "Bob's child-only client did not connect");
     QVERIFY2(parentOnly.comeOnline(), "Carol's client did not connect");
     QVERIFY2(waitFor([&] { return alice.cache.watched().contains(child)
                                   && alice.store.committedSeq(child).value >= 3; }),
              "Alice did not receive the authorized child log");
     QVERIFY2(waitFor([&] { return parentOnly.cache.watched().contains(parent); }),
              "Carol did not receive the parent log");
+    QVERIFY2(waitFor([&] { return childOnly.cache.watched().contains(child)
+                                  && childOnly.store.committedSeq(child).value >= 3; }),
+             "Bob did not receive the child log he was invited to");
     QVERIFY2(!parentOnly.cache.watched().contains(child),
              "the server announced the private child to a parent-only client");
+    QVERIFY2(!childOnly.cache.watched().contains(parent),
+             "the server announced the parent to a child-only client");
 
     alice.window.openConversationIn(parent);
     parentOnly.window.openConversationIn(parent);
+    childOnly.window.openConversationIn(child);
+    QVERIFY2(waitFor([&] { return childOnly.shownBodies().contains(QStringLiteral("private child content")); }),
+             "Bob could not open the private child to which he was invited");
+    childOnly.window.openConversationIn(parent);
+    QVERIFY2(!childOnly.window.conversationPane()->hasConversation(),
+             "Bob opened parent content through the child anchor");
+    QVERIFY2(!childOnly.shownBodies().contains(QStringLiteral("shared anchor")),
+             "the child-only window rendered parent content through the anchor");
+    QVERIFY2(waitFor([&] { return parentOnly.store.committedSeq(parent) >= Seq{3}; }),
+             "Carol did not receive the accepted parent prefix before playback");
     QVERIFY2(waitFor([&] {
                  const auto view = alice.source.conversation(parent);
                  if (!view)
@@ -1706,6 +1726,24 @@ void tst_optimistic::privateChildLinksRequireBothMembershipsAndOpenTheChild()
              "the parent-only window rendered a child link");
     QVERIFY2(!parentOnly.shownBodies().contains(QStringLiteral("private child content")),
              "the parent-only window rendered child content");
+
+    // Historical parent cuts are local ConversationSource reads. The child
+    // create event lives in its own log, so no parent cut may reveal it.
+    auto *playback = parentOnly.window.conversationPane()->playbackBar();
+    playback->slider()->setValue(2);
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+    QVERIFY2(parentOnly.shownBodies().isEmpty(),
+             "the parent-only playback cut before its anchor rendered unexpected content");
+    QVERIFY2(!parentOnly.window.conversationPane()->body()->subConversationButtonFor(*anchor, child),
+             "the parent-only historical cut exposed the private child id as a link");
+    playback->slider()->setValue(3);
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+    QVERIFY2(parentOnly.shownBodies().contains(QStringLiteral("shared anchor")),
+             "the parent-only historical cut did not render its shared anchor");
+    QVERIFY2(!parentOnly.window.conversationPane()->body()->subConversationButtonFor(*anchor, child),
+             "playback of the shared anchor exposed the child link to Carol");
+    QVERIFY2(!parentOnly.shownBodies().contains(QStringLiteral("private child content")),
+             "playback of the parent disclosed the private child body");
 
     QTest::mouseClick(link, Qt::LeftButton);
     QVERIFY2(alice.window.openConversation().has_value()

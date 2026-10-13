@@ -3110,3 +3110,17 @@ the target wave and prefix made the flow deterministic. The host fixture helper
 also now restores both the shared writer and transport actors together. Full dev
 CTest passed 17/17, release configure/build passed, and `git diff --check`
 passed.
+
+## 2026-10-13 — T-603: prove private participant-set divergence
+
+The stage-6 integration now exercises both directions of independent access.
+Raw socket capture proves Carol receives only the parent membership and parent
+history across initial login and token reconnect; a child history, subscription
+or draft probe receives the constant refusal. Bob's child membership does not
+include the parent, and a raw parent-history request returns that same refusal
+without parent title or body bytes. Real windows prove Alice and Bob can read
+the child, Bob cannot render the parent, and Carol sees no child link or private
+text at the head or in historical parent playback. Playback remains a local
+source read. Search is deferred to T-802 because the product has no search route
+or index yet. The full dev suite passed 17/17, release configure/build passed,
+and `git diff --check` passed; Stage 6 is complete.

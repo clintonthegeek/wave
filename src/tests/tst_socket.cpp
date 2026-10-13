@@ -76,7 +76,7 @@ private Q_SLOTS:
     void aDraftReachesAnotherReaderAndLeavesTheLogAlone();
     void aDepartingEditorWithdrawsThePreview();
     void aDraftFromSomeoneWhoMayNotReadIsRefused();
-    void anchoredChildHasIndependentAclAndNeverLeaksToParentOnlyMember();
+    void privateMembershipStaysScopedAcrossReconnectAndParentHistory();
 
 private:
     /// Spins the event loop until `predicate` holds or the deadline passes.
@@ -1310,7 +1310,7 @@ void TestSocket::aDraftFromSomeoneWhoMayNotReadIsRefused()
     QVERIFY(sam->token().isEmpty());
 }
 
-void TestSocket::anchoredChildHasIndependentAclAndNeverLeaksToParentOnlyMember()
+void TestSocket::privateMembershipStaysScopedAcrossReconnectAndParentHistory()
 {
     const Actor alice{QStringLiteral("clinton@waves.local")};
     const Actor bob{QStringLiteral("sam@waves.local")};
@@ -1357,6 +1357,8 @@ void TestSocket::anchoredChildHasIndependentAclAndNeverLeaksToParentOnlyMember()
              "child membership incorrectly granted access to the parent log");
     QVERIFY2(!m_store->actorMayRead(child, carol),
              "parent membership incorrectly granted access to the child log");
+    QVERIFY2(writer->appendToRoot(child, QStringLiteral("private child content")).has_value(),
+             "could not add private content for the wire-disclosure assertion");
 
     // A malformed invitation is part of the same transaction: no child identity
     // or creator-only orphan may remain after any invitation fails.
@@ -1410,6 +1412,13 @@ void TestSocket::anchoredChildHasIndependentAclAndNeverLeaksToParentOnlyMember()
                                          });
     QCOMPARE(std::get<Wire::Membership>(*membership).conversations,
              QList<ConversationId>({*parent}));
+    const auto welcome = std::find_if(receivedFrames.cbegin(), receivedFrames.cend(),
+                                      [](const Wire::Frame &frame) {
+                                          return std::holds_alternative<Wire::Welcome>(frame);
+                                      });
+    QVERIFY2(welcome != receivedFrames.cend(), "Carol's login did not return a session token");
+    const QByteArray carolToken = std::get<Wire::Welcome>(*welcome).token;
+    QVERIFY2(!carolToken.isEmpty(), "Carol's session token is empty, so reconnect cannot be tested");
     for (const QString &bytes : receivedBytes) {
         QVERIFY2(!bytes.contains(child.value),
                  "server-to-Carol wire bytes disclosed the child id before she guessed it");
@@ -1455,6 +1464,142 @@ void TestSocket::anchoredChildHasIndependentAclAndNeverLeaksToParentOnlyMember()
                      Canonical::batchContentHash(child, duplicateCreate.operations)},
         QStringLiteral("duplicate create submission"));
     carolSocket.close();
+    QVERIFY2(waitFor([&] { return carolSocket.state() == QAbstractSocket::UnconnectedState; }),
+             "Carol's initial socket did not close before reconnect");
+
+    // A fresh socket authenticates with the retained session token. Membership
+    // must still contain the parent only, and backfill/subscription may return
+    // parent events but never the child's identifier or content.
+    QWebSocket reconnectedCarol;
+    QStringList reconnectBytes;
+    QList<Wire::Frame> reconnectFrames;
+    connect(&reconnectedCarol, &QWebSocket::textMessageReceived, &guard,
+            [&reconnectBytes, &reconnectFrames](const QString &message) {
+                reconnectBytes.append(message);
+                const auto frame = Wire::decode(message.toUtf8());
+                if (frame)
+                    reconnectFrames.append(*frame);
+            });
+    reconnectedCarol.open(QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(m_port)));
+    QVERIFY2(waitFor([&] { return reconnectedCarol.state() == QAbstractSocket::ConnectedState; }),
+             "Carol's replacement WebSocket did not connect");
+    const auto authBytes = Wire::encode(Wire::Frame{Wire::Auth{carolToken, offer}});
+    QVERIFY2(authBytes.has_value(), "Carol's token-auth frame did not encode");
+    reconnectedCarol.sendTextMessage(QString::fromUtf8(*authBytes));
+    QVERIFY2(waitFor([&] {
+                 return std::any_of(reconnectFrames.cbegin(), reconnectFrames.cend(),
+                                    [](const Wire::Frame &frame) {
+                                        return std::holds_alternative<Wire::Membership>(frame);
+                                    });
+             }),
+             "Carol did not receive current membership after token reconnect");
+    const auto reconnectMembership = std::find_if(
+        reconnectFrames.cbegin(), reconnectFrames.cend(), [](const Wire::Frame &frame) {
+            return std::holds_alternative<Wire::Membership>(frame);
+        });
+    QCOMPARE(std::get<Wire::Membership>(*reconnectMembership).conversations,
+             QList<ConversationId>({*parent}));
+
+    const auto requestParent = [&](bool subscribe) {
+        const qsizetype previous = reconnectFrames.size();
+        const Wire::Frame request = subscribe
+            ? Wire::Frame{Wire::Subscribe{*parent, NoSeq, HistoryExpectation{}}}
+            : Wire::Frame{Wire::Request{*parent, NoSeq, HistoryExpectation{}}};
+        const auto bytes = Wire::encode(request);
+        QVERIFY2(bytes.has_value(), "Carol's parent history request did not encode");
+        reconnectedCarol.sendTextMessage(QString::fromUtf8(*bytes));
+        QVERIFY2(waitFor([&] {
+                     return std::any_of(reconnectFrames.cbegin() + previous, reconnectFrames.cend(),
+                                        [&parent](const Wire::Frame &frame) {
+                                            const auto *events = std::get_if<Wire::Events>(&frame);
+                                            return events && events->conversation == *parent;
+                                        });
+                 }),
+                 subscribe ? "Carol's parent subscription did not backfill the shared parent"
+                           : "Carol's parent history request did not return shared parent events");
+    };
+    requestParent(false);
+    requestParent(true);
+
+    for (const QString &bytes : reconnectBytes) {
+        QVERIFY2(!bytes.contains(child.value),
+                 "reconnect/backfill wire bytes disclosed the child identifier to Carol");
+        QVERIFY2(!bytes.contains(QStringLiteral("Private child")),
+                 "reconnect/backfill wire bytes disclosed the child's title to Carol");
+        QVERIFY2(!bytes.contains(QStringLiteral("private child content")),
+                 "reconnect/backfill wire bytes disclosed the child's body to Carol");
+    }
+
+    const qsizetype refusalsBeforeReconnectProbe = std::count_if(
+        reconnectFrames.cbegin(), reconnectFrames.cend(), [](const Wire::Frame &frame) {
+            return std::holds_alternative<Wire::RefusalFrame>(frame);
+        });
+    const auto guessedHistory = Wire::encode(Wire::Frame{Wire::Request{child}});
+    QVERIFY2(guessedHistory.has_value(), "Carol's guessed child request did not encode");
+    reconnectedCarol.sendTextMessage(QString::fromUtf8(*guessedHistory));
+    QVERIFY2(waitFor([&] {
+                 return std::count_if(reconnectFrames.cbegin(), reconnectFrames.cend(),
+                                      [](const Wire::Frame &frame) {
+                                          return std::holds_alternative<Wire::RefusalFrame>(frame);
+                                      }) > refusalsBeforeReconnectProbe;
+             }),
+             "the reconnected parent-only session did not refuse a guessed child history request");
+    QCOMPARE(reconnectBytes.last(), QStringLiteral("{\"type\":\"refused\"}"));
+    reconnectedCarol.close();
+
+    // The reverse divergence is enforced by the same host boundary: Bob is a
+    // child member, but his authenticated membership and history never include
+    // the parent. The child event gives Bob the anchor id; that is not a parent
+    // read grant.
+    QWebSocket bobSocket;
+    QStringList bobBytes;
+    QList<Wire::Frame> bobFrames;
+    connect(&bobSocket, &QWebSocket::textMessageReceived, &guard,
+            [&bobBytes, &bobFrames](const QString &message) {
+                bobBytes.append(message);
+                const auto frame = Wire::decode(message.toUtf8());
+                if (frame)
+                    bobFrames.append(*frame);
+            });
+    bobSocket.open(QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(m_port)));
+    QVERIFY2(waitFor([&] { return bobSocket.state() == QAbstractSocket::ConnectedState; }),
+             "Bob's child-only WebSocket did not connect");
+    const auto bobHelloBytes = Wire::encode(Wire::Frame{Wire::Hello{bob, QStringLiteral("sam-password"), offer}});
+    QVERIFY2(bobHelloBytes.has_value(), "Bob's child-only login frame did not encode");
+    bobSocket.sendTextMessage(QString::fromUtf8(*bobHelloBytes));
+    QVERIFY2(waitFor([&] {
+                 return std::any_of(bobFrames.cbegin(), bobFrames.cend(), [](const Wire::Frame &frame) {
+                     return std::holds_alternative<Wire::Membership>(frame);
+                 });
+             }),
+             "Bob did not receive his child membership frame");
+    const auto bobMembership = std::find_if(bobFrames.cbegin(), bobFrames.cend(),
+                                            [](const Wire::Frame &frame) {
+                                                return std::holds_alternative<Wire::Membership>(frame);
+                                            });
+    const QList<ConversationId> bobMembershipIds =
+        std::get<Wire::Membership>(*bobMembership).conversations;
+    QVERIFY2(bobMembershipIds.contains(child),
+             "Bob did not receive the private child in his membership");
+    QVERIFY2(!bobMembershipIds.contains(*parent),
+             "Bob's child membership also disclosed the parent id");
+    const auto parentProbe = Wire::encode(Wire::Frame{Wire::Request{*parent}});
+    QVERIFY2(parentProbe.has_value(), "Bob's parent-history probe did not encode");
+    bobSocket.sendTextMessage(QString::fromUtf8(*parentProbe));
+    QVERIFY2(waitFor([&] {
+                 return std::any_of(bobFrames.cbegin(), bobFrames.cend(), [](const Wire::Frame &frame) {
+                     return std::holds_alternative<Wire::RefusalFrame>(frame);
+                 });
+             }),
+             "the child-only session was not refused when it requested parent history");
+    QCOMPARE(bobBytes.last(), QStringLiteral("{\"type\":\"refused\"}"));
+    for (const QString &bytes : bobBytes) {
+        QVERIFY2(!bytes.contains(QStringLiteral("Shared parent")),
+                 "the parent-only title was disclosed to the child-only member");
+        QVERIFY2(!bytes.contains(QStringLiteral("shared anchor")),
+                 "the parent anchor content was disclosed to the child-only member");
+    }
+    bobSocket.close();
 }
 
 QTEST_MAIN(TestSocket)
