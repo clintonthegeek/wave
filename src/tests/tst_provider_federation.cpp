@@ -246,7 +246,10 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
     EventStore alphaStore(directory.filePath(QStringLiteral("alpha-wave.db")));
     const auto alphaStoreFailure = alphaStore.open();
     QVERIFY2(!alphaStoreFailure.has_value(), "alpha's canonical event store could not open");
+    AttachmentBlobStore alphaBlobs(directory.filePath(QStringLiteral("alpha-attachments")));
+    QVERIFY2(!alphaBlobs.open(), "alpha's attachment store could not open");
     LocalTransport alphaTransport(alphaStore);
+    alphaTransport.setAttachmentBlobStore(&alphaBlobs);
 
     LocalPasswordChecker alphaPassword(QStringLiteral("alpha.localhost"));
     LocalPasswordChecker betaPassword(QStringLiteral("beta.localhost"));
@@ -338,6 +341,8 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
     Server::ProviderServiceServer alphaService(
         alphaStore, alphaTransport, Host{QStringLiteral("alpha.localhost")},
         alphaProvider.trustPolicy(), QStringLiteral("/wave"));
+    alphaService.setAttachmentBlobStore(&alphaBlobs);
+    alphaService.enableAttachmentTestMode(true);
     const auto alphaServiceFailure = alphaService.listen(
         alphaServicePort, alphaAuthorities.first(), alphaPrivateKey,
         {betaAuthorities.first(), gammaAuthorities.first()},
@@ -545,9 +550,12 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
     EventStore betaReplica(directory.filePath(QStringLiteral("beta-wave.db")));
     const auto betaReplicaFailure = betaReplica.open();
     QVERIFY2(!betaReplicaFailure.has_value(), "beta's durable replica store could not open");
+    AttachmentBlobStore betaBlobs(directory.filePath(QStringLiteral("beta-attachments")));
+    QVERIFY2(!betaBlobs.open(), "beta's attachment cache could not open");
     Server::ProviderReplicaSync replicaSync(
         Host{QStringLiteral("beta.localhost")}, betaReplica, betaProvider,
         betaAuthorities.first(), betaPrivateKey, alphaAuthorities, 60000);
+    replicaSync.setAttachmentBlobStore(&betaBlobs);
     const QString betaUserDirectory = directory.filePath(QStringLiteral("beta-users"));
     QVERIFY2(QDir().mkpath(betaUserDirectory), "could not create beta's local user directory");
     Server::UserStore betaUsers(betaUserDirectory);
@@ -558,8 +566,11 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
                                                        QStringLiteral("bob-password"));
     QVERIFY2(bobCreateFailure.has_value(), "beta could not create its local test user");
     LocalTransport betaTransport(betaReplica);
+    betaTransport.setAttachmentBlobStore(&betaBlobs);
     Server::SocketServer betaWaveServer(betaReplica, betaUsers, betaTransport,
                                         QStringLiteral("beta.localhost"));
+    betaWaveServer.setAttachmentBlobStore(&betaBlobs);
+    betaWaveServer.enableAttachmentTestMode(true);
     betaWaveServer.setProviderReplicaSync(&replicaSync);
     quint16 betaWsPort = 0;
     const auto betaListenFailure = betaWaveServer.listen(0, &betaWsPort);
@@ -724,6 +735,68 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
         QCOMPARE(betaReplica.committedSeq(invitation.conversation), Seq{6});
     }
 
+    const QByteArray federatedAttachmentBytes("federated bytes\0from beta",
+        sizeof("federated bytes\0from beta") - 1);
+    std::optional<AttachmentReference> federatedReference;
+    QString uploadError;
+    betaSocket.uploadAttachment(invitation.conversation,
+        QStringLiteral("application/octet-stream"), QStringLiteral("federated.bin"),
+        federatedAttachmentBytes,
+        [&federatedReference, &uploadError](std::optional<AttachmentReference> reference,
+                                            QString error) {
+          federatedReference = std::move(reference);
+          uploadError = std::move(error);
+        });
+    QTRY_VERIFY_WITH_TIMEOUT(federatedReference || !uploadError.isEmpty(), 10000);
+    QVERIFY2(federatedReference.has_value(), qPrintable(uploadError));
+
+    TypedNode attachmentNode;
+    attachmentNode.kind = TypedNodeKind::Attachment;
+    attachmentNode.attachment = *federatedReference;
+    const BlockBody attachmentBody = BlockBody::fromNodes(
+        BodyFormat::waveBlocksJson(), {attachmentNode});
+    InsertBlock attachmentInsert;
+    attachmentInsert.block = BlockId{QStringLiteral("00000000-0000-4000-8000-0000000000b1")};
+    attachmentInsert.parentThread = ThreadId{QStringLiteral("root")};
+    attachmentInsert.positionIntent = InsertIntent::end();
+    attachmentInsert.body = attachmentBody.canonicalBody();
+    attachmentInsert.bodyFormat = BodyFormat::waveBlocksJson();
+    const int outcomesBeforeAttachment = betaOutcomes.size();
+    betaSocket.submit(OperationBatch::create(invitation.conversation,
+        {Operation{attachmentInsert}}));
+    QTRY_COMPARE_WITH_TIMEOUT(betaOutcomes.size(), outcomesBeforeAttachment + 1, 10000);
+    QString attachmentOutcomeDetail;
+    if (!betaOutcomes.last().isEmpty()) {
+        if (const auto *rejected = std::get_if<Rejected>(&betaOutcomes.last().first()))
+            attachmentOutcomeDetail = rejected->detail;
+        else if (const auto *failed = std::get_if<Failed>(&betaOutcomes.last().first()))
+            attachmentOutcomeDetail = failed->reason;
+        else if (std::holds_alternative<Refusal>(betaOutcomes.last().first()))
+            attachmentOutcomeDetail = QStringLiteral("constant refusal");
+    }
+    QVERIFY2(betaOutcomes.last().size() == 1
+                 && std::holds_alternative<Applied>(betaOutcomes.last().first()),
+             qPrintable(QStringLiteral("the home did not accept the reference after beta staged bytes over mTLS: ")
+                        + attachmentOutcomeDetail));
+    QTRY_COMPARE_WITH_TIMEOUT(betaReplica.committedSeq(invitation.conversation), Seq{7}, 10000);
+    QVERIFY(alphaStore.conversationReferencesAttachment(invitation.conversation,
+                                                         federatedReference->digest()));
+    QCOMPARE(alphaBlobs.read(*federatedReference),
+             std::optional<QByteArray>(federatedAttachmentBytes));
+
+    std::optional<QByteArray> fetchedFederatedBytes;
+    QString fetchError;
+    betaSocket.downloadAttachment(invitation.conversation, federatedReference->digest(),
+        [&fetchedFederatedBytes, &fetchError](std::optional<QByteArray> data, QString error) {
+          fetchedFederatedBytes = std::move(data);
+          fetchError = std::move(error);
+        });
+    QTRY_VERIFY_WITH_TIMEOUT(fetchedFederatedBytes || !fetchError.isEmpty(), 10000);
+    QVERIFY2(fetchedFederatedBytes.has_value(), qPrintable(fetchError));
+    QCOMPARE(*fetchedFederatedBytes, federatedAttachmentBytes);
+    QCOMPARE(betaBlobs.read(*federatedReference),
+             std::optional<QByteArray>(federatedAttachmentBytes));
+
     alphaService.stopListening();
     alphaTransport.setActor(owner);
     alphaTransport.submit(OperationBatch::create(
@@ -740,7 +813,7 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
             });
     replicaSync.reconcileNow();
     QTRY_VERIFY_WITH_TIMEOUT(outageObserved, 10000);
-    QCOMPARE(betaReplica.committedSeq(invitation.conversation), Seq{6});
+    QCOMPARE(betaReplica.committedSeq(invitation.conversation), Seq{7});
     }
 
     const auto serviceRestartFailure = alphaService.listen(
@@ -752,7 +825,7 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
     EventStore restartedReplica(directory.filePath(QStringLiteral("beta-wave.db")));
     const auto reopenedFailure = restartedReplica.open();
     QVERIFY2(!reopenedFailure.has_value(), "beta could not reopen its durable replica after restart");
-    QCOMPARE(restartedReplica.committedSeq(invitation.conversation), Seq{6});
+    QCOMPARE(restartedReplica.committedSeq(invitation.conversation), Seq{7});
     betaProvider.stop();
     QTRY_VERIFY_WITH_TIMEOUT(!betaProvider.isConnected(), 5000);
     Server::ProviderXmppControl restartedBetaProvider(
@@ -769,7 +842,7 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
         betaAuthorities.first(), betaPrivateKey, alphaAuthorities, 60000);
     restartedSync.reconcileNow();
     QTRY_COMPARE_WITH_TIMEOUT(restartedReplica.committedSeq(invitation.conversation),
-                              Seq{7}, 10000);
+                              Seq{8}, 10000);
 }
 
 QTEST_GUILESS_MAIN(TestProviderFederation)

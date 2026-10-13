@@ -3,6 +3,7 @@
 
 #include "wave/DraftCoalescer.h"
 #include "wave/EventStore.h"
+#include "wave/AttachmentBlobStore.h"
 #include "wave/LocalTransport.h"
 #include "wave/Operation.h"
 #include "wave/Types.h"
@@ -66,6 +67,11 @@ public:
     std::optional<Failed> listen(quint16 port, quint16 *boundPort = nullptr);
     void setProviderXmppControl(ProviderXmppControl *control);
     void setProviderReplicaSync(ProviderReplicaSync *sync);
+    void setAttachmentBlobStore(AttachmentBlobStore *attachments);
+    /// Opts an in-process test server into the Stage-8 path before protocol 3 is
+    /// released. Production servers leave this false; their protocol-2 sessions
+    /// reject every attachment frame.
+    void enableAttachmentTestMode(bool enabled) { m_attachmentTestMode = enabled; }
 
     /// Stops listening. Connected sockets are **not** closed: a client that is mid-batch gets
     /// to finish it, because a batch that is committed and unanswered is a batch the client
@@ -122,6 +128,7 @@ private:
             friend bool operator==(const LiveDraft &, const LiveDraft &) = default;
         };
         QList<LiveDraft> liveDrafts;
+        std::optional<Wire::UploadAttachment> pendingAttachmentUpload;
     };
 
     struct PendingBatch
@@ -134,6 +141,7 @@ private:
 
     void onNewConnection();
     void onTextMessageReceived(const QString &message);
+    void onBinaryMessageReceived(const QByteArray &message);
     void onDisconnected();
 
     /// Sends a frame, and does nothing if the peer has gone.
@@ -158,6 +166,8 @@ private:
     void handleUnsubscribe(Peer &peer, const ConversationId &conversation);
     void handlePublishDraft(Peer &peer, const Wire::PublishDraft &publish);
     void handleWithdrawDraft(Peer &peer, const Wire::WithdrawDraft &withdraw);
+    void handleUploadAttachment(Peer &peer, const Wire::UploadAttachment &upload);
+    void handleDownloadAttachment(Peer &peer, const Wire::DownloadAttachment &download);
 
     /// Sends `draft` to the other subscribers who may still read it. Not to
     /// `author`, and not into the log.
@@ -203,6 +213,8 @@ private:
     QHash<QString, PendingBatch> m_pendingBatches;
     ProviderXmppControl *m_providerXmpp = nullptr;
     ProviderReplicaSync *m_providerReplicaSync = nullptr;
+    AttachmentBlobStore *m_attachments = nullptr;
+    bool m_attachmentTestMode = false;
 
     /// Per publisher, per block. A client that ignores its own throttle still
     /// cannot make every keystroke a broadcast.

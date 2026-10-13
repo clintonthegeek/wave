@@ -198,6 +198,7 @@ struct BlockSummary
     /// it, which is Wave's `<blip deleted="true">`.
     bool deleted = false;
     QList<InlineFormatRun> formattedRuns;
+    QList<AttachmentReference> attachments;
     QList<SubConversationLink> subConversations;
 
     friend bool operator==(const BlockSummary &, const BlockSummary &) = default;

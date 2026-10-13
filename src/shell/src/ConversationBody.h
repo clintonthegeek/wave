@@ -41,6 +41,7 @@ struct RenderedBlock
     /// the note in `ConversationBody`.
     int depth = 0;
     QList<InlineFormatRun> formattedRuns;
+    QList<AttachmentReference> attachments;
 
     friend bool operator==(const RenderedBlock &, const RenderedBlock &) = default;
 };

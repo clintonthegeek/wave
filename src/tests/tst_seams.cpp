@@ -14,6 +14,7 @@
 //      built from an engine type, an affinity cannot be omitted.
 
 #include "wave/Document.h"
+#include "wave/AttachmentTransfer.h"
 #include "wave/FederationAdapter.h"
 #include "wave/LocalFederationAdapter.h"
 #include "wave/Operation.h"
@@ -39,6 +40,7 @@ using namespace Wave;
 static_assert(std::is_abstract_v<WaveTransport>, "WaveTransport must be abstract");
 static_assert(std::is_abstract_v<Document>, "Document must be abstract");
 static_assert(std::is_abstract_v<FederationAdapter>, "FederationAdapter must be abstract");
+static_assert(std::is_abstract_v<AttachmentTransfer>, "AttachmentTransfer must be abstract");
 
 // ---------------------------------------------------------------------------
 // 2. Independence: none of the three is derived from, or convertible to, another.
@@ -51,6 +53,8 @@ static_assert(!std::is_base_of_v<Document, WaveTransport>);
 static_assert(!std::is_base_of_v<Document, FederationAdapter>);
 static_assert(!std::is_base_of_v<FederationAdapter, WaveTransport>);
 static_assert(!std::is_base_of_v<FederationAdapter, Document>);
+static_assert(!std::is_base_of_v<AttachmentTransfer, WaveTransport>);
+static_assert(!std::is_base_of_v<WaveTransport, AttachmentTransfer>);
 
 static_assert(!std::is_convertible_v<WaveTransport *, Document *>);
 static_assert(!std::is_convertible_v<Document *, FederationAdapter *>);
@@ -242,6 +246,8 @@ private Q_SLOTS:
     void anchorsAreBlockIdsNotOffsets();
     void operationSetIsClosedAndSevenAreInvertible();
     void bodyFormatRegistryIsClosed();
+    void attachmentReferenceRejectsInvalidMetadata();
+    void attachmentBodyIsTypedAndRoundTrips();
     void batchIdIdentifiesASubmissionNotTheContent();
     void wholeDocumentEngineStagesOneToThree();
     void localFederationIsAnHonestNoOp();
@@ -397,6 +403,66 @@ void TestSeams::bodyFormatRegistryIsClosed()
     // transformation, which is the entire reason Wave's format was not HTML.
     QVERIFY(!BodyFormat::isRegisteredId(QStringLiteral("text/html")));
     QVERIFY(!BodyFormat::isRegisteredId(QStringLiteral("application/xhtml+xml")));
+}
+
+void TestSeams::attachmentReferenceRejectsInvalidMetadata()
+{
+    const QByteArray bytes("hello world");
+    const auto reference = AttachmentReference::fromBytes(
+        QStringLiteral("text/plain"), QStringLiteral("hello.txt"), bytes);
+    QVERIFY2(reference.has_value(), "valid small attachment metadata was rejected");
+    QCOMPARE(reference->digest(),
+             QStringLiteral("sha256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"));
+    QCOMPARE(reference->size(), qint64(11));
+
+    QVERIFY2(!AttachmentReference::create(QStringLiteral("sha256:ABC"),
+                                          QStringLiteral("text/plain"), 11,
+                                          QStringLiteral("hello.txt")),
+             "uppercase or malformed digest passed the closed SHA-256 format");
+    QVERIFY2(!AttachmentReference::create(reference->digest(),
+                                          QStringLiteral("text/plain; charset=utf-8"), 11,
+                                          QStringLiteral("hello.txt")),
+             "media type parameters were accepted into the canonical node");
+    QVERIFY2(!AttachmentReference::create(reference->digest(),
+                                          QStringLiteral("text/plain"), 11,
+                                          QStringLiteral("../hello.txt")),
+             "a path-bearing display name could be used as a file path");
+    QVERIFY2(!AttachmentReference::create(reference->digest(),
+                                          QStringLiteral("text/plain"),
+                                          AttachmentReference::MaximumBytes + 1,
+                                          QStringLiteral("hello.txt")),
+             "an attachment larger than the protocol limit was accepted");
+}
+
+void TestSeams::attachmentBodyIsTypedAndRoundTrips()
+{
+    const QString encoded = QStringLiteral(
+        "[{\"type\":\"attachment\",\"version\":1,"
+        "\"blob\":\"sha256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9\","
+        "\"media_type\":\"text/plain\",\"size\":11,\"name\":\"hello.txt\"}]");
+    QString error;
+    const auto body = BlockBody::fromCanonicalBody(
+        BodyFormat::waveBlocksJson(), encoded, &error);
+    QVERIFY2(body.has_value(), qPrintable(error));
+    QCOMPARE(body->nodes().size(), 1);
+    QCOMPARE(body->nodes().first().kind, TypedNodeKind::Attachment);
+    QVERIFY2(body->nodes().first().attachment.has_value(),
+             "typed attachment node lost its validated metadata");
+    QCOMPARE(body->nodes().first().attachment->name(), QStringLiteral("hello.txt"));
+    QCOMPARE(body->toPlainText(), QString());
+
+    const auto replayed = BlockBody::fromCanonicalBody(
+        BodyFormat::waveBlocksJson(), body->canonicalBody(), &error);
+    QVERIFY2(replayed.has_value(), qPrintable(error));
+    QCOMPARE(replayed->nodes(), body->nodes());
+
+    const QString extraField = QStringLiteral(
+        "[{\"type\":\"attachment\",\"version\":1,"
+        "\"blob\":\"sha256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9\","
+        "\"media_type\":\"text/plain\",\"size\":11,\"name\":\"hello.txt\","
+        "\"secret\":true}]");
+    QVERIFY2(!BlockBody::fromCanonicalBody(BodyFormat::waveBlocksJson(), extraField, &error),
+             "unknown attachment fields must be rejected, not silently lost");
 }
 
 void TestSeams::batchIdIdentifiesASubmissionNotTheContent()

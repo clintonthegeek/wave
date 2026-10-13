@@ -8,6 +8,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QUrl>
+#include <QUrlQuery>
 #include <QScopeGuard>
 #include <QSslConfiguration>
 #include <QSslSocket>
@@ -34,6 +36,7 @@ protected:
 
 constexpr qsizetype kHeaderLimit = 16 * 1024;
 constexpr qsizetype kBodyLimit = 16 * 1024 * 1024;
+constexpr qsizetype kAttachmentLimit = AttachmentReference::MaximumBytes;
 constexpr int kHistoryPageLimit = 8;
 
 QByteArray httpResponse(int status, const QByteArray &body) {
@@ -226,6 +229,7 @@ void ProviderServiceServer::onReadyRead() {
   bool hasContentLength = false;
   bool hasContentType = false;
   bool hasHost = false;
+  QByteArray requestContentType;
   for (qsizetype i = 1; i < lines.size(); ++i) {
     const QByteArray line = lines.at(i).trimmed();
     const qsizetype colon = line.indexOf(':');
@@ -244,7 +248,9 @@ void ProviderServiceServer::onReadyRead() {
       }
       hasContentLength = true;
     } else if (key == "content-type") {
-      if (value.toLower() != "application/json" || hasContentType) {
+      requestContentType = value.toLower();
+      if ((requestContentType != "application/json"
+           && requestContentType != "application/octet-stream") || hasContentType) {
         bad = true;
         break;
       }
@@ -265,7 +271,9 @@ void ProviderServiceServer::onReadyRead() {
     respond(socket, 400, "{}");
     return;
   }
-  if (contentLength > kBodyLimit) {
+  const qint64 bodyLimit = requestContentType == "application/octet-stream"
+      ? kAttachmentLimit : kBodyLimit;
+  if (contentLength > bodyLimit) {
     respond(socket, 413, "{}");
     return;
   }
@@ -281,11 +289,12 @@ void ProviderServiceServer::onReadyRead() {
     respond(socket, 405, "{}");
     return;
   }
-  process(socket, buffer.mid(bodyStart, contentLength));
+  process(socket, buffer.mid(bodyStart, contentLength), requestContentType);
 }
 
 void ProviderServiceServer::process(QSslSocket *socket,
-                                    const QByteArray &body) {
+                                    const QByteArray &body,
+                                    const QByteArray &contentType) {
   const auto domain = peerDomain(socket);
   if (!domain) {
     respond(socket, 403, "{}");
@@ -293,7 +302,80 @@ void ProviderServiceServer::process(QSslSocket *socket,
   }
   const QByteArray first =
       m_input.value(socket).left(m_input.value(socket).indexOf('\n')).trimmed();
-  const QByteArray path = first.split(' ').value(1);
+  const QUrl requestUrl = QUrl::fromEncoded(first.split(' ').value(1));
+  const QByteArray path = requestUrl.path().toUtf8();
+  const QUrlQuery query(requestUrl);
+
+  if (path == (m_basePath + "/v1/attachments/stage").toUtf8()
+      && contentType == "application/octet-stream") {
+    const auto items = query.queryItems(QUrl::FullyDecoded);
+    QSet<QString> keys;
+    QHash<QString, QString> values;
+    for (const auto &[key, value] : items) {
+      if (keys.contains(key)) {
+        respond(socket, 400, "{}");
+        return;
+      }
+      keys.insert(key);
+      values.insert(key, value);
+    }
+    const QSet<QString> expected{QStringLiteral("conversation"), QStringLiteral("digest"),
+        QStringLiteral("media_type"), QStringLiteral("size"), QStringLiteral("name")};
+    bool sizeOk = false;
+    const qint64 size = values.value(QStringLiteral("size")).toLongLong(&sizeOk);
+    const auto reference = sizeOk && keys == expected
+        ? AttachmentReference::create(values.value(QStringLiteral("digest")),
+                                      values.value(QStringLiteral("media_type")), size,
+                                      values.value(QStringLiteral("name")))
+        : std::nullopt;
+    const ConversationId conversation{values.value(QStringLiteral("conversation"))};
+    if (!m_attachmentTestMode || m_attachments == nullptr || !reference
+        || !conversation.value.endsWith(QStringLiteral("@") + m_home.domain)
+        || !m_store.providerMayWrite(conversation, Host{*domain})) {
+      respond(socket, 200, encodedFrame(Wire::RefusalFrame{}));
+      return;
+    }
+    if (body.size() != reference->size() || m_attachments->stage(*reference, body)) {
+      respond(socket, 200, encodedFrame(Wire::RefusalFrame{}));
+      return;
+    }
+    respond(socket, 200, QByteArrayLiteral("{\"staged\":true}"));
+    return;
+  }
+
+  if (path == (m_basePath + "/v1/attachments/read").toUtf8()
+      && contentType == "application/json" && body == QByteArrayLiteral("{}")) {
+    const auto items = query.queryItems(QUrl::FullyDecoded);
+    QSet<QString> keys;
+    QHash<QString, QString> values;
+    for (const auto &[key, value] : items) {
+      if (keys.contains(key)) {
+        respond(socket, 400, "{}");
+        return;
+      }
+      keys.insert(key);
+      values.insert(key, value);
+    }
+    const QSet<QString> expected{QStringLiteral("conversation"), QStringLiteral("digest")};
+    const ConversationId conversation{values.value(QStringLiteral("conversation"))};
+    const QString digest = values.value(QStringLiteral("digest"));
+    if (!m_attachmentTestMode || m_attachments == nullptr || keys != expected
+        || !conversation.value.endsWith(QStringLiteral("@") + m_home.domain)
+        || !m_store.providerMayRead(conversation, Host{*domain})) {
+      respond(socket, 200, encodedFrame(Wire::RefusalFrame{}));
+      return;
+    }
+    const auto reference = m_store.conversationAttachmentReference(conversation, digest);
+    QString error;
+    const auto bytes = reference ? m_attachments->read(*reference, &error) : std::nullopt;
+    if (!reference || !bytes) {
+      respond(socket, 200, encodedFrame(Wire::RefusalFrame{}));
+      return;
+    }
+    respondBytes(socket, 200, *bytes, *reference);
+    return;
+  }
+
   QJsonParseError parseError{};
   const QJsonDocument document = QJsonDocument::fromJson(body, &parseError);
   if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
@@ -479,6 +561,27 @@ void ProviderServiceServer::respond(QSslSocket *socket, int status,
     body = "{}";
   }
   socket->write(httpResponse(status, body));
+  socket->disconnectFromHost();
+}
+
+void ProviderServiceServer::respondBytes(QSslSocket *socket, int status,
+                                         QByteArray body,
+                                         const AttachmentReference &reference) {
+  if (socket == nullptr || socket->state() == QAbstractSocket::UnconnectedState)
+    return;
+  if (body.size() > kAttachmentLimit) {
+    respond(socket, 503, "{}");
+    return;
+  }
+  QByteArray response = "HTTP/1.1 " + QByteArray::number(status) + " OK\r\n"
+      "Content-Type: application/octet-stream\r\nContent-Length: "
+      + QByteArray::number(body.size()) + "\r\nConnection: close\r\n"
+      "X-Wave-Digest: " + reference.digest().toLatin1() + "\r\n"
+      "X-Wave-Media-Type: " + reference.mediaType().toLatin1() + "\r\n"
+      "X-Wave-Size: " + QByteArray::number(reference.size()) + "\r\n"
+      "X-Wave-Name: " + reference.name().toUtf8().toBase64() + "\r\n\r\n";
+  response += body;
+  socket->write(response);
   socket->disconnectFromHost();
 }
 

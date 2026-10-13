@@ -2,6 +2,7 @@
 #pragma once
 
 #include "wave/DraftCoalescer.h"
+#include "wave/AttachmentTransfer.h"
 #include "wave/WaveTransport.h"
 #include "wave/wire/Frames.h"
 
@@ -40,7 +41,7 @@ namespace Wave::Wire
 ///
 /// `isOffline()` reads `connectionState()` and nothing else, so the two cannot disagree — a
 /// transport reporting `Online` while refusing submissions is broken, and the interface says so.
-class WebSocketTransport : public WaveTransport
+class WebSocketTransport : public WaveTransport, public AttachmentTransfer
 {
     Q_OBJECT
 
@@ -86,6 +87,11 @@ public:
     void unsubscribe(const ConversationId &conversation) override;
     void publishDraft(const DraftPreview &draft) override;
     void withdrawDraft(const ConversationId &conversation, const BlockId &block) override;
+    void uploadAttachment(const ConversationId &conversation, const QString &mediaType,
+                          const QString &name, const QByteArray &bytes,
+                          UploadCallback callback) override;
+    void downloadAttachment(const ConversationId &conversation, const QString &digest,
+                            DownloadCallback callback) override;
     ConnectionState connectionState() const override { return m_state; }
     bool isOffline() const override { return m_state != ConnectionState::Online; }
     QString describe() const override { return QStringLiteral("websocket %1").arg(m_url.toString()); }
@@ -107,6 +113,7 @@ private:
     void onConnected();
     void onDisconnected();
     void onTextMessageReceived(const QString &message);
+    void onBinaryMessageReceived(const QByteArray &message);
 
     void send(const Frame &frame);
     void resolveAsFailed(const OperationBatch &batch, const QString &reason);
@@ -133,6 +140,15 @@ private:
     /// would go out later as if the editor were still there.
     DraftCoalescer m_drafts;
     QTimer m_draftTimer;
+
+    enum class TransferState { None, UploadReady, UploadAck, DownloadMetadata, DownloadBytes };
+    TransferState m_transferState = TransferState::None;
+    UploadCallback m_uploadCallback;
+    DownloadCallback m_downloadCallback;
+    std::optional<AttachmentReference> m_uploadReference;
+    std::optional<AttachmentReference> m_downloadReference;
+    QString m_requestedDownloadDigest;
+    QByteArray m_uploadBytes;
 };
 
 } // namespace Wave::Wire

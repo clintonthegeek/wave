@@ -5,6 +5,7 @@
 #include "wave/wire/Frames.h"
 
 #include <QDateTime>
+#include <QRegularExpression>
 #include <QWebSocket>
 
 #include <algorithm>
@@ -29,6 +30,8 @@ WebSocketTransport::WebSocketTransport(QUrl url, QObject *parent)
     connect(m_socket, &QWebSocket::disconnected, this, &WebSocketTransport::onDisconnected);
     connect(m_socket, &QWebSocket::textMessageReceived, this,
             &WebSocketTransport::onTextMessageReceived);
+    connect(m_socket, &QWebSocket::binaryMessageReceived, this,
+            &WebSocketTransport::onBinaryMessageReceived);
     m_draftTimer.setSingleShot(true);
     connect(&m_draftTimer, &QTimer::timeout, this, &WebSocketTransport::flushDrafts);
     m_reconnectTimer.setSingleShot(true);
@@ -123,6 +126,19 @@ void WebSocketTransport::onDisconnected()
     for (const OperationBatch &batch : orphaned) {
         resolveAsFailed(batch, QStringLiteral("the connection closed before the batch was answered"));
     }
+    if (m_uploadCallback) {
+        auto callback = std::move(m_uploadCallback);
+        callback(std::nullopt, QStringLiteral("connection closed during attachment upload"));
+    }
+    if (m_downloadCallback) {
+        auto callback = std::move(m_downloadCallback);
+        callback(std::nullopt, QStringLiteral("connection closed during attachment download"));
+    }
+    m_transferState = TransferState::None;
+    m_uploadReference.reset();
+    m_downloadReference.reset();
+    m_requestedDownloadDigest.clear();
+    m_uploadBytes.clear();
     scheduleReconnect();
 }
 
@@ -199,6 +215,55 @@ void WebSocketTransport::withdrawDraft(const ConversationId &conversation, const
     send(WithdrawDraft{conversation, block});
 }
 
+void WebSocketTransport::uploadAttachment(const ConversationId &conversation,
+                                          const QString &mediaType,
+                                          const QString &name,
+                                          const QByteArray &bytes,
+                                          UploadCallback callback)
+{
+    if (m_transferState != TransferState::None) {
+        callback(std::nullopt, QStringLiteral("another attachment transfer is in flight"));
+        return;
+    }
+    if (isOffline() || (m_negotiatedProtocolVersion != 2 && m_negotiatedProtocolVersion != 3)) {
+        callback(std::nullopt, QStringLiteral("attachment transfer is unavailable in this session"));
+        return;
+    }
+    const auto reference = AttachmentReference::fromBytes(mediaType, name, bytes);
+    if (!reference) {
+        callback(std::nullopt, QStringLiteral("attachment metadata or size is invalid"));
+        return;
+    }
+    m_transferState = TransferState::UploadReady;
+    m_uploadCallback = std::move(callback);
+    m_uploadReference = *reference;
+    m_uploadBytes = bytes;
+    send(UploadAttachment{conversation, *reference});
+}
+
+void WebSocketTransport::downloadAttachment(const ConversationId &conversation,
+                                            const QString &digest,
+                                            DownloadCallback callback)
+{
+    if (m_transferState != TransferState::None) {
+        callback(std::nullopt, QStringLiteral("another attachment transfer is in flight"));
+        return;
+    }
+    if (isOffline() || (m_negotiatedProtocolVersion != 2 && m_negotiatedProtocolVersion != 3)) {
+        callback(std::nullopt, QStringLiteral("attachment transfer is unavailable in this session"));
+        return;
+    }
+    static const QRegularExpression digestPattern(QStringLiteral("^sha256:[0-9a-f]{64}$"));
+    if (!digestPattern.match(digest).hasMatch()) {
+        callback(std::nullopt, QStringLiteral("attachment digest is malformed"));
+        return;
+    }
+    m_transferState = TransferState::DownloadMetadata;
+    m_downloadCallback = std::move(callback);
+    m_requestedDownloadDigest = digest;
+    send(DownloadAttachment{conversation, digest});
+}
+
 void WebSocketTransport::flushDrafts()
 {
     if (isOffline()) {
@@ -268,6 +333,22 @@ void WebSocketTransport::onTextMessageReceived(const QString &message)
     }
 
     if (std::holds_alternative<RefusalFrame>(*decoded)) {
+        if (m_transferState != TransferState::None) {
+            if (m_uploadCallback) {
+                auto callback = std::move(m_uploadCallback);
+                callback(std::nullopt, QStringLiteral("attachment transfer was refused"));
+            }
+            if (m_downloadCallback) {
+                auto callback = std::move(m_downloadCallback);
+                callback(std::nullopt, QStringLiteral("attachment transfer was refused"));
+            }
+            m_transferState = TransferState::None;
+            m_uploadReference.reset();
+            m_downloadReference.reset();
+            m_requestedDownloadDigest.clear();
+            m_uploadBytes.clear();
+            return;
+        }
         // §7.3: one refusal, no reason, and it means *not online* — there is no other way for
         // the server to say it. The caller is not told whether the password was wrong or the
         // account is disabled, which is the point.
@@ -277,6 +358,19 @@ void WebSocketTransport::onTextMessageReceived(const QString &message)
         // token and went nowhere, and `hasToken()` answered true to a caller deciding whether
         // it could reconnect.
         m_token.clear();
+        if (m_uploadCallback) {
+            auto callback = std::move(m_uploadCallback);
+            callback(std::nullopt, QStringLiteral("attachment transfer was refused"));
+        }
+        if (m_downloadCallback) {
+            auto callback = std::move(m_downloadCallback);
+            callback(std::nullopt, QStringLiteral("attachment transfer was refused"));
+        }
+        m_transferState = TransferState::None;
+        m_uploadReference.reset();
+        m_downloadReference.reset();
+        m_requestedDownloadDigest.clear();
+        m_uploadBytes.clear();
         m_connectionDesired = false;
         setState(ConnectionState::Offline);
         return;
@@ -314,6 +408,66 @@ void WebSocketTransport::onTextMessageReceived(const QString &message)
         Q_EMIT draftWithdrawn(withdrawn->author, withdrawn->conversation, withdrawn->block);
         return;
     }
+
+    if (std::holds_alternative<AttachmentUploadReady>(*decoded)) {
+        if (m_transferState != TransferState::UploadReady || !m_uploadReference)
+            return;
+        m_transferState = TransferState::UploadAck;
+        m_socket->sendBinaryMessage(m_uploadBytes);
+        return;
+    }
+    if (std::holds_alternative<AttachmentUploaded>(*decoded)) {
+        if (m_transferState != TransferState::UploadAck || !m_uploadReference)
+            return;
+        auto callback = std::move(m_uploadCallback);
+        AttachmentReference reference = *m_uploadReference;
+        m_transferState = TransferState::None;
+        m_uploadReference.reset();
+        m_uploadBytes.clear();
+        if (callback)
+            callback(reference, {});
+        return;
+    }
+    if (const auto *download = std::get_if<AttachmentDownload>(&*decoded)) {
+        if (m_transferState != TransferState::DownloadMetadata) {
+            m_socket->close();
+            return;
+        }
+        if (download->reference.digest() != m_requestedDownloadDigest) {
+            auto callback = std::move(m_downloadCallback);
+            m_transferState = TransferState::None;
+            m_requestedDownloadDigest.clear();
+            if (callback)
+                callback(std::nullopt, QStringLiteral("host returned a different attachment digest"));
+            m_socket->close();
+            return;
+        }
+        m_downloadReference = download->reference;
+        m_transferState = TransferState::DownloadBytes;
+        return;
+    }
+}
+
+void WebSocketTransport::onBinaryMessageReceived(const QByteArray &message)
+{
+    if (m_transferState != TransferState::DownloadBytes || !m_downloadReference) {
+        m_socket->close();
+        return;
+    }
+    const auto reference = *m_downloadReference;
+    const auto verified = AttachmentReference::fromBytes(reference.mediaType(), reference.name(), message);
+    auto callback = std::move(m_downloadCallback);
+    m_transferState = TransferState::None;
+    m_downloadReference.reset();
+    m_requestedDownloadDigest.clear();
+    if (!verified || *verified != reference) {
+        if (callback)
+            callback(std::nullopt, QStringLiteral("downloaded attachment failed integrity verification"));
+        m_socket->close();
+        return;
+    }
+    if (callback)
+        callback(message, {});
 }
 
 } // namespace Wave::Wire

@@ -537,6 +537,16 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     else
         rowLayout->addWidget(body, 1);
 
+    for (const AttachmentReference &attachment : block.attachments) {
+        auto *attachmentLabel = new QLabel(row);
+        attachmentLabel->setObjectName(QStringLiteral("blockAttachment"));
+        attachmentLabel->setText(i18n("Attachment: %1 (%2 bytes)", attachment.name(),
+                                      attachment.size()));
+        attachmentLabel->setToolTip(i18n("This file is stored as an authorized conversation attachment."));
+        attachmentLabel->setProperty("attachmentDigest", attachment.digest());
+        rowLayout->addWidget(attachmentLabel, 0, Qt::AlignTop);
+    }
+
     for (const SubConversationLink &child : block.subConversations) {
         auto *link = new QPushButton(row);
         link->setObjectName(QStringLiteral("privateSubConversationLink"));
@@ -632,7 +642,7 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     m_rows.insert(block.id.value, row);
     m_rendered.append(
         RenderedBlock{block.id, participantLocalPart(block.author.address), block.body, block.deleted, depth,
-                      block.formattedRuns});
+                      block.formattedRuns, block.attachments});
     updateDraftLabel(block.id.value);
 }
 

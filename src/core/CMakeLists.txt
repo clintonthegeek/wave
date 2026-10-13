@@ -1,10 +1,11 @@
-# wavecore — the four seams, and nothing else
+# wavecore — the five seams, and nothing else
 #
 # This target deliberately contains no conversation model, no event log and no
 # storage. It holds the vocabulary types the protocol spec names, the three
 # interfaces T-003 froze, and one trivial implementation of two of them.
 
 set(wavecore_PUBLIC_HEADERS
+    include/wave/AttachmentTransfer.h
     include/wave/Types.h
     include/wave/Position.h
     include/wave/Refusal.h
@@ -30,6 +31,7 @@ set(wavecore_PUBLIC_HEADERS
 
 add_library(wavecore STATIC
     ${wavecore_PUBLIC_HEADERS}
+    src/AttachmentTransfer.cpp
     src/Types.cpp
     src/Position.cpp
     src/Refusal.cpp

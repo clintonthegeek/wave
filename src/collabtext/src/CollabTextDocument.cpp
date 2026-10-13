@@ -264,6 +264,7 @@ bool decodeLocalHistory(const QByteArray &bytes, CollabText::Crdt::LocalHistoryS
 struct CollabTextDocument::Entry
 {
     std::unique_ptr<CollabText::CrdtEngine> engine;
+    std::optional<BlockBody> typedBody;
     // Writer state is actor-local: it carries undo history that cannot be
     // reconstructed by replaying the shared log. Keep it alive for this
     // document session; durable restart persistence is owned by Wave's local
@@ -315,9 +316,12 @@ void CollabTextDocument::createBlock(const BlockId &block, const BlockBody &body
     if (block.isNull() || m_entries.contains(block.value))
         throw std::invalid_argument("Document block must be non-null and created exactly once");
     QString text;
-    if (!plainBodyText(body, text))
-        throw std::invalid_argument("CollabTextDocument currently accepts only text/plain bodies");
+    const bool plain = plainBodyText(body, text);
+    if (!plain && body.format() != BodyFormat::waveBlocksJson())
+        throw std::invalid_argument("CollabTextDocument does not recognize the block body format");
     auto entry = createEntry(block);
+    if (!plain)
+        entry->typedBody = body;
     if (!text.isEmpty()) {
         auto operation = entry->engine->try_insert(0, text.toUtf8().toStdString());
         if (!operation.ok())
@@ -358,6 +362,8 @@ std::optional<BlockBody> CollabTextDocument::body(const BlockId &block) const
     const auto it = m_entries.constFind(block.value);
     if (it == m_entries.cend())
         return std::nullopt;
+    if (it.value()->typedBody)
+        return it.value()->typedBody;
     const std::string text = it.value()->engine->text();
     const QString plain = QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
     if (it.value()->formats.isEmpty()) return BlockBody::plainText(plain);
@@ -443,6 +449,8 @@ DocumentUpdateResult CollabTextDocument::applyFormatMutation(const BlockId &bloc
 {
     auto it = m_entries.find(block.value);
     if (it == m_entries.end()) return {DocumentUpdateStatus::BlockMissing, {}, QStringLiteral("format block missing")};
+    if (it.value()->typedBody)
+        return {DocumentUpdateStatus::Unsupported, {}, QStringLiteral("typed non-text body does not accept text formatting")};
     auto &formats = it.value()->formats;
     if (mutation.action != FormatMutationAction::Create
         && mutation.action != FormatMutationAction::SetDeleted)
@@ -511,9 +519,16 @@ BodyWriteResult CollabTextDocument::setBody(const BlockId &block,
     if (it.value()->revision != expectedRevision)
         return BodyWriteResult::RevisionMismatch;
     QString text;
-    if (!plainBodyText(body, text))
+    const bool plain = plainBodyText(body, text);
+    if (!plain && body.format() != BodyFormat::waveBlocksJson())
         return BodyWriteResult::UnsupportedFormat;
     auto &entry = *it.value();
+    if (!plain) {
+        entry.typedBody = body;
+        entry.revision = Revision{entry.revision.value + 1};
+        Q_EMIT bodyChanged(block, body, entry.revision);
+        return BodyWriteResult::Written;
+    }
     const std::string currentText = entry.engine->text();
     const QByteArray replacement = text.toUtf8();
     if (currentText != std::string(replacement.constData(), static_cast<std::size_t>(replacement.size()))) {
@@ -526,6 +541,7 @@ BodyWriteResult CollabTextDocument::setBody(const BlockId &block,
             throw std::runtime_error("failed to encode deterministic legacy replacement");
         entry.history.push_back(std::move(encoded.value()));
     }
+    entry.typedBody.reset();
     entry.revision = Revision{entry.revision.value + 1};
     const auto current = this->body(block);
     Q_EMIT bodyChanged(block, *current, entry.revision);
@@ -540,6 +556,8 @@ DocumentUpdateResult CollabTextDocument::createTextUpdate(const BlockId &block,
     const auto found = m_entries.constFind(block.value);
     if (found == m_entries.cend())
         return {DocumentUpdateStatus::BlockMissing, {}, QStringLiteral("block is not present")};
+    if (found.value()->typedBody)
+        return {DocumentUpdateStatus::Unsupported, {}, QStringLiteral("typed non-text body does not accept text updates")};
     if (!m_writerIdentity)
         return {DocumentUpdateStatus::Unsupported, {}, QStringLiteral("no durable writer identity is configured")};
     if (start < 0 || removeLength < 0 || start > std::numeric_limits<int>::max()
@@ -594,6 +612,8 @@ DocumentMarkerUpdateResult CollabTextDocument::createMarkerUpdate(const BlockId 
     const auto found = m_entries.constFind(block.value);
     if (found == m_entries.cend())
         return {DocumentUpdateStatus::BlockMissing, {}, Position::null(), QStringLiteral("block is not present")};
+    if (found.value()->typedBody)
+        return {DocumentUpdateStatus::Unsupported, {}, Position::null(), QStringLiteral("typed non-text body has no within-block markers")};
     if (!m_writerIdentity)
         return {DocumentUpdateStatus::Unsupported, {}, Position::null(),
                 QStringLiteral("no durable writer identity is configured")};
@@ -667,6 +687,8 @@ DocumentMarkerUpdateResult CollabTextDocument::createMarkerCompensationUpdate(co
     const auto found = m_entries.constFind(block.value);
     if (found == m_entries.cend())
         return {DocumentUpdateStatus::BlockMissing, {}, Position::null(), QStringLiteral("block is not present")};
+    if (found.value()->typedBody)
+        return {DocumentUpdateStatus::Unsupported, {}, Position::null(), QStringLiteral("typed non-text body has no within-block markers")};
     if (!m_writerIdentity)
         return {DocumentUpdateStatus::Unsupported, {}, Position::null(),
                 QStringLiteral("no durable writer identity is configured")};
@@ -784,6 +806,8 @@ DocumentUpdateResult CollabTextDocument::applyAcceptedUpdate(const BlockId &bloc
     auto it = m_entries.find(block.value);
     if (it == m_entries.end())
         return {DocumentUpdateStatus::BlockMissing, {}, QStringLiteral("block is not present")};
+    if (it.value()->typedBody)
+        return {DocumentUpdateStatus::Unsupported, {}, QStringLiteral("typed non-text body does not accept text updates")};
     std::string bytes;
     if (!unwrapUpdate(update, bytes))
         return {DocumentUpdateStatus::Rejected, {}, QStringLiteral("malformed or noncanonical wdlt1 update")};

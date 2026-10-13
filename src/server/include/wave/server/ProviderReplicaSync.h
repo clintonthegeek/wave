@@ -2,6 +2,7 @@
 #pragma once
 
 #include "wave/EventStore.h"
+#include "wave/AttachmentBlobStore.h"
 #include "wave/server/ProviderServiceClient.h"
 #include "wave/server/ProviderXmpp.h"
 
@@ -23,6 +24,9 @@ class ProviderReplicaSync final : public QObject {
 public:
   using ForwardCallback =
       std::function<void(std::optional<ProviderBatchResult>, QString)>;
+  using AttachmentStageCallback = std::function<void(bool, QString)>;
+  using AttachmentFetchCallback =
+      std::function<void(std::optional<ProviderAttachmentDownload>, QString)>;
   ProviderReplicaSync(Host localProvider, EventStore &replicas,
                       ProviderXmppControl &xmpp,
                       QSslCertificate clientCertificate, QSslKey clientKey,
@@ -38,6 +42,13 @@ public:
   bool canServeReplica(const ConversationId &conversation) const;
   void forward(const Actor &actor, const Wire::Submit &submit,
                ForwardCallback callback);
+  void setAttachmentBlobStore(AttachmentBlobStore *attachments)
+  { m_attachments = attachments; }
+  void stageAttachment(const ConversationId &conversation,
+                       const AttachmentReference &reference, const QByteArray &bytes,
+                       AttachmentStageCallback callback);
+  void fetchAttachment(const ConversationId &conversation, const QString &digest,
+                       AttachmentFetchCallback callback);
 
 Q_SIGNALS:
   void membershipRefreshed(const QString &home, const QList<Wave::ConversationId> &ids);
@@ -60,6 +71,7 @@ private:
 
   Host m_localProvider;
   EventStore &m_replicas;
+  AttachmentBlobStore *m_attachments = nullptr;
   ProviderXmppControl &m_xmpp;
   QSslCertificate m_clientCertificate;
   QSslKey m_clientKey;

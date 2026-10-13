@@ -2,6 +2,7 @@
 #pragma once
 
 #include "wave/EventStore.h"
+#include "wave/AttachmentBlobStore.h"
 #include "wave/LocalTransport.h"
 #include "wave/server/ProviderXmpp.h"
 
@@ -34,6 +35,9 @@ public:
          quint16 *boundPort = nullptr,
          const QHostAddress &address = QHostAddress::AnyIPv4);
   void stopListening();
+  void setAttachmentBlobStore(AttachmentBlobStore *attachments) { m_attachments = attachments; }
+  /// Test-only feature opt-in before protocol-3 coordinated release.
+  void enableAttachmentTestMode(bool enabled) { m_attachmentTestMode = enabled; }
   quint16 port() const { return m_port; }
 
 private:
@@ -41,14 +45,18 @@ private:
   void onEncrypted();
   void onReadyRead();
   void onDisconnected();
-  void process(QSslSocket *socket, const QByteArray &request);
+  void process(QSslSocket *socket, const QByteArray &request, const QByteArray &contentType);
   void respond(QSslSocket *socket, int status, QByteArray body);
+  void respondBytes(QSslSocket *socket, int status, QByteArray body,
+                    const AttachmentReference &reference);
   std::optional<QString> peerDomain(const QSslSocket *socket) const;
 
   EventStore &m_store;
   LocalTransport &m_transport;
   Host m_home;
   ProviderTrustPolicy &m_trust;
+  AttachmentBlobStore *m_attachments = nullptr;
+  bool m_attachmentTestMode = false;
   QString m_basePath;
   QTcpServer *m_server = nullptr;
   quint16 m_port = 0;

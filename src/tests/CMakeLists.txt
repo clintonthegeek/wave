@@ -1,6 +1,6 @@
 # The seam tests and the harness.
 #
-# Everything here is about the four interfaces holding, not about the protocol
+# Everything here is about the interfaces holding, not about the protocol
 # working: that each is abstract, that each can be implemented on its own, and
 # that the types make §7.3's rules impossible to violate by accident.
 
@@ -216,3 +216,13 @@ target_link_libraries(tst_collabtext_document PRIVATE
     Qt6::Test
 )
 add_test(NAME tst_collabtext_document COMMAND tst_collabtext_document)
+
+# T-801: byte storage integrity, immutable promotion, and reference-aware orphan collection.
+add_executable(tst_attachments tst_attachments.cpp)
+target_compile_definitions(tst_attachments PRIVATE
+    WAVE_STAGE8_FIXTURE_PATH="${CMAKE_SOURCE_DIR}/docs/specs/fixtures/0003-stage8-typed-extensions.json"
+)
+target_link_libraries(tst_attachments PRIVATE
+    Wave::Server Wave::Wire Wave::Store Qt6::Test Qt6::WebSockets
+)
+add_test(NAME tst_attachments COMMAND tst_attachments)

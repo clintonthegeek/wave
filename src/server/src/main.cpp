@@ -9,6 +9,7 @@
 
 #include "wave/EventStore.h"
 #include "wave/LocalTransport.h"
+#include "wave/AttachmentBlobStore.h"
 #include "wave/LocalStore.h"
 #include "wave/server/ConversationRegistry.h"
 #include "wave/server/SocketServer.h"
@@ -19,6 +20,7 @@
 #include "wave/collabtext/DurableIdentityAllocator.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QByteArray>
 #include <QStandardPaths>
@@ -264,9 +266,28 @@ int main(int argc, char **argv)
 
         // The host's writer. Its actor is overwritten per authenticated submit; the provider
         // identity is separate from the actor session, and the log stays this process's store.
+        Wave::AttachmentBlobStore attachments(QDir(path).filePath(QStringLiteral("attachments")));
+        if (const auto failure = attachments.open()) {
+            out << "cannot open attachment store: " << failure->reason << "\n";
+            return 1;
+        }
+        const auto referencedAttachments = store.referencedAttachmentDigests();
+        if (!referencedAttachments) {
+            out << "cannot verify attachment references before orphan collection\n";
+            return 1;
+        }
+        QString collectionError;
+        if (!attachments.collectOrphans(*referencedAttachments,
+                                        QDateTime::currentMSecsSinceEpoch(),
+                                        &collectionError)) {
+            out << "cannot collect attachment orphans: " << collectionError << "\n";
+            return 1;
+        }
         Wave::LocalTransport transport(store);
+        transport.setAttachmentBlobStore(&attachments);
         const QString homeDomain = qEnvironmentVariable("WAVE_HOST", QStringLiteral("waves.local"));
         Wave::Server::SocketServer sockets(store, users, transport, homeDomain);
+        sockets.setAttachmentBlobStore(&attachments);
         std::unique_ptr<Wave::Server::ProviderXmppControl> providerXmpp;
         std::unique_ptr<Wave::Server::ProviderServiceServer> providerService;
         std::unique_ptr<Wave::Server::ProviderReplicaSync> replicaSync;
@@ -349,6 +370,7 @@ int main(int argc, char **argv)
             }
             providerService = std::make_unique<Wave::Server::ProviderServiceServer>(
                 store, transport, Wave::Host{homeDomain}, providerXmpp->trustPolicy(), endpoint.path());
+            providerService->setAttachmentBlobStore(&attachments);
             if (const auto failure = providerService->listen(
                     static_cast<quint16>(configuredServicePort), serviceCertificates.first(),
                     serviceKey, clientAuthorities)) {
@@ -359,6 +381,7 @@ int main(int argc, char **argv)
             replicaSync = std::make_unique<Wave::Server::ProviderReplicaSync>(
                 Wave::Host{homeDomain}, store, *providerXmpp,
                 serviceCertificates.first(), serviceKey, clientAuthorities);
+            replicaSync->setAttachmentBlobStore(&attachments);
             sockets.setProviderReplicaSync(replicaSync.get());
             providerXmpp->start();
             replicaSync->start();

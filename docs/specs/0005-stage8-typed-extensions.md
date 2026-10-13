@@ -2,6 +2,7 @@
 
 **Status:** binding · **Version:** 1 · **Date:** 2026-10-13 · **Task:** T-800
 **Decision:** [ADR 0020](../adr/0020-stage8-typed-extension-boundaries.md)
+**Attachment transfer:** [ADR 0021](../adr/0021-attachment-transfer-seam.md)
 **Amends:** extension points and stage-8 statements in
 [`0001-wave-0.1-protocol.md`](0001-wave-0.1-protocol.md), especially §§4.5,
 4.5.3, 9.2 and 12. **Supersedes:** nothing.
@@ -130,11 +131,18 @@ storage-integrity check.
 
 ### 3.2 Upload, read and lifetime
 
-Blob transfer is a separate bounded service operation, not a new conversation
-event. Upload requires an authenticated actor with current write permission in
-the target conversation. The service may store an unreferenced staged blob, but
-it is not visible to readers and is eligible for orphan collection after 24
-hours without a committed reference. The host accepts the attachment node only if the
+Blob transfer uses the separate `AttachmentTransfer` capability from ADR 0021;
+it is not a conversation event or a method on `WaveTransport`. The asynchronous
+upload receives typed metadata and bytes from the authenticated session. Its
+WebSocket binding sends a metadata text frame followed by one binary message;
+downloads return the metadata text frame then one binary message. One transfer
+may be in flight on a socket, and the whole transfer is bounded by the 25 MiB
+limit. Provider-to-provider stage/read routes use the existing mutual-TLS
+service and carry raw bytes separately from history/events. Upload requires an
+authenticated actor with current write permission in the target conversation.
+The service may store an unreferenced staged blob, but it is not visible to
+readers and is eligible for orphan collection after 24 hours without a
+committed reference. The host accepts the attachment node only if the
 referenced staged or already stored blob has the declared digest, size and media
 type policy.
 
@@ -154,6 +162,13 @@ garbage-collected; committed references may not.
 **Replay:** event replay reconstructs the typed reference. Blob bytes are
 immutable external content verified by digest. A missing/corrupt committed blob
 is a host integrity failure, never an empty attachment.
+
+At a remote provider, the local actor must be a current member of the replicated
+conversation. Upload bytes are staged at the home before the referencing batch
+is forwarded; download bytes are fetched from the home over the provider service
+and cached only after digest/size verification. The home checks current
+provider entitlement and the exact reference on each request. Provider trust
+alone does not authorize content.
 
 **Gate:** `tst_attachments` (T-801) uploads, accepts, downloads, restarts,
 replays at head and before deletion, verifies exact digest/bytes, collects an

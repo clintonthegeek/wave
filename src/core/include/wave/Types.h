@@ -9,6 +9,7 @@
 #include <compare>
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 /// The vocabulary of docs/specs/0001-wave-0.1-protocol.md, restated in C++.
 ///
@@ -285,6 +286,41 @@ private:
     explicit BodyFormat(QString id) : m_id(std::move(id)) { }
 
     QString m_id;
+};
+
+/// A validated immutable blob reference used by the typed attachment node.
+/// The digest is public metadata, never a bearer authorization token.
+class AttachmentReference
+{
+public:
+    static constexpr qint64 MaximumBytes = 26'214'400;
+
+    static std::optional<AttachmentReference> create(QString digest,
+                                                       QString mediaType,
+                                                       qint64 size,
+                                                       QString name);
+    static std::optional<AttachmentReference> fromBytes(const QString &mediaType,
+                                                          const QString &name,
+                                                          const QByteArray &bytes);
+
+    const QString &digest() const { return m_digest; }
+    const QString &mediaType() const { return m_mediaType; }
+    qint64 size() const { return m_size; }
+    const QString &name() const { return m_name; }
+
+    friend bool operator==(const AttachmentReference &, const AttachmentReference &) = default;
+
+private:
+    AttachmentReference(QString digest, QString mediaType, qint64 size, QString name)
+        : m_digest(std::move(digest)), m_mediaType(std::move(mediaType)),
+          m_size(size), m_name(std::move(name))
+    {
+    }
+
+    QString m_digest;
+    QString m_mediaType;
+    qint64 m_size;
+    QString m_name;
 };
 
 // ---------------------------------------------------------------------------

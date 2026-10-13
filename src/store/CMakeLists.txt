@@ -10,6 +10,7 @@
 # that needed SQLite would be a seam that had stopped being a seam.
 
 set(wavestore_PUBLIC_HEADERS
+    include/wave/AttachmentBlobStore.h
     include/wave/Schema.h
     include/wave/Canonical.h
     include/wave/EventStore.h
@@ -26,6 +27,7 @@ set(wavestore_PUBLIC_HEADERS
 add_library(wavestore STATIC
     ${wavestore_PUBLIC_HEADERS}
     src/OrderKeys.cpp
+    src/AttachmentBlobStore.cpp
     src/Schema.cpp
     src/Canonical.cpp
     src/EventStore.cpp

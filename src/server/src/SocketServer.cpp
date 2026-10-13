@@ -144,12 +144,19 @@ void SocketServer::onNewConnection()
         return;
 
     while (QWebSocket *socket = server->nextPendingConnection()) {
+        // Reject oversized WebSocket messages while Qt is still receiving them; checking only
+        // `binaryMessageReceived` would allocate an attacker-controlled payload before applying
+        // the attachment limit.
+        socket->setMaxAllowedIncomingFrameSize(AttachmentReference::MaximumBytes);
+        socket->setMaxAllowedIncomingMessageSize(AttachmentReference::MaximumBytes);
         auto *peer = new Peer;
         peer->socket = socket;
         m_peers.append(peer);
 
         connect(socket, &QWebSocket::textMessageReceived, this,
                 &SocketServer::onTextMessageReceived);
+        connect(socket, &QWebSocket::binaryMessageReceived, this,
+                &SocketServer::onBinaryMessageReceived);
         connect(socket, &QWebSocket::disconnected, this, &SocketServer::onDisconnected);
     }
 }
@@ -169,6 +176,11 @@ void SocketServer::onDisconnected()
             return;
         }
     }
+}
+
+void SocketServer::setAttachmentBlobStore(AttachmentBlobStore *attachments)
+{
+    m_attachments = attachments;
 }
 
 void SocketServer::send(Peer &peer, const Wire::Frame &frame)
@@ -200,6 +212,12 @@ void SocketServer::onTextMessageReceived(const QString &message)
     if (found == nullptr)
         return;
     Peer &peer = *found;
+    if (peer.pendingAttachmentUpload) {
+        sendRefusal(peer, QStringLiteral("expected binary attachment payload"));
+        peer.pendingAttachmentUpload.reset();
+        peer.socket->close();
+        return;
+    }
 
     const auto decoded = Wire::decode(message.toUtf8());
     if (!decoded.has_value()) {
@@ -252,10 +270,156 @@ void SocketServer::onTextMessageReceived(const QString &message)
         handlePublishDraft(peer, *publish);
     } else if (const auto *withdraw = std::get_if<Wire::WithdrawDraft>(&*decoded)) {
         handleWithdrawDraft(peer, *withdraw);
+    } else if (const auto *upload = std::get_if<Wire::UploadAttachment>(&*decoded)) {
+        handleUploadAttachment(peer, *upload);
+    } else if (const auto *download = std::get_if<Wire::DownloadAttachment>(&*decoded)) {
+        handleDownloadAttachment(peer, *download);
     } else {
         sendRefusal(peer, QStringLiteral("unhandled client frame %1")
                              .arg(Wire::frameTypeId(type)));
     }
+}
+
+void SocketServer::onBinaryMessageReceived(const QByteArray &message)
+{
+    auto *socket = qobject_cast<QWebSocket *>(sender());
+    Peer *found = nullptr;
+    for (Peer *peer : m_peers) {
+        if (peer->socket == socket) {
+            found = peer;
+            break;
+        }
+    }
+    if (found == nullptr)
+        return;
+    Peer &peer = *found;
+    if (!peer.actor || !peer.pendingAttachmentUpload || m_attachments == nullptr
+        || message.size() > AttachmentReference::MaximumBytes) {
+        sendRefusal(peer, QStringLiteral("unexpected or oversized attachment payload"));
+        peer.pendingAttachmentUpload.reset();
+        peer.socket->close();
+        return;
+    }
+    const Wire::UploadAttachment upload = *peer.pendingAttachmentUpload;
+    peer.pendingAttachmentUpload.reset();
+    if (!isHomeConversation(upload.conversation)) {
+        if (m_providerReplicaSync == nullptr
+            || !m_providerReplicaSync->canServeReplica(upload.conversation)) {
+            sendRefusal(peer, QStringLiteral("remote attachment conversation is unavailable"));
+            return;
+        }
+        QPointer<SocketServer> self(this);
+        QPointer<QWebSocket> clientSocket(peer.socket);
+        m_providerReplicaSync->stageAttachment(
+            upload.conversation, upload.reference, message,
+            [self, clientSocket, actor = *peer.actor, conversation = upload.conversation](
+                bool staged, QString error) {
+              if (!self || !clientSocket)
+                return;
+              for (Peer *current : self->m_peers) {
+                if (current->socket != clientSocket)
+                  continue;
+                if (!current->actor || *current->actor != actor
+                    || !self->m_store.actorMayWrite(conversation, actor)) {
+                  self->sendRefusal(*current, QStringLiteral("attachment upload authorization changed"));
+                  return;
+                }
+                if (!staged) {
+                  self->sendRefusal(*current, error);
+                  return;
+                }
+                self->send(*current, Wire::AttachmentUploaded{});
+                return;
+              }
+            });
+        return;
+    }
+    const auto failure = m_attachments->stage(upload.reference, message);
+    if (failure) {
+        sendRefusal(peer, failure->reason);
+        return;
+    }
+    send(peer, Wire::AttachmentUploaded{});
+}
+
+void SocketServer::handleUploadAttachment(Peer &peer, const Wire::UploadAttachment &upload)
+{
+    const bool featureEnabled = peer.protocolVersion == 3 || m_attachmentTestMode;
+    if (!featureEnabled || m_attachments == nullptr || peer.pendingAttachmentUpload
+        || !peer.actor || !m_store.actorMayWrite(upload.conversation, *peer.actor)) {
+        sendRefusal(peer, QStringLiteral("attachment upload is unavailable or unauthorized"));
+        return;
+    }
+    if (!isHomeConversation(upload.conversation)
+        && (m_providerReplicaSync == nullptr
+            || !m_providerReplicaSync->canServeReplica(upload.conversation))) {
+        sendRefusal(peer, QStringLiteral("remote attachment conversation is unavailable"));
+        return;
+    }
+    peer.pendingAttachmentUpload = upload;
+    send(peer, Wire::AttachmentUploadReady{});
+}
+
+void SocketServer::handleDownloadAttachment(Peer &peer,
+                                            const Wire::DownloadAttachment &download)
+{
+    const bool featureEnabled = peer.protocolVersion == 3 || m_attachmentTestMode;
+    if (!featureEnabled || m_attachments == nullptr || !peer.actor
+        || !m_store.actorMayRead(download.conversation, *peer.actor)) {
+        sendRefusal(peer, QStringLiteral("attachment download is unavailable or unauthorized"));
+        return;
+    }
+    const auto reference = m_store.conversationAttachmentReference(
+        download.conversation, download.digest);
+    if (!reference) {
+        sendRefusal(peer, QStringLiteral("attachment reference is unavailable"));
+        return;
+    }
+    if (!isHomeConversation(download.conversation)) {
+        if (m_providerReplicaSync == nullptr
+            || !m_providerReplicaSync->canServeReplica(download.conversation)) {
+            sendRefusal(peer, QStringLiteral("remote attachment conversation is unavailable"));
+            return;
+        }
+        QPointer<SocketServer> self(this);
+        QPointer<QWebSocket> clientSocket(peer.socket);
+        const Actor actor = *peer.actor;
+        const AttachmentReference expected = *reference;
+        m_providerReplicaSync->fetchAttachment(
+            download.conversation, download.digest,
+            [self, clientSocket, actor, conversation = download.conversation, expected](
+                std::optional<ProviderAttachmentDownload> fetched, QString error) {
+              if (!self || !clientSocket)
+                return;
+              for (Peer *current : self->m_peers) {
+                if (current->socket != clientSocket)
+                  continue;
+                if (!current->actor || *current->actor != actor
+                    || !self->m_store.actorMayRead(conversation, actor)) {
+                  self->sendRefusal(*current, QStringLiteral("attachment read authorization changed"));
+                  return;
+                }
+                if (!fetched || fetched->reference != expected) {
+                  self->sendRefusal(*current, error.isEmpty()
+                      ? QStringLiteral("attachment bytes are unavailable") : error);
+                  return;
+                }
+                self->send(*current, Wire::AttachmentDownload{fetched->reference});
+                current->socket->sendBinaryMessage(fetched->bytes);
+                return;
+              }
+            });
+        return;
+    }
+    QString error;
+    const auto bytes = m_attachments->read(*reference, &error);
+    if (!bytes || bytes->size() > AttachmentReference::MaximumBytes) {
+        sendRefusal(peer, error.isEmpty() ? QStringLiteral("attachment bytes are unavailable")
+                                          : error);
+        return;
+    }
+    send(peer, Wire::AttachmentDownload{*reference});
+    peer.socket->sendBinaryMessage(*bytes);
 }
 
 void SocketServer::handleHello(Peer &peer, const Wire::Hello &hello)

@@ -9,6 +9,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QUrlQuery>
 #include <QSslConfiguration>
 #include <QSslSocket>
 #include <algorithm>
@@ -165,7 +166,10 @@ QUrl ProviderServiceClient::route(const QString &path) const {
   QString base = endpoint.path();
   if (base.endsWith(QLatin1Char('/')))
     base.chop(1);
-  endpoint.setPath(base + path);
+  const qsizetype queryAt = path.indexOf(QLatin1Char('?'));
+  endpoint.setPath(base + (queryAt < 0 ? path : path.left(queryAt)));
+  if (queryAt >= 0)
+    endpoint.setQuery(path.mid(queryAt + 1), QUrl::TolerantMode);
   return endpoint;
 }
 
@@ -237,6 +241,72 @@ void ProviderServiceClient::post(const QString &path, QByteArray body,
                       : QStringLiteral("provider service returned HTTP %1")
                             .arg(status);
         callback(error.isEmpty() ? *accumulated : QByteArray{}, error);
+        reply->deleteLater();
+      });
+}
+
+void ProviderServiceClient::postRaw(const QString &path, QByteArray body,
+                                    const QByteArray &contentType,
+                                    RawCallback callback) {
+  if (m_configurationError) {
+    callback({}, {}, {}, *m_configurationError);
+    return;
+  }
+  constexpr qsizetype attachmentLimit = AttachmentReference::MaximumBytes;
+  const qsizetype requestLimit = contentType == "application/octet-stream"
+      ? attachmentLimit : kBodyLimit;
+  if (body.size() > requestLimit) {
+    callback({}, {}, {}, QStringLiteral("provider service request exceeds its limit"));
+    return;
+  }
+  if (!m_trust.trusts(m_remoteService.home.domain)) {
+    callback({}, {}, {}, QStringLiteral("provider service home trust has been revoked"));
+    return;
+  }
+  QNetworkRequest request(route(path));
+  request.setHeader(QNetworkRequest::ContentTypeHeader, QString::fromLatin1(contentType));
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                       QNetworkRequest::ManualRedirectPolicy);
+  request.setTransferTimeout(15000);
+  QSslConfiguration ssl = QSslConfiguration::defaultConfiguration();
+  ssl.setCaCertificates(m_authorities);
+  ssl.setLocalCertificate(m_clientCertificate);
+  ssl.setPrivateKey(m_clientKey);
+  ssl.setPeerVerifyMode(QSslSocket::VerifyPeer);
+  request.setSslConfiguration(ssl);
+  request.setPeerVerifyName(m_remoteService.home.domain);
+
+  QNetworkReply *reply = m_manager->post(request, body);
+  auto accumulated = std::make_shared<QByteArray>();
+  auto tooLarge = std::make_shared<bool>(false);
+  connect(reply, &QNetworkReply::readyRead, this, [reply, accumulated, tooLarge] {
+    *accumulated += reply->readAll();
+    if (accumulated->size() > AttachmentReference::MaximumBytes + 4096) {
+      *tooLarge = true;
+      reply->abort();
+    }
+  });
+  connect(reply, &QNetworkReply::finished, this,
+      [this, reply, accumulated, tooLarge, callback = std::move(callback)]() mutable {
+        *accumulated += reply->readAll();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        QString error;
+        if (*tooLarge || accumulated->size() > AttachmentReference::MaximumBytes + 4096)
+          error = QStringLiteral("provider attachment response exceeds its limit");
+        else if (reply->error() != QNetworkReply::NoError)
+          error = reply->errorString();
+        else if (!exactHomeCertificate(reply->sslConfiguration().peerCertificate(),
+                                       m_remoteService.home.domain))
+          error = QStringLiteral("provider service TLS certificate does not name the discovered home exactly");
+        else if (status != 200)
+          error = status == 503 ? QStringLiteral("provider service is temporarily unavailable")
+                               : QStringLiteral("provider service returned HTTP %1").arg(status);
+        QHash<QByteArray, QByteArray> headers;
+        for (const QByteArray &name : reply->rawHeaderList())
+          headers.insert(name.toLower(), reply->rawHeader(name));
+        callback(error.isEmpty() ? *accumulated : QByteArray{},
+                 reply->header(QNetworkRequest::ContentTypeHeader).toByteArray(),
+                 headers, error);
         reply->deleteLater();
       });
 }
@@ -462,6 +532,104 @@ void ProviderServiceClient::submit(const Actor &actor,
                                      ProviderBatchResponse{*resolved,
                                                            std::move(events)}},
                  {});
+      });
+}
+
+void ProviderServiceClient::stageAttachment(
+    const ConversationId &conversation, const AttachmentReference &reference,
+    const QByteArray &bytes, Callback<bool> callback) {
+  if (conversation.isNull() || bytes.size() != reference.size()) {
+    callback(std::nullopt, QStringLiteral("attachment metadata or byte count is invalid"));
+    return;
+  }
+  QUrlQuery query;
+  query.addQueryItem(QStringLiteral("conversation"), conversation.value);
+  query.addQueryItem(QStringLiteral("digest"), reference.digest());
+  query.addQueryItem(QStringLiteral("media_type"), reference.mediaType());
+  query.addQueryItem(QStringLiteral("size"), QString::number(reference.size()));
+  query.addQueryItem(QStringLiteral("name"), reference.name());
+  const QString path = QStringLiteral("/v1/attachments/stage?")
+      + query.toString(QUrl::FullyEncoded);
+  postRaw(path, bytes, QByteArrayLiteral("application/octet-stream"),
+      [callback = std::move(callback)](QByteArray body, QByteArray contentType,
+                                       QHash<QByteArray, QByteArray>, QString error) mutable {
+        if (!error.isEmpty()) {
+          callback(std::nullopt, error);
+          return;
+        }
+        if (contentType.toLower() == QByteArrayLiteral("application/json")) {
+          const auto refusal = Wire::decode(body);
+          if (refusal && std::holds_alternative<Wire::RefusalFrame>(*refusal)) {
+            callback(std::nullopt, QStringLiteral("provider attachment request was refused"));
+            return;
+          }
+        }
+        QJsonParseError parseError{};
+        const QJsonDocument document = QJsonDocument::fromJson(body, &parseError);
+        if (contentType.toLower() != QByteArrayLiteral("application/json")
+            || parseError.error != QJsonParseError::NoError || !document.isObject()
+            || !onlyKeys(document.object(), {QStringLiteral("staged")})
+            || !document.object().value(QStringLiteral("staged")).toBool()) {
+          callback(std::nullopt, QStringLiteral("provider did not confirm attachment staging"));
+          return;
+        }
+        callback(true, {});
+      });
+}
+
+void ProviderServiceClient::fetchAttachment(
+    const ConversationId &conversation, const QString &digest,
+    Callback<ProviderAttachmentDownload> callback) {
+  if (conversation.isNull()
+      || !QRegularExpression(QStringLiteral("^sha256:[0-9a-f]{64}$"))
+              .match(digest).hasMatch()) {
+    callback(std::nullopt, QStringLiteral("attachment request metadata is invalid"));
+    return;
+  }
+  QUrlQuery query;
+  query.addQueryItem(QStringLiteral("conversation"), conversation.value);
+  query.addQueryItem(QStringLiteral("digest"), digest);
+  const QString path = QStringLiteral("/v1/attachments/read?")
+      + query.toString(QUrl::FullyEncoded);
+  postRaw(path, QByteArrayLiteral("{}"), QByteArrayLiteral("application/json"),
+      [digest, callback = std::move(callback)](QByteArray body, QByteArray contentType,
+                  QHash<QByteArray, QByteArray> headers, QString error) mutable {
+        if (!error.isEmpty()) {
+          callback(std::nullopt, error);
+          return;
+        }
+        if (contentType.toLower() == QByteArrayLiteral("application/json")) {
+          const auto refusal = Wire::decode(body);
+          if (refusal && std::holds_alternative<Wire::RefusalFrame>(*refusal)) {
+            callback(std::nullopt, QStringLiteral("provider attachment read was refused"));
+            return;
+          }
+        }
+        const QByteArray encodedName = headers.value(QByteArrayLiteral("x-wave-name"));
+        const QByteArray nameBytes = QByteArray::fromBase64(
+            encodedName, QByteArray::AbortOnBase64DecodingErrors);
+        bool sizeOk = false;
+        const qint64 size = QString::fromLatin1(headers.value(
+            QByteArrayLiteral("x-wave-size"))).toLongLong(&sizeOk);
+        const QString mediaType = QString::fromLatin1(headers.value(
+            QByteArrayLiteral("x-wave-media-type")));
+        const auto reference = contentType.toLower() == QByteArrayLiteral("application/octet-stream")
+            && headers.value(QByteArrayLiteral("x-wave-digest")) == digest.toLatin1()
+            && !encodedName.isEmpty() && nameBytes.toBase64() == encodedName && sizeOk
+            ? AttachmentReference::create(digest, mediaType, size, QString::fromUtf8(nameBytes))
+            : std::nullopt;
+        if (!reference || QString::fromUtf8(nameBytes).toUtf8() != nameBytes
+            || body.size() != reference->size()) {
+          callback(std::nullopt, QStringLiteral("provider attachment metadata is malformed"));
+          return;
+        }
+        const auto verified = AttachmentReference::fromBytes(reference->mediaType(),
+                                                              reference->name(), body);
+        if (!verified || *verified != *reference) {
+          callback(std::nullopt, QStringLiteral("provider attachment failed integrity verification"));
+          return;
+        }
+        callback(ProviderAttachmentDownload{*reference, body}, {});
       });
 }
 

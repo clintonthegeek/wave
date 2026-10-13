@@ -2,6 +2,8 @@
 #include "wave/LocalTransport.h"
 
 #include "wave/Canonical.h"
+#include "wave/AttachmentBlobStore.h"
+#include "wave/Document.h"
 #include "wave/HostValidator.h"
 
 #include <QLoggingCategory>
@@ -15,6 +17,38 @@ namespace Wave
 namespace
 {
 Q_LOGGING_CATEGORY(lcLocalTransport, "wave.transport.local")
+
+std::optional<QList<AttachmentReference>> attachmentReferences(const Operation &operation,
+                                                               QString *error)
+{
+    const QString *body = nullptr;
+    BodyFormat format = BodyFormat::textPlain();
+    if (const auto *insert = std::get_if<InsertBlock>(&operation)) {
+        body = &insert->body;
+        format = insert->bodyFormat;
+    } else if (const auto *replace = std::get_if<ReplaceBody>(&operation)) {
+        body = &replace->body;
+        format = replace->bodyFormat;
+    }
+    if (body == nullptr)
+        return QList<AttachmentReference>{};
+
+    const auto parsed = BlockBody::fromCanonicalBody(format, *body, error);
+    if (!parsed)
+        return std::nullopt;
+    QList<AttachmentReference> references;
+    for (const TypedNode &node : parsed->nodes()) {
+        if (node.kind == TypedNodeKind::Attachment) {
+            if (!node.attachment) {
+                if (error)
+                    *error = QStringLiteral("attachment node has no validated reference");
+                return std::nullopt;
+            }
+            references.append(*node.attachment);
+        }
+    }
+    return references;
+}
 }
 
 /// A zero override lets EventStore stamp its host wall clock. Tests can set a
@@ -210,8 +244,32 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
         // stamps its own into `recorded_at` at append.
         event.seq = Seq{working.seqHighWater.value + 1};
         try {
+            QString attachmentError;
+            const auto references = attachmentReferences(event.operation, &attachmentError);
+            if (!references) {
+                outcomes.last() = Rejected{Rejected::Reason::MalformedPayload,
+                                           attachmentError};
+                continue;
+            }
+            for (const AttachmentReference &reference : *references) {
+                if (m_attachments == nullptr) {
+                    outcomes.last() = Rejected{Rejected::Reason::MalformedPayload,
+                                               QStringLiteral("attachment storage is unavailable")};
+                    break;
+                }
+                const auto promotionFailure = m_attachments->promote(reference);
+                if (promotionFailure) {
+                    outcomes.last() = Rejected{Rejected::Reason::MalformedPayload,
+                                               promotionFailure->reason};
+                    break;
+                }
+            }
+            if (!std::holds_alternative<Applied>(outcomes.last()))
+                continue;
+
             if (auto *replacement = std::get_if<ReplaceBody>(&event.operation);
-                replacement && m_store.hasHostDocumentFactory()) {
+                replacement && replacement->bodyFormat == BodyFormat::textPlain()
+                && m_store.hasHostDocumentFactory()) {
                 // §4.6/ADR 0010: one host-owned writer converts an accepted
                 // replacement, after its revision and ACL checks, and the
                 // resulting bytes are carried by this canonical event.

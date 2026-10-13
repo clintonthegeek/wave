@@ -1,24 +1,24 @@
-# wavecore — the four seams
+# wavecore — the five seams
 
 This directory is the only thing the conversation model is allowed to be built
-against. It contains the protocol's vocabulary, four interfaces, and one trivial
+against. It contains the protocol's vocabulary, five interfaces, and trivial
 implementation of each.
 
 ## The rule
 
 > The conversation model may depend on `WaveTransport`, `Document`,
-> `FederationAdapter` and `ConversationSource`, and on nothing else that has a
+> `FederationAdapter`, `ConversationSource` and `AttachmentTransfer`, and on nothing else that has a
 > behaviour.
 >
 > **If a change requires the conversation model or the GUI to name a transport,
 > an engine or a store, the boundary is wrong. Fix the boundary. Do not work
 > around it.**
 
-That is `AGENTS.md`'s first non-negotiable rule, and the reason these four headers
+That is `AGENTS.md`'s first non-negotiable rule, and the reason these five headers
 exist at all rather than being written when the first real transport arrives. The
 interfaces cost almost nothing now and a rewrite later.
 
-## The four
+## The five
 
 | Header | The seam | Implements now | Next |
 |---|---|---|---|
@@ -26,10 +26,15 @@ interfaces cost almost nothing now and a rewrite later.
 | `wave/Document.h` | block content and positions within a block | `WholeDocumentDocument` | CRDT-backed (T-401) |
 | `wave/FederationAdapter.h` | invalidation notices between providers | `LocalFederationAdapter` | XMPP (T-706) |
 | `wave/ConversationSource.h` | what the GUI reads: the wave list, one open conversation, read state, and change notices (T-101, ADR 0007) | `StoreConversationSource` (Wave::Store) | a snapshot-backed source at stage 5 |
+| `wave/AttachmentTransfer.h` | asynchronous bounded attachment upload/download under the authenticated conversation ACL (T-801, ADR 0021) | `LocalAttachmentTransfer` | `WebSocketTransport` |
 
 `ConversationFilter.h` sits beside the read side rather than being a seam: it is
 the navigation filter rule, it takes and returns `ConversationSummary`, and it
 holds the only implementation of "which waves are in my inbox".
+
+`AttachmentTransfer` is separate from `WaveTransport`: canonical operations
+carry typed digest references, while this capability carries bounded immutable
+bytes. It never names a database, path or provider implementation.
 
 Each header states, in its own doc comment, what may appear behind it and what
 must not. Read those before adding a method.
@@ -52,7 +57,7 @@ must not. Read those before adding a method.
   factories, neither of them "make me one" (§1.2).
 - **`body_format` is a closed registry.** There is no way to name a format the
   spec does not define (§4.5.3).
-- **The four headers do not include each other.** `tst_seam_independence` fails
+- **The five headers do not include each other.** `tst_seam_independence` fails
   the required test suite if one of them ever does; they share `Types.h`,
   `Position.h`, `Operation.h` and `Refusal.h`, which are vocabulary and carry no
   behaviour. An implementation may include the interface it implements, and the

@@ -55,6 +55,84 @@ bool ProviderReplicaSync::canServeReplica(
   return currentlyEntitled(conversation) && !m_quarantined.contains(conversation);
 }
 
+void ProviderReplicaSync::stageAttachment(
+    const ConversationId &conversation, const AttachmentReference &reference,
+    const QByteArray &bytes, AttachmentStageCallback callback) {
+  const QString home = conversation.hostSuffix();
+  if (!canServeReplica(conversation)) {
+    callback(false, QStringLiteral("remote conversation is not an authorized replica"));
+    return;
+  }
+  QPointer<ProviderReplicaSync> self(this);
+  ensureClient(home, [self, conversation, reference, bytes,
+                      callback = std::move(callback)](ProviderServiceClient *client,
+                                                       QString error) mutable {
+    if (!self)
+      return;
+    if (client == nullptr) {
+      callback(false, error);
+      return;
+    }
+    client->stageAttachment(conversation, reference, bytes,
+        [self, conversation, callback = std::move(callback)](
+            std::optional<bool> staged, QString stageError) mutable {
+          if (!self)
+            return;
+          if (!self->canServeReplica(conversation)) {
+            callback(false, QStringLiteral("remote conversation entitlement was revoked"));
+            return;
+          }
+          callback(staged.value_or(false), std::move(stageError));
+        });
+  });
+}
+
+void ProviderReplicaSync::fetchAttachment(
+    const ConversationId &conversation, const QString &digest,
+    AttachmentFetchCallback callback) {
+  const QString home = conversation.hostSuffix();
+  if (!canServeReplica(conversation) || m_attachments == nullptr) {
+    callback(std::nullopt, QStringLiteral("remote attachment read is unavailable"));
+    return;
+  }
+  QPointer<ProviderReplicaSync> self(this);
+  ensureClient(home, [self, conversation, digest,
+                      callback = std::move(callback)](ProviderServiceClient *client,
+                                                       QString error) mutable {
+    if (!self)
+      return;
+    if (client == nullptr) {
+      callback(std::nullopt, error);
+      return;
+    }
+    client->fetchAttachment(conversation, digest,
+        [self, conversation, callback = std::move(callback)](
+            std::optional<ProviderAttachmentDownload> downloaded,
+            QString downloadError) mutable {
+          if (!self)
+            return;
+          if (!self->canServeReplica(conversation)) {
+            callback(std::nullopt, QStringLiteral("remote conversation entitlement was revoked"));
+            return;
+          }
+          if (!downloaded) {
+            callback(std::nullopt, std::move(downloadError));
+            return;
+          }
+          if (const auto failure = self->m_attachments->stage(
+                  downloaded->reference, downloaded->bytes)) {
+            callback(std::nullopt, failure->reason);
+            return;
+          }
+          if (const auto failure = self->m_attachments->promote(downloaded->reference)) {
+            callback(std::nullopt, failure->reason);
+            return;
+          }
+          callback(std::move(downloaded), {});
+        });
+  });
+}
+
 void ProviderReplicaSync::forward(const Actor &actor, const Wire::Submit &submit,
                                   ForwardCallback callback) {
   const QString home = submit.conversation.hostSuffix();

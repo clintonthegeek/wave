@@ -15,6 +15,8 @@
 namespace Wave
 {
 
+class AttachmentBlobStore;
+
 /// The stage-1 transport: the conversation model talks to itself, through the log.
 ///
 /// T-003 left this out on purpose — "a local transport holding its own event buffer
@@ -96,6 +98,10 @@ public:
 
     EventStore &store() { return m_store; }
 
+    /// Enables the host's Stage-8 blob path. The store must outlive this transport.
+    void setAttachmentBlobStore(AttachmentBlobStore *attachments)
+    { m_attachments = attachments; }
+
     /// The read model this transport folds through. Never null: a private one is created when
     /// the caller supplies none.
     LogCache &cache() { return *m_cache; }
@@ -133,6 +139,7 @@ private:
     void announceAppended(const ConversationId &conversation, Seq firstSeq, Seq lastSeq);
 
     EventStore &m_store;
+    AttachmentBlobStore *m_attachments = nullptr;
     /// The read model. Never null; owned here only when the caller supplied none. A raw pointer
     /// rather than a `unique_ptr` alongside it because exactly one of the two owns it and a second
     /// owner would be a double free — the rule is written here so nobody has to infer it.

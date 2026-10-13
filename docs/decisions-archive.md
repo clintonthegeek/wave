@@ -11,6 +11,24 @@ what was superseded.
 
 ---
 
+## 2026-10-13 — T-801 attachment transfer and replay
+
+Attachments are typed block-body references backed by immutable SHA-256 blobs.
+The transfer capability is separate from `WaveTransport`, and every user or
+provider read rechecks current conversation access plus the exact accepted
+reference. The home promotes verified bytes before appending a referencing
+event; provider replicas stage at the home before forwarding and verify bytes
+before caching. Protocol-3 paths remain disabled in ordinary protocol-2
+sessions until the coordinated Stage-8 release.
+
+The consumer view renders attachment name and size separately from body text.
+Historical replay retains a soft-deleted attachment, while current view follows
+the established empty-thread rule. Committed blobs fail closed on altered bytes
+and remain outside orphan collection; only staged or unreferenced blobs age out
+after 24 hours. Evidence: all 21 dev CTest targets and the release build passed,
+including the user socket, provider mTLS/federation, restart, ACL and tamper
+checks.
+
 ## 2026-10-04 — Repository initialisation
 
 No code yet. This session set up the repository so that sequential agents can

@@ -41,6 +41,7 @@ struct TypedNode
     QString target;
     bool bold = false;
     bool italic = false;
+    std::optional<AttachmentReference> attachment;
 
     friend bool operator==(const TypedNode &, const TypedNode &) = default;
 };
@@ -69,9 +70,13 @@ public:
 
     static BlockBody plainText(const QString &text);
     static BlockBody fromNodes(BodyFormat format, QList<TypedNode> nodes);
+    static std::optional<BlockBody> fromCanonicalBody(BodyFormat format,
+                                                       const QString &body,
+                                                       QString *error = nullptr);
 
     BodyFormat format() const { return m_format; }
     const QList<TypedNode> &nodes() const { return m_nodes; }
+    QString canonicalBody() const;
 
     /// The body's text with all formatting flattened. For search, for
     /// notification text, and for the `text/plain` format itself. Not a

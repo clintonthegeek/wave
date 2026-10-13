@@ -5,6 +5,7 @@
 #include "wave/wire/Frames.h"
 
 #include <QList>
+#include <QHash>
 #include <QObject>
 #include <QSslCertificate>
 #include <QSslKey>
@@ -21,6 +22,11 @@ namespace Wave::Server {
 struct ProviderBatchResponse {
   Wire::Resolved resolved;
   std::optional<Wire::Events> acceptedEvents;
+};
+
+struct ProviderAttachmentDownload {
+  AttachmentReference reference;
+  QByteArray bytes;
 };
 
 using ProviderBatchResult =
@@ -49,10 +55,18 @@ public:
   void history(const Wire::Request &request, Callback<Wire::Frame> callback);
   void submit(const Actor &actor, const Wire::Submit &submit,
               Callback<ProviderBatchResult> callback);
+  void stageAttachment(const ConversationId &conversation,
+                       const AttachmentReference &reference,
+                       const QByteArray &bytes, Callback<bool> callback);
+  void fetchAttachment(const ConversationId &conversation, const QString &digest,
+                       Callback<ProviderAttachmentDownload> callback);
 
 private:
   using BytesCallback = std::function<void(QByteArray, QString)>;
+  using RawCallback = std::function<void(QByteArray, QByteArray, QHash<QByteArray, QByteArray>, QString)>;
   void post(const QString &path, QByteArray body, BytesCallback callback);
+  void postRaw(const QString &path, QByteArray body, const QByteArray &contentType,
+               RawCallback callback);
   QUrl route(const QString &path) const;
 
   Host m_localProvider;

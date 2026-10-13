@@ -10,6 +10,7 @@
 
 #include <QList>
 #include <QSqlDatabase>
+#include <QSet>
 #include <QString>
 
 #include <functional>
@@ -222,6 +223,18 @@ public:
     /// socket needs: the refusal for "not yours" and the refusal for "not held" are
     /// one refusal.
     bool actorMayRead(const ConversationId &conversation, const Actor &actor) const;
+    bool actorMayWrite(const ConversationId &conversation, const Actor &actor) const;
+
+    /// True only when accepted history for this conversation contains the exact
+    /// typed attachment reference. A historical reference remains valid after
+    /// soft deletion or replacement so playback can still resolve its bytes.
+    bool conversationReferencesAttachment(const ConversationId &conversation,
+                                         const QString &digest) const;
+    std::optional<AttachmentReference> conversationAttachmentReference(
+        const ConversationId &conversation, const QString &digest) const;
+    /// All digests reachable from accepted operation history, for fail-closed
+    /// orphan collection. Soft-deleted and replaced bodies still count.
+    std::optional<QSet<QString>> referencedAttachmentDigests() const;
 
     /// Whether the canonical identity table contains `conversation`.
     /// `nullopt` means the lookup could not be answered; callers handling a
@@ -240,6 +253,7 @@ public:
     /// provider-level queries fail closed and never expose object metadata.
     std::optional<QList<ConversationId>> conversationsForProvider(const Host &provider) const;
     bool providerMayRead(const ConversationId &conversation, const Host &provider) const;
+    bool providerMayWrite(const ConversationId &conversation, const Host &provider) const;
     /// Distinct provider domains with at least one current member in this
     /// conversation. A missing result means the entitlement query failed.
     std::optional<QStringList> currentProviderDomains(const ConversationId &conversation) const;

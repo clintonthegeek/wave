@@ -115,8 +115,13 @@ void TestWire::everyFrameTypeRoundTrips_data()
     QTest::newRow("membership") << Wire::FrameType::Membership;
     QTest::newRow("publish-draft") << Wire::FrameType::PublishDraft;
     QTest::newRow("withdraw-draft") << Wire::FrameType::WithdrawDraft;
+    QTest::newRow("attachment-upload") << Wire::FrameType::UploadAttachment;
+    QTest::newRow("attachment-download-request") << Wire::FrameType::DownloadAttachment;
     QTest::newRow("draft") << Wire::FrameType::Draft;
     QTest::newRow("draft-withdrawn") << Wire::FrameType::DraftWithdrawn;
+    QTest::newRow("attachment-upload-ready") << Wire::FrameType::AttachmentUploadReady;
+    QTest::newRow("attachment-uploaded") << Wire::FrameType::AttachmentUploaded;
+    QTest::newRow("attachment-download") << Wire::FrameType::AttachmentDownload;
 }
 
 void TestWire::everyFrameTypeRoundTrips()
@@ -200,6 +205,18 @@ void TestWire::everyFrameTypeRoundTrips()
         frame = Wire::WithdrawDraft{conversation(),
                                     BlockId{QStringLiteral("00000000-0000-4000-8000-0000000000d1")}};
         break;
+    case Wire::FrameType::UploadAttachment: {
+        const auto reference = AttachmentReference::fromBytes(
+            QStringLiteral("application/octet-stream"), QStringLiteral("sample.bin"),
+            QByteArray("wire bytes"));
+        QVERIFY(reference.has_value());
+        frame = Wire::UploadAttachment{conversation(), *reference};
+        break;
+    }
+    case Wire::FrameType::DownloadAttachment:
+        frame = Wire::DownloadAttachment{conversation(),
+            QStringLiteral("sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")};
+        break;
     case Wire::FrameType::Draft: {
         DraftPreview preview;
         preview.conversation = conversation();
@@ -214,6 +231,20 @@ void TestWire::everyFrameTypeRoundTrips()
         frame = Wire::DraftWithdrawn{Actor{QStringLiteral("clinton@waves.local")}, conversation(),
                                      BlockId{QStringLiteral("00000000-0000-4000-8000-0000000000d1")}};
         break;
+    case Wire::FrameType::AttachmentUploadReady:
+        frame = Wire::AttachmentUploadReady{};
+        break;
+    case Wire::FrameType::AttachmentUploaded:
+        frame = Wire::AttachmentUploaded{};
+        break;
+    case Wire::FrameType::AttachmentDownload: {
+        const auto reference = AttachmentReference::fromBytes(
+            QStringLiteral("application/octet-stream"), QStringLiteral("sample.bin"),
+            QByteArray("wire bytes"));
+        QVERIFY(reference.has_value());
+        frame = Wire::AttachmentDownload{*reference};
+        break;
+    }
     case Wire::FrameType::Refused:
         break;
     }

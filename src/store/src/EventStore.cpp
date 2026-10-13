@@ -3,6 +3,7 @@
 
 #include "wave/Schema.h"
 #include "wave/ConversationProjection.h"
+#include "wave/Document.h"
 #include <QDataStream>
 #include <QIODevice>
 
@@ -1039,6 +1040,92 @@ bool EventStore::actorMayRead(const ConversationId &conversation, const Actor &a
     return query.next();
 }
 
+bool EventStore::actorMayWrite(const ConversationId &conversation, const Actor &actor) const
+{
+    if (!isOpen() || actor.isNull() || conversation.isNull())
+        return false;
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "SELECT 1 FROM participant\n"
+        "WHERE conversation_id = ?1 AND actor = ?2 AND left_seq IS NULL\n"
+        "AND role IN ('owner', 'participant')"));
+    query.addBindValue(conversation.value);
+    query.addBindValue(actor.address);
+    return query.exec() && query.next();
+}
+
+bool EventStore::conversationReferencesAttachment(const ConversationId &conversation,
+                                                 const QString &digest) const
+{
+    return conversationAttachmentReference(conversation, digest).has_value();
+}
+
+std::optional<AttachmentReference> EventStore::conversationAttachmentReference(
+    const ConversationId &conversation, const QString &digest) const
+{
+    if (!isOpen() || conversation.isNull() || digest.isEmpty())
+        return std::nullopt;
+    const QList<Event> events = eventsAfter(conversation, NoSeq);
+    if (events.isEmpty())
+        return std::nullopt;
+
+    const auto find = [&digest](const QString &body, BodyFormat format)
+        -> std::optional<AttachmentReference> {
+        const auto parsed = BlockBody::fromCanonicalBody(format, body);
+        if (!parsed)
+            return std::nullopt;
+        for (const TypedNode &node : parsed->nodes()) {
+            if (node.kind == TypedNodeKind::Attachment && node.attachment
+                && node.attachment->digest() == digest)
+                return node.attachment;
+        }
+        return std::nullopt;
+    };
+    for (const Event &event : events) {
+        if (const auto *insert = std::get_if<InsertBlock>(&event.operation)) {
+            if (const auto reference = find(insert->body, insert->bodyFormat))
+                return reference;
+        } else if (const auto *replace = std::get_if<ReplaceBody>(&event.operation)) {
+            if (const auto reference = find(replace->body, replace->bodyFormat))
+                return reference;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<QSet<QString>> EventStore::referencedAttachmentDigests() const
+{
+    if (!isOpen())
+        return std::nullopt;
+    QSet<QString> digests;
+    for (const ConversationId &conversation : conversations()) {
+        const QList<Event> events = eventsAfter(conversation, NoSeq);
+        if (lastSeq(conversation).value > 0 && events.isEmpty())
+            return std::nullopt;
+        for (const Event &event : events) {
+            const QString *body = nullptr;
+            BodyFormat format = BodyFormat::textPlain();
+            if (const auto *insert = std::get_if<InsertBlock>(&event.operation)) {
+                body = &insert->body;
+                format = insert->bodyFormat;
+            } else if (const auto *replace = std::get_if<ReplaceBody>(&event.operation)) {
+                body = &replace->body;
+                format = replace->bodyFormat;
+            }
+            if (body == nullptr)
+                continue;
+            const auto parsed = BlockBody::fromCanonicalBody(format, *body);
+            if (!parsed)
+                return std::nullopt;
+            for (const TypedNode &node : parsed->nodes()) {
+                if (node.kind == TypedNodeKind::Attachment && node.attachment)
+                    digests.insert(node.attachment->digest());
+            }
+        }
+    }
+    return digests;
+}
+
 std::optional<bool> EventStore::conversationExists(const ConversationId &conversation) const
 {
     if (!isOpen() || conversation.isNull())
@@ -1111,6 +1198,23 @@ bool EventStore::providerMayRead(const ConversationId &conversation,
     if (!query.exec())
         return false;
     return query.next();
+}
+
+bool EventStore::providerMayWrite(const ConversationId &conversation,
+                                  const Host &provider) const
+{
+    const auto canonical = canonicalProviderDomain(provider.domain);
+    if (!isOpen() || conversation.isNull() || !canonical || *canonical != provider.domain)
+        return false;
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "SELECT 1 FROM participant\n"
+        "WHERE conversation_id = ?1 AND left_seq IS NULL\n"
+        "AND substr(actor, instr(actor, '@') + 1) = ?2\n"
+        "AND role IN ('owner', 'participant') LIMIT 1"));
+    query.addBindValue(conversation.value);
+    query.addBindValue(provider.domain);
+    return query.exec() && query.next();
 }
 
 std::optional<QStringList> EventStore::currentProviderDomains(

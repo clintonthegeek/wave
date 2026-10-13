@@ -315,6 +315,9 @@ OperationOutcome HostValidator::validateInsert(const InsertBlock &payload,
         return rejectedOutcome(Rejected::Reason::UnregisteredFormat,
                                payload.bodyFormat.id());
     }
+    QString bodyError;
+    if (!BlockBody::fromCanonicalBody(payload.bodyFormat, payload.body, &bodyError))
+        return rejectedOutcome(Rejected::Reason::MalformedPayload, bodyError);
     // §4.0: "`block_id` … MUST NOT already exist (for `insert`)."
     if (state.hasBlock(payload.block)) {
         return rejectedOutcome(Rejected::Reason::BlockAlreadyExists, payload.block.value);
@@ -334,6 +337,9 @@ OperationOutcome HostValidator::validateReplaceBody(const ReplaceBody &payload,
     if (!payload.bodyFormat.isValid()) {
         return rejectedOutcome(Rejected::Reason::UnregisteredFormat, payload.bodyFormat.id());
     }
+    QString bodyError;
+    if (!BlockBody::fromCanonicalBody(payload.bodyFormat, payload.body, &bodyError))
+        return rejectedOutcome(Rejected::Reason::MalformedPayload, bodyError);
     const BlockProjection *row = state.block(payload.block);
     // §4.6: "Block MUST exist and MUST NOT be deleted."
     if (row == nullptr) {
@@ -497,6 +503,11 @@ OperationOutcome HostValidator::validate(const Operation &operation,
                                                        QStringLiteral("reply thread already has an inline position"));
                             if (!BodyFormat::isRegisteredId(reply.bodyFormat.id()))
                                 return rejectedOutcome(Rejected::Reason::UnregisteredFormat, reply.bodyFormat.id());
+                            QString bodyError;
+                            if (!BlockBody::fromCanonicalBody(reply.bodyFormat, reply.body,
+                                                              &bodyError))
+                                return rejectedOutcome(Rejected::Reason::MalformedPayload,
+                                                       bodyError);
                         } else {
                             if (!thread || thread->anchorBlock != std::optional<BlockId>(payload.block)
                                 || thread->anchorPosition != reply.anchorPosition || !replyBlock

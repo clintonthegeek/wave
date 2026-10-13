@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–7 passed, T-704/T-706 recovery gates are complete, and T-800 has bound Stage-8 payloads, ACL, replay/inversion, test gates and the coordinated protocol-3 boundary. Next: T-801 attachment storage and authorized blob transfer; T-707 remains dormant unless the strategy changes.
+Stages 0–7 passed, T-704/T-706 recovery gates are complete, and T-800 has bound Stage-8 contracts and the coordinated protocol-3 boundary. T-801 is complete: attachments use typed references, immutable authorized transfers and replay-safe storage; all 21 dev CTest targets and the release build pass. Next is T-802 search; T-707 remains dormant unless strategy changes.
 
 ## Boundaries that govern the next work
 

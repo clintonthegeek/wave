@@ -396,8 +396,15 @@ bool assembleView(const ProjectionState &state,
         block.id = BlockId{row.id};
         block.body = row.body;
         if (const auto typedBody = document.body(block.id); typedBody) {
-            for (const TypedNode &node : typedBody->nodes())
-                block.formattedRuns.append(InlineFormatRun{node.text, node.target, node.bold, node.italic});
+            block.body = typedBody->toPlainText();
+            for (const TypedNode &node : typedBody->nodes()) {
+                if (node.kind == TypedNodeKind::Attachment && node.attachment) {
+                    block.attachments.append(*node.attachment);
+                } else {
+                    block.formattedRuns.append(
+                        InlineFormatRun{node.text, node.target, node.bold, node.italic});
+                }
+            }
         }
         block.author = Actor{row.author};
         block.revision = row.revision;

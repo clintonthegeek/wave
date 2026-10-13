@@ -567,14 +567,12 @@ void ConversationProjection::applyDocumentEvent(const ProjectionState &before, c
     std::visit([this, &before](const auto &payload) {
         using T = std::decay_t<decltype(payload)>;
         if constexpr (std::is_same_v<T, InsertBlock>) {
-            m_document->createBlock(payload.block,
-                                    BlockBody::fromNodes(payload.bodyFormat,
-                                        payload.body.isEmpty()
-                                            ? QList<TypedNode>{}
-                                            : QList<TypedNode>{TypedNode{TypedNodeKind::Text,
-                                                                          payload.body,
-                                                                          QString()}}),
-                                    FirstRevision);
+            QString error;
+            const auto body = BlockBody::fromCanonicalBody(payload.bodyFormat,
+                                                           payload.body, &error);
+            if (!body)
+                throw std::runtime_error(error.toStdString());
+            m_document->createBlock(payload.block, *body, FirstRevision);
         } else if constexpr (std::is_same_v<T, ReplaceBody>) {
             const BlockProjection *previous = before.block(payload.block);
             if (!previous)
@@ -586,11 +584,12 @@ void ConversationProjection::applyDocumentEvent(const ProjectionState &before, c
                     throw std::runtime_error("Document rejected an accepted converted block.replace_body event");
                 return;
             }
-            const auto body = BlockBody::fromNodes(payload.bodyFormat,
-                payload.body.isEmpty()
-                    ? QList<TypedNode>{}
-                    : QList<TypedNode>{TypedNode{TypedNodeKind::Text, payload.body, QString()}});
-            const BodyWriteResult result = m_document->setBody(payload.block, previous->revision, body);
+            QString error;
+            const auto body = BlockBody::fromCanonicalBody(payload.bodyFormat,
+                                                           payload.body, &error);
+            if (!body)
+                throw std::runtime_error(error.toStdString());
+            const BodyWriteResult result = m_document->setBody(payload.block, previous->revision, *body);
             if (result != BodyWriteResult::Written)
                 throw std::runtime_error("Document rejected an accepted block.replace_body event");
         } else if constexpr (std::is_same_v<T, ApplyDelta>) {
@@ -636,10 +635,12 @@ void ConversationProjection::applyDocumentEvent(const ProjectionState &before, c
                 if (shouldResolve != std::holds_alternative<ResolvedOffset>(afterResolution))
                     throw std::runtime_error("reply marker update and structural mutation are not atomic");
                 if (reply->action == ReplyMutationAction::Create) {
-                    const BlockBody body = BlockBody::fromNodes(reply->bodyFormat,
-                        reply->body.isEmpty() ? QList<TypedNode>{}
-                            : QList<TypedNode>{TypedNode{TypedNodeKind::Text, reply->body, QString()}});
-                    m_document->createBlock(reply->block, body, FirstRevision);
+                    QString error;
+                    const auto body = BlockBody::fromCanonicalBody(reply->bodyFormat,
+                                                                   reply->body, &error);
+                    if (!body)
+                        throw std::runtime_error(error.toStdString());
+                    m_document->createBlock(reply->block, *body, FirstRevision);
                 }
             }
         }
@@ -651,11 +652,11 @@ void ConversationProjection::rebuildDocument(const ProjectionState &state)
     m_document->clear();
     for (auto it = state.blocks.cbegin(); it != state.blocks.cend(); ++it) {
         const BlockProjection &block = it.value();
-        const auto body = BlockBody::fromNodes(block.bodyFormat,
-            block.body.isEmpty()
-                ? QList<TypedNode>{}
-                : QList<TypedNode>{TypedNode{TypedNodeKind::Text, block.body, QString()}});
-        m_document->createBlock(block.id, body, block.revision);
+        QString error;
+        const auto body = BlockBody::fromCanonicalBody(block.bodyFormat, block.body, &error);
+        if (!body)
+            throw std::runtime_error(error.toStdString());
+        m_document->createBlock(block.id, *body, block.revision);
     }
 }
 

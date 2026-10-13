@@ -884,9 +884,13 @@ reclamation or offline outgoing queue is claimed by this gate.
   ACL, replay/inversion, and the coordinated protocol-3 upgrade boundary.
   [ADR 0020](docs/adr/0020-stage8-typed-extension-boundaries.md) binds the
   cross-feature model decision.
-- [ ] **T-801 — Attachments as typed document nodes.**
-  *Done when:* an authorized attachment survives replay and restart, and an
-  unauthorized reader receives no content or blob reference.
+- [x] **T-801 — Attachments as typed document nodes.**
+  *Done:* the `tst_attachments` transport gate covers validated fixture vectors,
+  immutable bytes and tamper detection, user upload/download ACLs, replay and
+  restart, soft deletion, and orphan collection; provider federation and mTLS
+  tests cover remote transfer and revocation. All 21 dev CTest targets and the
+  release build pass. The implementation is recorded in the [T-801 plan](docs/plans/2026-10-13-t801-attachments.md)
+  and [ADR 0021](docs/adr/0021-attachment-transfer-seam.md).
 - [ ] **T-802 — Search over reconstructed state and event history.**
   *Done when:* rebuilt index results agree with accepted history and respect
   the same visibility boundary as conversation reads.

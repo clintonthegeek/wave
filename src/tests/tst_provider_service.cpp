@@ -192,7 +192,10 @@ void TestProviderService::
 
   EventStore store(directory.filePath(QStringLiteral("home.db")));
   QVERIFY2(!store.open(), "the provider event store did not open");
+  AttachmentBlobStore blobs(directory.filePath(QStringLiteral("attachments")));
+  QVERIFY2(!blobs.open(), "the provider attachment store did not open");
   LocalTransport transport(store);
+  transport.setAttachmentBlobStore(&blobs);
   const ConversationId conversation{QString(32, QLatin1Char('1')) +
                                     QStringLiteral("@alpha.example")};
   const Actor homeActor{QStringLiteral("alice@alpha.example")};
@@ -226,6 +229,8 @@ void TestProviderService::
   Server::ProviderServiceServer service(store, transport,
                                         Host{QStringLiteral("alpha.example")},
                                         trust, QStringLiteral("/service"));
+  service.setAttachmentBlobStore(&blobs);
+  service.enableAttachmentTestMode(true);
   quint16 port = 0;
   const auto listenFailure = service.listen(0, serverCert.first(), serverKey,
                                             ca, &port, QHostAddress::LocalHost);
@@ -377,6 +382,75 @@ void TestProviderService::
   QVERIFY2(std::holds_alternative<Server::ProviderBatchResponse>(*clientResult),
            "typed provider client treated an accepted batch as a refusal");
   QCOMPARE(store.lastSeq(conversation), Seq{4});
+
+  const QByteArray attachmentBytes("provider transfer\0with raw bytes",
+                                   sizeof("provider transfer\0with raw bytes") - 1);
+  const auto attachmentReference = AttachmentReference::fromBytes(
+      QStringLiteral("application/octet-stream"), QStringLiteral("remote.bin"),
+      attachmentBytes);
+  QVERIFY2(attachmentReference.has_value(), "provider attachment metadata must be valid");
+  const auto [staged, stageError] = awaitService<bool>([&](auto callback) {
+    consumer.stageAttachment(conversation, *attachmentReference, attachmentBytes,
+                             std::move(callback));
+  });
+  QVERIFY2(staged && *staged, qPrintable(stageError));
+
+  TypedNode attachmentNode;
+  attachmentNode.kind = TypedNodeKind::Attachment;
+  attachmentNode.attachment = *attachmentReference;
+  const BlockBody attachmentBody = BlockBody::fromNodes(
+      BodyFormat::waveBlocksJson(), {attachmentNode});
+  InsertBlock insert;
+  insert.block = BlockId{QStringLiteral("00000000-0000-4000-8000-0000000000a1")};
+  insert.parentThread = ThreadId{QStringLiteral("root")};
+  insert.positionIntent = InsertIntent::end();
+  insert.body = attachmentBody.canonicalBody();
+  insert.bodyFormat = BodyFormat::waveBlocksJson();
+  const OperationBatch attachmentBatch = OperationBatch::create(
+      conversation, {Operation{insert}});
+  const Wire::Submit attachmentSubmit{
+      conversation, attachmentBatch.batchId, attachmentBatch.operations,
+      Canonical::batchContentHash(conversation, attachmentBatch.operations)};
+  const auto [attachmentResult, attachmentSubmitError] =
+      awaitService<Server::ProviderBatchResult>([&](auto callback) {
+        consumer.submit(remoteActor, attachmentSubmit, std::move(callback));
+      });
+  QVERIFY2(attachmentResult.has_value(), qPrintable(attachmentSubmitError));
+  QVERIFY(std::holds_alternative<Server::ProviderBatchResponse>(*attachmentResult));
+  QCOMPARE(store.lastSeq(conversation), Seq{5});
+
+  const auto [remoteDownload, downloadError] =
+      awaitService<Server::ProviderAttachmentDownload>([&](auto callback) {
+        consumer.fetchAttachment(conversation, attachmentReference->digest(),
+                                 std::move(callback));
+      });
+  QVERIFY2(remoteDownload.has_value(), qPrintable(downloadError));
+  QCOMPARE(remoteDownload->reference, *attachmentReference);
+  QCOMPARE(remoteDownload->bytes, attachmentBytes);
+
+  transport.setActor(homeActor);
+  const OperationBatch revoke = OperationBatch::create(
+      conversation, {Operation{RemoveParticipant{remoteActor}}});
+  std::optional<QList<OperationOutcome>> revokeOutcomes;
+  const auto revokeCapture = QObject::connect(
+      &transport, &WaveTransport::batchResolved, &transport,
+      [&revokeOutcomes, revoke](const ConversationId &, const QString &batchId,
+                                const QList<OperationOutcome> &outcomes) {
+        if (batchId == revoke.batchId)
+          revokeOutcomes = outcomes;
+      }, Qt::DirectConnection);
+  transport.submit(revoke);
+  QObject::disconnect(revokeCapture);
+  transport.setActor(Actor{});
+  QVERIFY2(revokeOutcomes && std::holds_alternative<Applied>(revokeOutcomes->first()),
+           "the home could not revoke current provider entitlement");
+  const auto [revokedAttachment, revokedAttachmentError] =
+      awaitService<Server::ProviderAttachmentDownload>([&](auto callback) {
+        consumer.fetchAttachment(conversation, attachmentReference->digest(),
+                                 std::move(callback));
+      });
+  QVERIFY2(!revokedAttachment && !revokedAttachmentError.isEmpty(),
+           "the home must refuse reads after provider membership is revoked");
 
   QVERIFY2(trust.revoke(QStringLiteral("alpha.example")),
            "provider service client trust revocation did not remove its entry");

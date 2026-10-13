@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QJsonValue>
+#include <QRegularExpression>
 #include <QSet>
 
 #include <limits>
@@ -37,6 +38,10 @@ QString typeId(FrameType type)
         return QStringLiteral("publish_draft");
     case FrameType::WithdrawDraft:
         return QStringLiteral("withdraw_draft");
+    case FrameType::UploadAttachment:
+        return QStringLiteral("attachment_upload");
+    case FrameType::DownloadAttachment:
+        return QStringLiteral("attachment_download_request");
     case FrameType::Welcome:
         return QStringLiteral("welcome");
     case FrameType::UnsupportedVersion:
@@ -55,6 +60,12 @@ QString typeId(FrameType type)
         return QStringLiteral("draft");
     case FrameType::DraftWithdrawn:
         return QStringLiteral("draft_withdrawn");
+    case FrameType::AttachmentUploadReady:
+        return QStringLiteral("attachment_upload_ready");
+    case FrameType::AttachmentUploaded:
+        return QStringLiteral("attachment_uploaded");
+    case FrameType::AttachmentDownload:
+        return QStringLiteral("attachment_download");
     }
     return QString();
 }
@@ -117,6 +128,17 @@ bool validOffer(const Hello::Offer &offer)
         if (adapter.isEmpty() || adapters.contains(adapter))
             return false;
         adapters.insert(adapter);
+    }
+    return true;
+}
+
+bool exactKeys(const QJsonObject &object, std::initializer_list<QString> keys)
+{
+    if (object.size() != static_cast<qsizetype>(keys.size()))
+        return false;
+    for (const QString &key : keys) {
+        if (!object.contains(key))
+            return false;
     }
     return true;
 }
@@ -331,7 +353,9 @@ std::optional<FrameType> frameTypeFromId(const QString &id)
         FrameType::PublishDraft, FrameType::WithdrawDraft, FrameType::Welcome,
         FrameType::UnsupportedVersion, FrameType::Refused, FrameType::Resolved, FrameType::Events,
         FrameType::HistoryMismatch, FrameType::Membership, FrameType::Draft,
-        FrameType::DraftWithdrawn,
+        FrameType::DraftWithdrawn, FrameType::UploadAttachment, FrameType::DownloadAttachment,
+        FrameType::AttachmentUploadReady, FrameType::AttachmentUploaded,
+        FrameType::AttachmentDownload,
     };
     for (FrameType candidate : all) {
         if (typeId(candidate) == id)
@@ -351,6 +375,8 @@ bool frameSentByClient(FrameType type)
     case FrameType::Unsubscribe:
     case FrameType::PublishDraft:
     case FrameType::WithdrawDraft:
+    case FrameType::UploadAttachment:
+    case FrameType::DownloadAttachment:
         return true;
     case FrameType::Welcome:
     case FrameType::UnsupportedVersion:
@@ -361,6 +387,9 @@ bool frameSentByClient(FrameType type)
     case FrameType::Membership:
     case FrameType::Draft:
     case FrameType::DraftWithdrawn:
+    case FrameType::AttachmentUploadReady:
+    case FrameType::AttachmentUploaded:
+    case FrameType::AttachmentDownload:
         return false;
     }
     return false;
@@ -387,6 +416,10 @@ FrameType frameTypeOf(const Frame &frame)
                 return FrameType::PublishDraft;
             else if constexpr (std::is_same_v<T, WithdrawDraft>)
                 return FrameType::WithdrawDraft;
+            else if constexpr (std::is_same_v<T, UploadAttachment>)
+                return FrameType::UploadAttachment;
+            else if constexpr (std::is_same_v<T, DownloadAttachment>)
+                return FrameType::DownloadAttachment;
             else if constexpr (std::is_same_v<T, Welcome>)
                 return FrameType::Welcome;
             else if constexpr (std::is_same_v<T, UnsupportedVersionFrame>)
@@ -405,6 +438,12 @@ FrameType frameTypeOf(const Frame &frame)
                 return FrameType::Draft;
             else if constexpr (std::is_same_v<T, DraftWithdrawn>)
                 return FrameType::DraftWithdrawn;
+            else if constexpr (std::is_same_v<T, AttachmentUploadReady>)
+                return FrameType::AttachmentUploadReady;
+            else if constexpr (std::is_same_v<T, AttachmentUploaded>)
+                return FrameType::AttachmentUploaded;
+            else if constexpr (std::is_same_v<T, AttachmentDownload>)
+                return FrameType::AttachmentDownload;
             else
                 return FrameType::Refused;
         },
@@ -514,6 +553,15 @@ std::optional<QByteArray> encode(const Frame &frame)
             } else if constexpr (std::is_same_v<T, WithdrawDraft>) {
                 object.insert(QStringLiteral("conversation_id"), held.conversation.value);
                 object.insert(QStringLiteral("block_id"), held.block.value);
+            } else if constexpr (std::is_same_v<T, UploadAttachment>) {
+                object.insert(QStringLiteral("conversation_id"), held.conversation.value);
+                object.insert(QStringLiteral("digest"), held.reference.digest());
+                object.insert(QStringLiteral("media_type"), held.reference.mediaType());
+                object.insert(QStringLiteral("size"), static_cast<double>(held.reference.size()));
+                object.insert(QStringLiteral("name"), held.reference.name());
+            } else if constexpr (std::is_same_v<T, DownloadAttachment>) {
+                object.insert(QStringLiteral("conversation_id"), held.conversation.value);
+                object.insert(QStringLiteral("digest"), held.digest);
             } else if constexpr (std::is_same_v<T, Welcome>) {
                 object.insert(QStringLiteral("actor"), held.actor.address);
                 object.insert(QStringLiteral("token"), QString::fromLatin1(held.token.toHex()));
@@ -571,6 +619,11 @@ std::optional<QByteArray> encode(const Frame &frame)
                 object.insert(QStringLiteral("actor"), held.author.address);
                 object.insert(QStringLiteral("conversation_id"), held.conversation.value);
                 object.insert(QStringLiteral("block_id"), held.block.value);
+            } else if constexpr (std::is_same_v<T, AttachmentDownload>) {
+                object.insert(QStringLiteral("digest"), held.reference.digest());
+                object.insert(QStringLiteral("media_type"), held.reference.mediaType());
+                object.insert(QStringLiteral("size"), static_cast<double>(held.reference.size()));
+                object.insert(QStringLiteral("name"), held.reference.name());
             }
             // `RefusalFrame` and `Unsubscribe` need no other members, and
             // `RefusalFrame` must have none: that is §7.3.
@@ -697,6 +750,37 @@ std::optional<Frame> decode(const QByteArray &bytes)
             return std::nullopt;
         return Frame{withdraw};
     }
+    case FrameType::UploadAttachment: {
+        if (!exactKeys(object, {QStringLiteral("type"), QStringLiteral("conversation_id"),
+                                QStringLiteral("digest"), QStringLiteral("media_type"),
+                                QStringLiteral("size"), QStringLiteral("name")}))
+            return std::nullopt;
+        const ConversationId conversation{
+            requiredString(object, QByteArrayLiteral("conversation_id"), &ok)};
+        const QString digest = requiredString(object, QByteArrayLiteral("digest"), &ok);
+        const QString mediaType = requiredString(object, QByteArrayLiteral("media_type"), &ok);
+        const qint64 size = requiredInteger(object, QByteArrayLiteral("size"), &ok);
+        const QString name = requiredString(object, QByteArrayLiteral("name"), &ok);
+        const auto reference = ok ? AttachmentReference::create(digest, mediaType, size, name)
+                                  : std::nullopt;
+        if (!reference || conversation.value.isEmpty())
+            return std::nullopt;
+        return Frame{UploadAttachment{conversation, *reference}};
+    }
+    case FrameType::DownloadAttachment: {
+        if (!exactKeys(object, {QStringLiteral("type"), QStringLiteral("conversation_id"),
+                                QStringLiteral("digest")}))
+            return std::nullopt;
+        DownloadAttachment request;
+        request.conversation = ConversationId{
+            requiredString(object, QByteArrayLiteral("conversation_id"), &ok)};
+        request.digest = requiredString(object, QByteArrayLiteral("digest"), &ok);
+        if (!ok || request.conversation.value.isEmpty()
+            || !QRegularExpression(QStringLiteral("^sha256:[0-9a-f]{64}$"))
+                    .match(request.digest).hasMatch())
+            return std::nullopt;
+        return Frame{request};
+    }
     case FrameType::DraftWithdrawn: {
         DraftWithdrawn withdrawn;
         withdrawn.author = Actor{requiredString(object, QByteArrayLiteral("actor"), &ok)};
@@ -707,6 +791,29 @@ std::optional<Frame> decode(const QByteArray &bytes)
             || withdrawn.block.value.isEmpty())
             return std::nullopt;
         return Frame{withdrawn};
+    }
+    case FrameType::AttachmentUploadReady:
+        if (!exactKeys(object, {QStringLiteral("type")}))
+            return std::nullopt;
+        return Frame{AttachmentUploadReady{}};
+    case FrameType::AttachmentUploaded:
+        if (!exactKeys(object, {QStringLiteral("type")}))
+            return std::nullopt;
+        return Frame{AttachmentUploaded{}};
+    case FrameType::AttachmentDownload: {
+        if (!exactKeys(object, {QStringLiteral("type"), QStringLiteral("digest"),
+                                QStringLiteral("media_type"), QStringLiteral("size"),
+                                QStringLiteral("name")}))
+            return std::nullopt;
+        const QString digest = requiredString(object, QByteArrayLiteral("digest"), &ok);
+        const QString mediaType = requiredString(object, QByteArrayLiteral("media_type"), &ok);
+        const qint64 size = requiredInteger(object, QByteArrayLiteral("size"), &ok);
+        const QString name = requiredString(object, QByteArrayLiteral("name"), &ok);
+        const auto reference = ok ? AttachmentReference::create(digest, mediaType, size, name)
+                                  : std::nullopt;
+        if (!reference)
+            return std::nullopt;
+        return Frame{AttachmentDownload{*reference}};
     }
     case FrameType::Unsubscribe:
         return Frame{Unsubscribe{ConversationId{

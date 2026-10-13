@@ -60,6 +60,8 @@ enum class FrameType : std::uint8_t {
     Unsubscribe,
     PublishDraft,
     WithdrawDraft,
+    UploadAttachment,
+    DownloadAttachment,
     // Server → client.
     Welcome,
     UnsupportedVersion,
@@ -70,6 +72,9 @@ enum class FrameType : std::uint8_t {
     Membership,
     Draft,
     DraftWithdrawn,
+    AttachmentUploadReady,
+    AttachmentUploaded,
+    AttachmentDownload,
 };
 
 QString frameTypeId(FrameType type);
@@ -161,6 +166,19 @@ struct WithdrawDraft
     BlockId block;
 };
 
+/// Stage-8 user transfer metadata. Raw bytes follow in exactly one binary frame.
+struct UploadAttachment
+{
+    ConversationId conversation;
+    AttachmentReference reference;
+};
+
+struct DownloadAttachment
+{
+    ConversationId conversation;
+    QString digest;
+};
+
 // ---------------------------------------------------------------------------
 // Server → client
 // ---------------------------------------------------------------------------
@@ -235,14 +253,23 @@ struct DraftWithdrawn
     BlockId block;
 };
 
+struct AttachmentUploadReady {};
+struct AttachmentUploaded {};
+struct AttachmentDownload
+{
+    AttachmentReference reference;
+};
+
 // ---------------------------------------------------------------------------
 
 /// Every frame, and nothing else. A closed `std::variant` rather than a `QJsonObject` with a
 /// type tag: a type tag plus an object bag is an untyped payload, and this codebase has a rule
 /// about those.
 using Frame = std::variant<Hello, Auth, Submit, Request, Subscribe, Unsubscribe, PublishDraft,
-                           WithdrawDraft, Welcome, UnsupportedVersionFrame, RefusalFrame, Resolved, Events, HistoryMismatchFrame,
-                           Membership, Draft, DraftWithdrawn>;
+                           WithdrawDraft, UploadAttachment, DownloadAttachment, Welcome,
+                           UnsupportedVersionFrame, RefusalFrame, Resolved, Events,
+                           HistoryMismatchFrame, Membership, Draft, DraftWithdrawn,
+                           AttachmentUploadReady, AttachmentUploaded, AttachmentDownload>;
 
 FrameType frameTypeOf(const Frame &frame);
 
