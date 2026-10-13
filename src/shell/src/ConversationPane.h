@@ -306,6 +306,10 @@ Q_SIGNALS:
     /// allowed to decide what a sequence renders to, because that decision needs the events.
     void playbackPositionRequested(const Wave::Seq &seq);
 
+    /// The user followed a private child link from the parent. The window asks
+    /// `ConversationSource` for the current authorized view before opening it.
+    void subConversationRequested(const Wave::ConversationId &conversation);
+
 private:
     ConversationWriter *m_writer = nullptr;
 

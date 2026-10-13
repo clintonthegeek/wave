@@ -113,6 +113,8 @@ void MainWindow::buildUi()
     // reaching past the seam; this is the same gesture with the fetch on this side of it.
     connect(m_conversation, &ConversationPane::playbackPositionRequested,
             this, &MainWindow::onPlaybackPositionRequested);
+    connect(m_conversation, &ConversationPane::subConversationRequested,
+            this, &MainWindow::onConversationActivated);
 
     m_navigation->setMinimumWidth(NavigationMinWidth);
     m_list->setMinimumWidth(ListMinWidth);

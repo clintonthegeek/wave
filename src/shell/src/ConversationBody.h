@@ -114,6 +114,11 @@ public:
     /// Insert a root paragraph immediately after `block`. Same visibility rule as Reply.
     QPushButton *insertButtonFor(const BlockId &block) const;
 
+    /// The link button for a private child attached to `block`, or nothing if
+    /// the current authorized view contains no such child.
+    QPushButton *subConversationButtonFor(const BlockId &block,
+                                         const ConversationId &conversation) const;
+
     /// Shows `block`'s Reply, Insert below, and Delete or Restore controls, and hides
     /// every other row's. Hover does this. Tests call it so they are not aiming at pixels.
     void revealChrome(const BlockId &block);
@@ -237,6 +242,10 @@ Q_SIGNALS:
     /// The user asked to insert a paragraph after `block`, in that block's thread.
     void insertBelowRequested(const Wave::BlockId &block);
 
+    /// A visible link on a parent block was followed. The window owns source
+    /// reads and performs the navigation after rechecking current visibility.
+    void subConversationRequested(const Wave::ConversationId &conversation);
+
     /// A reply thread was collapsed or expanded. The pane re-renders; the set of
     /// collapsed thread ids stays here, because it is view state and not a log fact.
     void presentationChanged();
@@ -311,6 +320,7 @@ private:
     /// only one of the two is ever in these maps for a given block.
     QHash<QString, QPushButton *> m_deleteButtons;
     QHash<QString, QPushButton *> m_restoreButtons;
+    QHash<QString, QPushButton *> m_subConversationButtons;
     /// The live editor, or nothing. Held so `cancelEditing` and the commit path do not
     /// have to search for it, and so exactly one block can be in edit mode.
     QPlainTextEdit *m_editor = nullptr;

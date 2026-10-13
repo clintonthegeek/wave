@@ -250,6 +250,34 @@ struct BlockRow
     bool deleted = false;
 };
 
+using VisibleChildLinks = QHash<QString, QList<SubConversationLink>>;
+
+/// The only source of a parent-side child link is an anchored create event in
+/// a conversation the actor currently reads. Parent membership was checked by
+/// the caller before this query, so the resulting links require both ACLs.
+VisibleChildLinks visibleChildLinks(EventStore &store, const Actor &actor,
+                                    const ConversationId &parent)
+{
+    VisibleChildLinks links;
+    const auto conversations = store.conversationsFor(actor);
+    if (!conversations)
+        return links;
+
+    for (const ConversationId &child : *conversations) {
+        if (child == parent)
+            continue;
+        const QList<Event> firstEvent = store.eventsUpTo(child, Seq{1});
+        if (firstEvent.isEmpty())
+            continue;
+        const auto *create = std::get_if<CreateConversation>(&firstEvent.first().operation);
+        if (!create || !create->anchor || create->anchor->conversation != parent)
+            continue;
+        links[create->anchor->anchor.block.value].append(
+            SubConversationLink{child, create->anchor->anchor.position});
+    }
+    return links;
+}
+
 /// The ordered thread and block metadata for one conversation, read from the live
 /// structural projection tables. Body text comes from `document`.
 ///
@@ -334,6 +362,7 @@ bool readProjectionRows(QSqlDatabase &db,
 bool assembleView(const ProjectionState &state,
                   const QList<ThreadRow> &threadRows,
                   const QList<BlockRow> &blockRows,
+                  const VisibleChildLinks &childLinks,
                   const Document &document,
                   ConversationView &view,
                   QString &error)
@@ -373,6 +402,13 @@ bool assembleView(const ProjectionState &state,
         block.author = Actor{row.author};
         block.revision = row.revision;
         block.deleted = row.deleted;
+        for (const SubConversationLink &link : childLinks.value(block.id.value)) {
+            const AnchorResolution resolution = document.resolveAnchor(block.id, link.position);
+            const auto *status = std::get_if<AnchorStatus>(&resolution);
+            if (status && *status != AnchorStatus::Detached)
+                continue;
+            block.subConversations.append(link);
+        }
         it->blocks.append(block);
     }
 
@@ -383,6 +419,10 @@ bool assembleView(const ProjectionState &state,
     for (const ThreadSummary &thread : view.threads) {
         if (thread.anchorBlock.has_value())
             anchored.insert(thread.anchorBlock->value);
+        for (const BlockSummary &block : thread.blocks) {
+            if (!block.subConversations.isEmpty())
+                anchored.insert(block.id.value);
+        }
     }
 
     // A thread with no live blocks is dropped — unless something anchors to one of its blocks, in
@@ -737,6 +777,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
         m_error.clear();
         return std::nullopt;
     }
+    const VisibleChildLinks childLinks = visibleChildLinks(m_store, m_actor, id);
 
     // local.db is a disposable rendering cache. Current membership is checked
     // above and the snapshot is bound to the exact accepted prefix before any
@@ -749,7 +790,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
         Q_UNUSED(failure)
         m_error.clear(); // A cache read failure must not hide accepted content.
     } else if (const auto *payload = std::get_if<std::optional<QByteArray>>(&cached);
-               payload && payload->has_value() && snapshotSeq == *visible) {
+               childLinks.isEmpty() && payload && payload->has_value() && snapshotSeq == *visible) {
         const auto currentHash = m_store.historyHashAt(id, snapshotSeq);
         ConversationView restored;
         if (currentHash && *currentHash == HistoryHash{snapshotHash}
@@ -823,7 +864,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
     if (!readProjectionRows(db, id, projection.document(), threadRows, blockRows, m_error))
         return std::nullopt;
 
-    if (!assembleView(state, threadRows, blockRows, projection.document(), view, m_error))
+    if (!assembleView(state, threadRows, blockRows, childLinks, projection.document(), view, m_error))
         return std::nullopt;
 
     if (view.headActivity == *visible) {
@@ -855,6 +896,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
         m_error.clear();
         return std::nullopt;
     }
+    const VisibleChildLinks childLinks = visibleChildLinks(m_store, m_actor, id);
 
     // The head, through the live projection: no fold, no copy, and the answer is the same one the
     // ordinary read gives. That is the whole of "the head is this method", and it is why a scrub
@@ -970,7 +1012,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
         }
     }
 
-    if (!assembleView(state, threadRows, blockRows, replayed.document(), view, m_error))
+    if (!assembleView(state, threadRows, blockRows, childLinks, replayed.document(), view, m_error))
         return std::nullopt;
 
     if (view.lastActivity == *visible) {

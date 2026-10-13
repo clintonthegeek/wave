@@ -240,6 +240,8 @@ void ConversationPane::buildUi()
     // direct: the re-render deletes the toggle, and that must not happen inside
     // the toggle's own clicked handler.
     connect(m_body, &ConversationBody::presentationChanged, this, &ConversationPane::renderBody);
+    connect(m_body, &ConversationBody::subConversationRequested,
+            this, &ConversationPane::subConversationRequested);
     connect(m_body, &ConversationBody::deleteRequested, this,
             [this](const BlockId &block) { onSetDeleted(block, true); });
     connect(m_body, &ConversationBody::restoreRequested, this,

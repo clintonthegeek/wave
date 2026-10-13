@@ -772,9 +772,14 @@ reclamation or offline outgoing queue is claimed by this gate.
   child history, subscribe, draft and submit probes; child-only Bob cannot read
   the parent, and an invalid invite leaves no child. Socket target 26/26, full
   offscreen CTest 17/17, release configure/build and `git diff --check` passed.
-- [ ] **T-602 — Anchor rendering in the parent.**
+- [x] **T-602 — Anchor rendering in the parent.** **Done 2026-10-13.**
   *Done when:* an actor who may read both parent and child can follow the anchor;
   a parent-only reader cannot infer the child id or content.
+  Evidence: child links are derived only from the actor's current conversation
+  membership, attached to the anchor block, and rederived even when a parent
+  snapshot exists; links survive tombstoning. A parent-only source and real
+  socket client receive no child id or content, while Alice follows the link to
+  the child in the real window. Full dev CTest 17/17 and release build passed.
 - [ ] **T-603 — Participant-set divergence.**
   Parent and sub-conversation participants differ legitimately.
   *Done when:* Alice/Bob's private reply is absent from Carol's rendered view

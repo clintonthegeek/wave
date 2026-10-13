@@ -7,7 +7,7 @@
 > Stages 0–5 passed their gates. The server owns the canonical log, and
 > the open wave is a document (ADR 0008). A within-block anchor is an identity
 > (ADRs 0009–0015); private sub-conversation lifecycle is bound by ADR 0018.
-> **Next task: T-602.** New here: read
+> **Next task: T-603.** New here: read
 > [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
 
 ---

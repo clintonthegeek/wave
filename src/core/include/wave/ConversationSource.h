@@ -175,6 +175,17 @@ struct ConversationSummary
     friend bool operator==(const ConversationSummary &, const ConversationSummary &) = default;
 };
 
+/// A private child that the current actor may read, anchored into this parent.
+/// This is a visibility projection from two independently authorized objects,
+/// never an event or a grant of access in either direction.
+struct SubConversationLink
+{
+    ConversationId conversation;
+    Position position = Position::null();
+
+    friend bool operator==(const SubConversationLink &, const SubConversationLink &) = default;
+};
+
 /// One ordered block, as the renderer receives it.
 struct BlockSummary
 {
@@ -187,6 +198,7 @@ struct BlockSummary
     /// it, which is Wave's `<blip deleted="true">`.
     bool deleted = false;
     QList<InlineFormatRun> formattedRuns;
+    QList<SubConversationLink> subConversations;
 
     friend bool operator==(const BlockSummary &, const BlockSummary &) = default;
 };

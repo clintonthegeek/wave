@@ -3089,3 +3089,24 @@ constant refusals across these routes, proves Bob's child membership does not
 grant parent reads, and verifies a failed initial invitation leaves no child.
 The socket target passed 26/26, full offscreen dev CTest passed 17/17, release
 configure/build passed, and `git diff --check` passed.
+
+## 2026-10-13 — T-602: render authorized child anchors in the parent
+
+`StoreConversationSource` now derives child links from the current actor's
+conversation memberships and each authorized child's anchored creation event.
+The links are a visibility projection, not parent-log events or snapshot data,
+so an unchanged cached parent frontier cannot hide a new link or preserve a
+revoked one. A link is attached to its parent block, follows a detached
+within-block identity under ADR 0009, and keeps a tombstoned anchor visible.
+The shell shows a generic “Private reply” affordance and asks the existing
+authorized source path to read the child again when followed.
+
+Source and real socket/window tests prove that dual-authorized Alice follows the
+anchor while parent-only Carol receives no child membership, id, link, title or
+content. The full integration suite exposed an old timing assumption in the
+offline composer test: it opened a conversation after any membership appeared,
+before that conversation's accepted prefix had necessarily arrived. Waiting for
+the target wave and prefix made the flow deterministic. The host fixture helper
+also now restores both the shared writer and transport actors together. Full dev
+CTest passed 17/17, release configure/build passed, and `git diff --check`
+passed.

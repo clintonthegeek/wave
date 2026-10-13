@@ -290,6 +290,7 @@ private Q_SLOTS:
     void aThreadWithNoBlocksIsNotReturned();
     void anAnchoredTombstoneIsStillReturnedWithItsReply();
     void aTombstoneWithNothingAnchoredToItIsStillDropped();
+    void childLinksAreDerivedFromCurrentMembershipNotParentSnapshots();
 
     // --- Done and archive, T-116 ---
     void anUntitledDeviceMigratesFromStorageVersionOne();
@@ -1335,6 +1336,79 @@ void tst_store_source::aTombstoneWithNothingAnchoredToItIsStillDropped()
     QVERIFY2(view->threads.isEmpty(),
              "an emptied thread nothing anchors to was returned; it renders as an "
              "indentation with nothing in it");
+}
+
+void tst_store_source::childLinksAreDerivedFromCurrentMembershipNotParentSnapshots()
+{
+    Fixture fixture;
+    QVERIFY(!fixture.broken());
+    const ConversationId parent = conversationId(QStringLiteral("a"));
+    const ConversationId child = conversationId(QStringLiteral("b"));
+    const BlockId anchor = blockId(QStringLiteral("a1"));
+    const Actor carol = actorFor(QStringLiteral("carol"));
+    const Actor bob = actorFor(QStringLiteral("bob"));
+
+    QVERIFY2(applyBatch(fixture.localTransport(), parent,
+                        {Operation{createPayload(parent, QStringLiteral("Shared parent"))}},
+                        actorFor(QStringLiteral("clinton"))),
+             "could not create the parent conversation");
+    QVERIFY2(applyBatch(fixture.localTransport(), parent,
+                        {Operation{AddParticipant{carol, Role::Participant}},
+                         Operation{insertPayload(anchor, std::nullopt, QStringLiteral("shared anchor"))}},
+                        actorFor(QStringLiteral("clinton"))),
+             "could not add the parent-only reader and anchor block");
+
+    fixture.conversationSource().setActor(actorFor(QStringLiteral("clinton")));
+    const auto beforeChild = fixture.conversationSource().conversation(parent);
+    QVERIFY2(beforeChild.has_value(), "the parent was not visible before child creation");
+    QCOMPARE(beforeChild->threads.first().blocks.first().subConversations.size(), 0);
+    // This read writes a parent snapshot at the current parent frontier. Child
+    // creation does not append to that log or move that frontier.
+    const auto childCreate = CreateConversation{
+        child, Host{QStringLiteral("example.net")}, QStringLiteral("Private child"),
+        ConversationAnchor{parent, Anchor{anchor, Position::null()}}};
+    QVERIFY2(applyBatch(fixture.localTransport(), child,
+                        {Operation{childCreate}, Operation{AddParticipant{bob, Role::Participant}}},
+                        actorFor(QStringLiteral("clinton"))),
+             "the anchored child and its initial invitation did not commit");
+
+    const auto aliceView = fixture.conversationSource().conversation(parent);
+    QVERIFY2(aliceView.has_value(), "the authorized parent view disappeared after child creation");
+    const auto parentBlock = std::find_if(aliceView->threads.first().blocks.cbegin(),
+                                          aliceView->threads.first().blocks.cend(),
+                                          [&anchor](const BlockSummary &block) { return block.id == anchor; });
+    QVERIFY2(parentBlock != aliceView->threads.first().blocks.cend(), "the parent anchor block was absent");
+    QCOMPARE(parentBlock->subConversations.size(), 1);
+    QCOMPARE(parentBlock->subConversations.first().conversation, child);
+    QVERIFY(parentBlock->subConversations.first().position.isNull());
+
+    // A second parent participant who was not invited to the child gets no id,
+    // title, or link from the parent source.
+    fixture.conversationSource().setActor(carol);
+    const auto carolView = fixture.conversationSource().conversation(parent);
+    QVERIFY2(carolView.has_value(), "the parent-only participant lost parent access");
+    for (const ThreadSummary &thread : carolView->threads) {
+        for (const BlockSummary &block : thread.blocks)
+            QVERIFY2(block.subConversations.isEmpty(), "the parent-only source exposed a child id");
+    }
+    QVERIFY2(!fixture.conversationSource().conversation(child).has_value(),
+             "the parent-only reader opened the child through its source");
+
+    // Alice's link remains attached when the parent block becomes a tombstone.
+    fixture.conversationSource().setActor(actorFor(QStringLiteral("clinton")));
+    QVERIFY2(applyBatch(fixture.localTransport(), parent,
+                        {Operation{SetDeleted{anchor, true}}}, actorFor(QStringLiteral("clinton"))),
+             "the parent anchor block could not be tombstoned");
+    const auto deletedParent = fixture.conversationSource().conversation(parent);
+    QVERIFY2(deletedParent.has_value(), "the parent view disappeared after tombstoning its anchor");
+    const auto tombstone = std::find_if(deletedParent->threads.first().blocks.cbegin(),
+                                        deletedParent->threads.first().blocks.cend(),
+                                        [&anchor](const BlockSummary &block) { return block.id == anchor; });
+    QVERIFY2(tombstone != deletedParent->threads.first().blocks.cend(),
+             "the child link's tombstoned anchor was dropped from the parent view");
+    QVERIFY(tombstone->deleted);
+    QCOMPARE(tombstone->subConversations.size(), 1);
+    QCOMPARE(tombstone->subConversations.first().conversation, child);
 }
 
 // ---------------------------------------------------------------------------

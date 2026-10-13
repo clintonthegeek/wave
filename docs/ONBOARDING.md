@@ -39,9 +39,10 @@ The three things a newcomer most often gets wrong:
 
 Stages 0–5 passed. T-403 through T-410 and T-500 through T-505 are complete.
 The app/server require protocol 2 and the pinned CollabText-backed `Document`.
-T-600 binds private-object lifecycle and T-601 passes the child ACL wire gate.
-**Next is T-602**, rendering anchors only where both independent ACLs authorize
-the actor. The exact gates are indexed
+T-600 binds private-object lifecycle, T-601 passes the child ACL wire gate, and
+T-602 renders links only where both independent ACLs authorize the actor.
+**Next is T-603**, proving participant-set divergence across reconnect and
+playback. The exact gates are indexed
 in [current state](PROJECT-STATE.md), the [task queue](../TASKLIST.md)
 and the [stage-4 plan](plans/2026-10-10-t406-collabtext-integration.md).
 The [stage-3 plan](plans/2026-10-10-stage3-live-typing.md) records the completed

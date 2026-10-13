@@ -96,6 +96,7 @@ void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
     m_insertButtons.clear();
     m_deleteButtons.clear();
     m_restoreButtons.clear();
+    m_subConversationButtons.clear();
 
     while (m_layout->count() > 0) {
         QLayoutItem *item = m_layout->takeAt(0);
@@ -364,7 +365,8 @@ void ConversationBody::relayoutRows()
         const int buttonHeight = std::max({visibleButtonHeight(QStringLiteral("blockReplyButton")),
                                             visibleButtonHeight(QStringLiteral("blockInsertButton")),
                                             visibleButtonHeight(QStringLiteral("blockDeleteButton")),
-                                            visibleButtonHeight(QStringLiteral("blockRestoreButton"))});
+                                            visibleButtonHeight(QStringLiteral("blockRestoreButton")),
+                                            visibleButtonHeight(QStringLiteral("privateSubConversationLink"))});
 
         const int content = std::max({textHeight, authorHeight, buttonHeight});
         row->setFixedHeight(content + topMargin + bottomMargin);
@@ -535,6 +537,25 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     else
         rowLayout->addWidget(body, 1);
 
+    for (const SubConversationLink &child : block.subConversations) {
+        auto *link = new QPushButton(row);
+        link->setObjectName(QStringLiteral("privateSubConversationLink"));
+        link->setText(i18n("Private reply"));
+        link->setToolTip(i18n("Open this private reply."));
+        link->setAccessibleName(i18n("Open private reply"));
+        link->setFlat(true);
+        link->setFocusPolicy(Qt::NoFocus);
+        link->setCursor(Qt::PointingHandCursor);
+        link->setProperty("conversationId", child.conversation.value);
+        const QString key = block.id.value + QLatin1Char('/') + child.conversation.value;
+        connect(link, &QPushButton::clicked, this, [this, id = child.conversation] {
+            Q_EMIT subConversationRequested(id);
+        });
+        m_subConversationButtons.insert(key, link);
+        rowLayout->addWidget(link, 0, Qt::AlignTop);
+        link->show();
+    }
+
     m_layout->addWidget(row);
     // Shown explicitly. A widget constructed with a visible parent starts hidden, and
     // `QLayout::addWidget` does not show it — so every row was laid out, given a correct
@@ -689,6 +710,12 @@ QPushButton *ConversationBody::replyButtonFor(const BlockId &block) const
 QPushButton *ConversationBody::insertButtonFor(const BlockId &block) const
 {
     return m_insertButtons.value(block.value, nullptr);
+}
+
+QPushButton *ConversationBody::subConversationButtonFor(const BlockId &block,
+                                                        const ConversationId &conversation) const
+{
+    return m_subConversationButtons.value(block.value + QLatin1Char('/') + conversation.value, nullptr);
 }
 
 void ConversationBody::revealChrome(const BlockId &block)

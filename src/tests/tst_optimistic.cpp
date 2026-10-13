@@ -274,6 +274,7 @@ private Q_SLOTS:
     void aTerminalHostRejectionBlocksLaterQueuedBatches();
     void aTerminalHostRefusalBlocksLaterQueuedBatches();
     void aFreshClientCanCreateAConversationAndAdmitASecondClient();
+    void privateChildLinksRequireBothMembershipsAndOpenTheChild();
     void anOfflineClientKeepsDurableOptimismUntilReconnect();
     void aStaleCacheIsRefusedRatherThanPatchedOver();
     void aTamperedEventIsRefusedAndTheCacheKeepsWhatItHad();
@@ -391,6 +392,7 @@ ConversationWriter *tst_optimistic::hostWriter()
     // `conversation.create` did not validate, and the writer reported a refusal with no
     // explanation — which is exactly §7.3 doing its job on a fixture that was wrong.
     m_hostTransport->setActor(kClinton);
+    m_writer->setActor(kClinton);
     return m_writer;
 }
 
@@ -1627,6 +1629,93 @@ void tst_optimistic::aFreshClientCanCreateAConversationAndAdmitASecondClient()
     QCOMPARE(visibleToSam->title, QStringLiteral("Created from the empty client"));
 }
 
+void tst_optimistic::privateChildLinksRequireBothMembershipsAndOpenTheChild()
+{
+    const Actor carol{QStringLiteral("carol@waves.local")};
+    QVERIFY2(m_users->createUser(carol, QStringLiteral("Carol"), QStringLiteral("carol-password"))
+                 .has_value(),
+             "could not provision the parent-only test participant");
+
+    const auto made = makeWave(QStringLiteral("Shared parent"));
+    QVERIFY2(made.has_value(), "the host could not create the shared parent");
+    const ConversationId parent = *made;
+    QVERIFY2(hostWriter()->addParticipant(parent, carol, Role::Participant),
+             "Carol could not be added to the parent");
+    const auto anchor = hostWriter()->appendToRoot(parent, QStringLiteral("shared anchor"));
+    QVERIFY2(anchor.has_value(), "the parent anchor block could not be created");
+
+    const ConversationId child{QStringLiteral("%1@waves.local")
+        .arg(QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-')))};
+    const CreateConversation create{
+        child, Host{QStringLiteral("waves.local")}, QStringLiteral("Private child"),
+        ConversationAnchor{parent, Anchor{*anchor, Position::null()}}};
+    m_hostTransport->setActor(kClinton);
+    OperationBatch childBatch = OperationBatch::create(
+        child, {Operation{create}, Operation{AddParticipant{kSam, Role::Participant}}});
+    QList<QList<OperationOutcome>> outcomes;
+    QObject guard;
+    connect(m_hostTransport, &WaveTransport::batchResolved, &guard,
+            [&outcomes](const ConversationId &, const QString &,
+                        const QList<OperationOutcome> &result) { outcomes.append(result); });
+    m_hostTransport->submit(childBatch);
+    QVERIFY2(outcomes.size() == 1
+                 && std::all_of(outcomes.first().cbegin(), outcomes.first().cend(),
+                                [](const OperationOutcome &result) {
+                                    return std::holds_alternative<Applied>(result);
+                                }),
+             "the child and Bob's initial invitation did not commit atomically");
+    QVERIFY2(hostWriter()->appendToRoot(child, QStringLiteral("private child content")).has_value(),
+             "the child log could not accept its private content");
+
+    Client alice(QDir(m_dir.path()).filePath(QStringLiteral("private-alice")), kClinton,
+                 kClintonPassword, m_port);
+    Client parentOnly(QDir(m_dir.path()).filePath(QStringLiteral("private-carol")), carol,
+                      QStringLiteral("carol-password"), m_port);
+    QVERIFY2(alice.openedCleanly(), qPrintable(alice.openProblem));
+    QVERIFY2(parentOnly.openedCleanly(), qPrintable(parentOnly.openProblem));
+    QVERIFY2(alice.comeOnline(), "Alice's client did not connect");
+    QVERIFY2(parentOnly.comeOnline(), "Carol's client did not connect");
+    QVERIFY2(waitFor([&] { return alice.cache.watched().contains(child)
+                                  && alice.store.committedSeq(child).value >= 3; }),
+             "Alice did not receive the authorized child log");
+    QVERIFY2(waitFor([&] { return parentOnly.cache.watched().contains(parent); }),
+             "Carol did not receive the parent log");
+    QVERIFY2(!parentOnly.cache.watched().contains(child),
+             "the server announced the private child to a parent-only client");
+
+    alice.window.openConversationIn(parent);
+    parentOnly.window.openConversationIn(parent);
+    QVERIFY2(waitFor([&] {
+                 const auto view = alice.source.conversation(parent);
+                 if (!view)
+                     return false;
+                 for (const ThreadSummary &thread : view->threads) {
+                     for (const BlockSummary &block : thread.blocks) {
+                         if (block.id == *anchor && block.subConversations.size() == 1
+                             && block.subConversations.first().conversation == child)
+                             return true;
+                     }
+                 }
+                 return false;
+             }),
+             "the authorized parent source did not derive the child link from its membership set");
+
+    QPushButton *link = alice.window.conversationPane()->body()->subConversationButtonFor(*anchor, child);
+    QVERIFY2(link && link->isVisible(), "the authorized child link was not painted on its anchor block");
+    QVERIFY2(!parentOnly.window.conversationPane()->body()->subConversationButtonFor(*anchor, child),
+             "the parent-only window rendered a child link");
+    QVERIFY2(!parentOnly.shownBodies().contains(QStringLiteral("private child content")),
+             "the parent-only window rendered child content");
+
+    QTest::mouseClick(link, Qt::LeftButton);
+    QVERIFY2(alice.window.openConversation().has_value()
+                 && *alice.window.openConversation() == child,
+             "following the private link did not navigate the window to the child id");
+    QCOMPARE(alice.window.conversationPane()->renderedTitle(), QStringLiteral("Private child"));
+    QVERIFY2(alice.shownBodies().contains(QStringLiteral("private child content")),
+             "following the parent anchor did not open the authorized child content");
+}
+
 void tst_optimistic::anOfflineClientKeepsDurableOptimismUntilReconnect()
 {
     const std::optional<ConversationId> made = makeWave(QStringLiteral("Offline"));
@@ -1641,8 +1730,19 @@ void tst_optimistic::anOfflineClientKeepsDurableOptimismUntilReconnect()
     QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
     QVERIFY(client.comeOnline());
     client.cache.watch(wave);
-    QVERIFY(waitFor([&] { return !client.source.conversations().isEmpty(); }));
+    QVERIFY2(waitFor([&] {
+                 const QList<ConversationSummary> visible = client.source.conversations();
+                 const bool hasWave = std::any_of(visible.cbegin(), visible.cend(),
+                                                  [&wave](const ConversationSummary &item) {
+                                                      return item.id == wave;
+                                                  });
+                 const Seq committed = client.store.committedSeq(wave);
+                 return hasWave && committed >= Seq{2};
+             }),
+             "the offline client did not receive this conversation's membership and accepted prefix");
     client.window.openConversationIn(wave);
+    QVERIFY2(client.window.openConversation() == wave,
+             "the offline client's source did not open the conversation before composing");
 
     // An explicit disconnect stops automatic reconnect. The durable decorator
     // keeps the optimistic contribution pending instead of withdrawing it.
@@ -1651,10 +1751,15 @@ void tst_optimistic::anOfflineClientKeepsDurableOptimismUntilReconnect()
 
     const Seq hostBefore = m_hostStore->committedSeq(wave);
     client.window.conversationPane()->composer()->restoreText(QStringLiteral("Into the void."));
-    client.window.conversationPane()->composer()->requestSend();
+    QVERIFY2(client.window.conversationPane()->composer()->requestSend(),
+             "the offline composer was not writable when the contribution was sent");
 
     QVERIFY2(waitFor([&] { return client.source.pendingOperationCount().value_or(-1) == 1; }),
-             "the offline edit did not reach the durable outgoing queue");
+             qPrintable(QStringLiteral("the offline edit did not reach the durable outgoing queue "
+                                       "(pending=%1, composer error=%2, source error=%3)")
+                            .arg(client.source.pendingOperationCount().value_or(-1))
+                            .arg(client.window.conversationPane()->composer()->errorText(),
+                                 client.source.lastError())));
     QCOMPARE(client.window.conversationPane()->pendingCount(), 1);
     QCOMPARE(client.shownBodies(),
              (QStringList{QStringLiteral("Into the void.")}));
