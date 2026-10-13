@@ -5,11 +5,11 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–5 passed; T-403 through T-410 and T-500–T-505 are complete. Offline edits now survive queue/process/network interruption, catch up before exact retry, and merge across restarted clients. **Current task: T-600**, specify private-object lifecycle and visibility.
+Stages 0–5 passed; T-403 through T-410 and T-500–T-505 are complete. T-600 binds private-object lifecycle and visibility; Stage 6 implementation now begins. **Current task: T-601**, implement the independent ACL-protected child object.
 
 ## Boundaries that govern the next work
 
 - The server's `EventStore` is canonical; client `wave.db` is a cache, `local.db` is per-device state, and `server.db` holds credentials.
 - `ConversationSource` is the GUI read seam; `ConversationWriter` assembles operations; `WaveTransport` carries them. `waveshell` never links `Wave::Store`.
 - Drafts use `publishDraft`/`withdrawDraft` and never enter history, unread state, playback or cursors; the host stamps the authenticated author.
-- ADR 0009 requires a void identity for within-block replies; the [adoption review](plans/2026-10-11-collabtext-consumer-adoption.md) keeps production cutover behind stage-4 compatibility gates.
+- ADR 0009 requires a void identity for within-block replies; the [adoption review](plans/2026-10-11-collabtext-consumer-adoption.md) records the consumer contract, and the stage-4 production cutover gates are complete.

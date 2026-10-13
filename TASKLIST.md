@@ -744,19 +744,30 @@ reclamation or offline outgoing queue is claimed by this gate.
 
 ## Stage 6 — Sub-conversations
 
-- [ ] **T-600 — Specify private-object lifecycle and visibility.**
+- [x] **T-600 — Specify private-object lifecycle and visibility.** **Done 2026-10-13.**
   Settle creation, parent anchor, deletion, invitations, listing, local cache,
   read/relay ACL and invertibility per the
-  [stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md).
+  [stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md). The existing
+  `conversation.create.anchor` field is reserved for this stage; the contract
+  and wire fixtures are in the [T-600 plan](docs/plans/2026-10-13-t600-private-object-lifecycle.md).
   *Done when:* an ADR/spec and wire-level fixtures make T-601–T-603 bounded.
+  Evidence: ADR 0018 and protocol §4.1.1 bind one-level same-host children,
+  atomic create-plus-invite, independent ACLs, anchor identity/lifecycle,
+  no-delete semantics, revocation limits and replay/read behavior. The normative
+  [wire vectors](docs/specs/fixtures/0001-stage6-private-subconversation.json)
+  define membership, denied reads and revocation; `tst_wire` verifies the exact
+  canonical anchored-create payload round-trips. No new operation or alpha
+  migration is required. Full offscreen CTest passed 17/17, release
+  configure/build and `git diff --check` passed.
 - [ ] **T-601 — `SubConversation` as its own ACL-protected object.**
-  Not a hidden block. Anchored into the parent, own participant set, own event log.
-  The server must never transmit content to a non-participant.
+  Not a hidden block. Create and initial invitations commit atomically; the child
+  has its own participant set, event log and ACL. The server must never transmit
+  content or the child id to a non-participant.
   *Done when:* a test asserts a non-participant's wire traffic contains no bytes
   of the sub-conversation — not that the client merely failed to render it.
 - [ ] **T-602 — Anchor rendering in the parent.**
-  *Done when:* an authorized parent reader can follow the anchor and an
-  unauthorized reader cannot infer hidden child content or identity.
+  *Done when:* an actor who may read both parent and child can follow the anchor;
+  a parent-only reader cannot infer the child id or content.
 - [ ] **T-603 — Participant-set divergence.**
   Parent and sub-conversation participants differ legitimately.
   *Done when:* Alice/Bob's private reply is absent from Carol's rendered view
@@ -845,7 +856,8 @@ reclamation or offline outgoing queue is claimed by this gate.
   starting pin, ownership, coordinate policy and acceptance route in the
   [adoption review](docs/plans/2026-10-11-collabtext-consumer-adoption.md).
   Documentation review only: at review time T-305 and the Stage-4 gates were
-  open. T-406 has since closed; production gates T-407 onward remain.
+  open. Since then T-406 through T-410 and the real-client cutover gates have
+  completed; see their task evidence and the Stage-4 pass in ROADMAP.md.
 
 - [x] **T-906 — Create a conversation from the client.**
   Give a fresh user a visible way to create a named conversation through

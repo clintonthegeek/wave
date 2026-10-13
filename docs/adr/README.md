@@ -22,6 +22,8 @@ advice.** If your change contradicts one, stop and follow the
 | [0014](0014-no-pre-adoption-protocol-compatibility.md) | No pre-adoption protocol compatibility obligation | accepted |
 | [0015](0015-inline-format-span-identities.md) | Inline formatting uses identity-bounded spans | accepted |
 | [0016](0016-offline-queue-and-snapshot-frontier.md) | Offline queue and accepted snapshot frontier | accepted |
+| [0017](0017-durable-queue-progress-and-reconnect.md) | Durable queue progress and reconnect | accepted |
+| [0018](0018-private-subconversations-are-independent-acl-scopes.md) | Private sub-conversations are independent ACL scopes | accepted |
 
 ## How to write one
 

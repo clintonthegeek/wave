@@ -215,7 +215,11 @@ send unauthorised content merely because the client promises not to show it.**
 The object boundary enforces it; a client-side flag cannot.
 
 **Gate:** Alice invites Bob privately inside a conversation. Carol, also a
-participant, cannot see that it exists — and the server never sent it to her.
+participant in the parent only, cannot see that the child exists — and the
+server never sends its id or content to her. Alice, authorized for both objects,
+can follow the anchor. Bob, who is a child member but not a parent member,
+cannot fetch parent content through the anchor. Revocation stops future delivery
+without claiming to erase bytes already cached on an authorized device.
 
 The parent/object boundary and wire-level privacy checks are in the
 [stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md#stage-6-private-sub-conversations-as-separate-objects).

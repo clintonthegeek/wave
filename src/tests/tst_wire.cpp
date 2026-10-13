@@ -40,6 +40,7 @@ private Q_SLOTS:
     void anUnknownRejectionReasonIsRefused();
     void aFrameFromTheWrongDirectionIsIdentifiable();
     void aSubmitCarriesItsContentHashAndTheServerCanRecomputeIt();
+    void anAnchoredCreatePayloadSurvivesWireByteForByte();
     void legacyHandshakeShapeRemainsReadable();
     void protocolOffersAreValidated();
     void applyDeltaUsesCanonicalOpaqueWireBytes();
@@ -680,6 +681,37 @@ void TestWire::aSubmitCarriesItsContentHashAndTheServerCanRecomputeIt()
     // differed, a retry would be a new batch rather than the same one.
     QCOMPARE(submit->contentHash, contentHash);
     QCOMPARE(Canonical::batchContentHash(submit->conversation, submit->operations), contentHash);
+}
+
+void TestWire::anAnchoredCreatePayloadSurvivesWireByteForByte()
+{
+    const ConversationId child = conversation();
+    const ConversationId parent{QString(32, QLatin1Char('d')) + QStringLiteral("@waves.local")};
+    const BlockId anchorBlock{QStringLiteral("00000000-0000-4000-8000-0000000000c1")};
+    const Operation create = CreateConversation{
+        child, Host{QStringLiteral("waves.local")}, QStringLiteral("Private reply"),
+        ConversationAnchor{parent, Anchor{anchorBlock, Position::null()}}};
+    const QByteArray expected = QByteArrayLiteral(
+        "{\"anchor\":{\"block_id\":\"00000000-0000-4000-8000-0000000000c1\","
+        "\"conversation_id\":\"dddddddddddddddddddddddddddddddd@waves.local\","
+        "\"position\":null},\"conversation_id\":\"0000000000000000000000000000000a@waves.local\","
+        "\"host\":\"waves.local\",\"title\":\"Private reply\"}");
+    QCOMPARE(Canonical::payloadBytes(create), expected);
+
+    const OperationBatch batch = OperationBatch::create(child, {create});
+    const Wire::Submit submit{child, batch.batchId, batch.operations,
+                              Canonical::batchContentHash(child, batch.operations)};
+    const auto decoded = Wire::decode(encoded(Wire::Frame{submit}));
+    QVERIFY2(decoded.has_value(), "the anchored create submission did not decode");
+    const auto *roundTrip = std::get_if<Wire::Submit>(&*decoded);
+    QVERIFY2(roundTrip, "the anchored create frame decoded as a different frame type");
+    QCOMPARE(roundTrip->contentHash, Canonical::batchContentHash(child, roundTrip->operations));
+    QCOMPARE(roundTrip->operations.size(), 1);
+    QCOMPARE(Canonical::payloadBytes(roundTrip->operations.first()), expected);
+    const auto *payload = std::get_if<CreateConversation>(&roundTrip->operations.first());
+    QVERIFY2(payload && payload->anchor.has_value(), "the child lost its parent anchor on the wire");
+    QCOMPARE(payload->anchor->conversation, parent);
+    QCOMPARE(payload->anchor->anchor, (Anchor{anchorBlock, Position::null()}));
 }
 
 QTEST_MAIN(TestWire)

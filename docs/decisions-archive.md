@@ -3052,3 +3052,22 @@ blocked work is retained locally. The existing missing-sequence fixture proves
 the cache fails closed without a partial write. Full dev CTest passed 17/17 with
 loopback enabled, release configure/build passed, and `git diff --check` passed.
 This closes Stage 5; Stage 6 begins with T-600's private-object contract.
+
+## 2026-10-13 — T-600: bind private sub-conversation ownership and visibility
+
+The reserved `conversation.create.anchor` field now has a complete contract in
+protocol §4.1.1 and ADR 0018. A child is an independent, one-level, same-host
+conversation. Parent and child access never imply one another; only child
+members learn its id, and the parent link appears only to actors authorized for
+both. Creation and initial invitations share one all-or-nothing child batch.
+The current operation set has no conversation deletion, so anchor tombstones
+and the child history persist; position-identity loss rehomes the anchor to its
+block under ADR 0009. Revocation stops future server disclosure but cannot erase
+previously delivered bytes. There is no installed population or alpha data to
+migrate, and this uses the existing reserved operation field.
+
+The wire vectors specify create/invite, membership, cross-scope denial and
+revocation. `tst_wire` verifies the anchored create payload's exact canonical
+bytes and round trip. Full dev CTest passed 17/17 with loopback enabled, release
+configure/build passed, and `git diff --check` passed. T-601–T-603 now have
+separate object/ACL, rendering and end-to-end privacy gates.

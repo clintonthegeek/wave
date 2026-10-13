@@ -1,0 +1,86 @@
+{
+  "description": "Stage 6 private sub-conversation visibility vectors for T-601 through T-603.",
+  "objects": {
+    "parent": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@waves.local",
+    "child": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@waves.local",
+    "anchor_block": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
+  "actors": {
+    "alice@waves.local": [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@waves.local",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@waves.local"
+    ],
+    "bob@waves.local": [
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@waves.local"
+    ],
+    "carol@waves.local": [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@waves.local"
+    ]
+  },
+  "child_create_operation": {
+    "type": "conversation.create",
+    "payload": "{\"anchor\":{\"block_id\":\"cccccccc-cccc-4ccc-8ccc-cccccccccccc\",\"conversation_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@waves.local\",\"position\":null},\"conversation_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@waves.local\",\"host\":\"waves.local\",\"title\":\"Private reply\"}"
+  },
+  "atomic_invite_operation": {
+    "type": "conversation.add_participant",
+    "payload": "{\"participant\":\"bob@waves.local\",\"role\":\"participant\"}"
+  },
+  "membership_frames": {
+    "alice@waves.local": {
+      "type": "membership",
+      "conversations": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@waves.local",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@waves.local"
+      ]
+    },
+    "bob@waves.local": {
+      "type": "membership",
+      "conversations": [
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@waves.local"
+      ]
+    },
+    "carol@waves.local": {
+      "type": "membership",
+      "conversations": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@waves.local"
+      ]
+    }
+  },
+  "denied_requests": [
+    {
+      "actor": "carol@waves.local",
+      "request": {
+        "type": "request",
+        "conversation_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@waves.local",
+        "after_seq": 0,
+        "verify": false,
+        "expected_hash": "000000000000000000000000000000000000000000"
+      },
+      "response": {
+        "type": "refused"
+      }
+    },
+    {
+      "actor": "bob@waves.local",
+      "request": {
+        "type": "request",
+        "conversation_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@waves.local",
+        "after_seq": 0,
+        "verify": false,
+        "expected_hash": "000000000000000000000000000000000000000000"
+      },
+      "response": {
+        "type": "refused"
+      }
+    }
+  ],
+  "revocation": {
+    "actor": "bob@waves.local",
+    "membership_after_remove": {
+      "type": "membership",
+      "conversations": []
+    },
+    "subsequent_history_or_draft_delivery": false,
+    "previously_delivered_bytes_recalled": false
+  }
+}

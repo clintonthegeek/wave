@@ -70,12 +70,14 @@ ADR 0001 already reserves stage 6 for this split. A private reply has its own
 identity, participant set and canonical log; the parent holds an anchor to it,
 not its hidden content.
 
-**T-600 contract:** decide the parent anchor event, creation/invitation
-transaction boundary, lifecycle when parent or anchor is deleted, enforcement
-of the hidden existence indicator, and access checks for listing, history, drafts,
-search, unread, snapshots and reconnect. Specify whether an invited actor may
-see any parent context, and how a revoked actor's existing local cache is
-handled. State invertibility and replay for every new operation before coding.
+**T-600 contract:** [ADR 0018](../adr/0018-private-subconversations-are-independent-acl-scopes.md)
+and protocol §4.1.1 settle the parent anchor, atomic creation/invitation,
+no-delete lifecycle, one-level scope, independent ACLs, no existence leak,
+read/cache rules, and invertibility. Wire vectors in
+[`fixtures/0001-stage6-private-subconversation.json`](../specs/fixtures/0001-stage6-private-subconversation.json)
+bound the unauthorized membership, history and revocation cases. T-601–T-603
+implement the object/ACL, authorized anchor rendering, and divergent-membership
+proof against real sockets and playback.
 
 **Build order:** T-601 object and server ACL, T-602 parent rendering through
 authorized reads, T-603 divergent membership and end-to-end proof. Exercise
