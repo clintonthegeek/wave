@@ -3,6 +3,7 @@
 #include "ConversationBody.h"
 #include "ConversationComposer.h"
 #include "ConversationPane.h"
+#include "PlaybackBar.h"
 
 #include "wave/ConversationProjection.h"
 #include "wave/ConversationWriter.h"
@@ -387,6 +388,8 @@ private Q_SLOTS:
       bobPane.setWriter(&bobWriter);
       alicePane.setConversation(aliceView);
       bobPane.setConversation(bobView);
+      alicePane.resize(900, 700);
+      bobPane.resize(900, 700);
       alicePane.show();
       bobPane.show();
       QCoreApplication::processEvents();
@@ -401,6 +404,22 @@ private Q_SLOTS:
       QCOMPARE(aliceItemLabels.size(), 2);
       QCOMPARE(aliceItemLabels.at(0)->text(), QStringLiteral("Review"));
       QCOMPARE(aliceChecks.at(1)->isChecked(), true);
+      const auto checklistFits = [&] {
+        QWidget *checklist = alicePane.body()->findChild<QWidget *>(QStringLiteral("checklistGadget"));
+        if (!checklist || !checklist->isVisible()) return false;
+        QWidget *row = checklist->parentWidget();
+        for (QWidget *item : checklist->findChildren<QWidget *>()) {
+          if (!item->isVisible()) continue;
+          const QRect bounds(item->mapTo(row, QPoint()), item->size());
+          if (!row->rect().contains(bounds)) return false;
+        }
+        return true;
+      };
+      QTRY_VERIFY2_WITH_TIMEOUT(checklistFits(),
+          "the block row must visibly contain every checklist checkbox and wrapped label", 3000);
+      QTRY_VERIFY2_WITH_TIMEOUT(alicePane.playbackBar()->mapTo(&alicePane, QPoint()).y() < 150,
+          "the playback bar must stay in the compact header instead of below a large empty stretch", 3000);
+
 
       aliceChecks.at(0)->click();
       QVERIFY2(waitFor([&] { return store.lastSeq(conversation) > createdAt; }),

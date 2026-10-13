@@ -23,3 +23,8 @@ output*.txt
 *.log
 *.kalb
 .spike/compile_commands.json
+
+# Isolated local demo installation
+.demo/
+.demo.lock
+my-wave-server/

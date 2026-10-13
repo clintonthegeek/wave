@@ -4,11 +4,26 @@ A reconstruction of the Google Wave *experience* — conversation and document
 fused into one persistent shared object — on Qt 6, in 2026, without Wave's
 protocol or its OT engine.
 
-**Stages 0–3 passed their gates.** The server owns the canonical event log, clients
-read and write over WebSocket, and provisional typing remains outside history. T-406
-is the active compatibility gate before stage-4 shared-text implementation. See
-[`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md) for the current state and
-[`docs/ONBOARDING.md`](docs/ONBOARDING.md) for orientation.
+**Stages 0–8 passed their gates.** For the current implementation and practical
+limits, read [What we built](docs/WHAT-WE-BUILT.md). Current state and development
+orientation remain in [PROJECT-STATE](docs/PROJECT-STATE.md) and
+[ONBOARDING](docs/ONBOARDING.md).
+
+## Try the local demo
+
+```bash
+cmake --preset dev
+cmake --build --preset dev -j 10
+./scripts/demo.py
+```
+
+The launcher opens Alice and Bob on separate providers with seeded conversations
+and isolated data. Ctrl-C stops the demo; running it again preserves your edits.
+Add `--carol` for a third, parent-only viewer.
+
+The [demo guide](docs/DEMO.md) covers dependencies for a fresh machine,
+a walkthrough, stop/reset, verification and troubleshooting. This is a local
+development demo; public hosting is not configured by the launcher.
 
 ## What makes it Wave
 
@@ -44,7 +59,7 @@ cmake --build --preset dev -j 10        # always -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-The default build currently registers 13 CTest targets. Run the commands above for
+The default build currently registers 25 CTest targets. Run the commands above for
 current results; per-suite counts in older notes are historical snapshots.
 
 ```

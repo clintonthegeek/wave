@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–8 passed. T-806 completed the coordinated protocol-3 consumer/provider cutover and shared Stage-8 demo; there are no actionable tasks in the current queue.
+Stages 0–8 passed. T-908 delivered the runnable [local demo kit](DEMO.md) and [practical scope guide](WHAT-WE-BUILT.md), with inspected real-client captures and repairs for provider restart and checklist/header geometry. There are no actionable tasks in the current queue.
 
 ## Boundaries that govern the next work
 

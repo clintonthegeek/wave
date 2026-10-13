@@ -61,7 +61,9 @@ std::optional<Failed> SocketServer::listen(quint16 port, quint16 *boundPort)
         return Failed{QStringLiteral("configured provider domain is invalid"), false};
     }
     for (const ConversationId &conversation : m_store.conversations()) {
-        if (!isHomeConversation(conversation)) {
+        // Federation stores retain remote replicas across restart. Their read/write
+        // routes remain gated by the synchronizer's current entitlement inventory.
+        if (!isHomeConversation(conversation) && m_providerReplicaSync == nullptr) {
             return Failed{QStringLiteral("event store contains a conversation for another provider"), false};
         }
     }

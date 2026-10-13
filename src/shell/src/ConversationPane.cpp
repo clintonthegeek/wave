@@ -162,15 +162,8 @@ void ConversationPane::buildUi()
 
     openLayout->addWidget(m_title);
     openLayout->addWidget(m_participants);
-    openLayout->addStretch(1);
-    // `Qt::AlignRight` and no horizontal stretch, and the stretch is *before* it.
-    //
-    // The first version added the button plainly after the stretch and it came out 830 pixels
-    // wide — a "Filed" button the width of the pane, which reads as a banner rather than a
-    // control. Only the screenshot found it: the button's *text*, *enabled* state and *effect*
-    // were all correct, and every assertion here passes on geometry that is nonsense. The layout
-    // is three words — stretch first, alignment on the widget — and this is the same trap
-    // `ONBOARDING.md` lists first, one widget out.
+    // Align the button within a compact header. The scrolling document below
+    // owns spare vertical space; a stretch here splits the header from the body.
     openLayout->addWidget(m_done, 0, Qt::AlignRight);
     m_done->show();
 

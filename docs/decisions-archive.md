@@ -3364,3 +3364,53 @@ reopens the event and blob stores to confirm replay. The full dev suite passes
 25/25 and the release build passes. T-707 was cancelled because its stated
 strategy-shift condition has not occurred; a future shift should open a new ADR
 and task instead of leaving a dormant queue entry.
+
+
+## 2026-10-13 — T-908: make the shipped system visible and runnable
+
+The user had a finished engineering queue but no deployment, demo or practical
+explanation. T-806's shared “demo” was an authenticated socket integration test,
+not a launchable experience. Added a dedicated composition root and Python
+supervisor: two independent production provider stacks, two local QXmpp servers,
+a loopback S2S proxy, generated mutually trusted TLS identities, separate client
+XDG roots and ordinary event-log seeding. Providers share a demo host process,
+not stores or authority; the guide explicitly limits failure-isolation claims.
+A foreground launcher keeps cleanup, persistence, reset and diagnosis concrete.
+
+Initial live seeding failed because private create/invitations and content were
+combined incorrectly; creation/admission now uses its atomic batch before the
+content insert. The host uses durable document producers and retained history
+like the production server. The verifier builds a fresh authenticated client
+cache and proves a CollabText text edit, not merely a replacement or library
+mutation, traverses Beta to the canonical Alpha home and back.
+
+A real restart failed with `event store contains a conversation for another
+provider`: the Stage-7 startup guard rejected legitimate persisted replicas
+before any consumer could reconnect. With a replica synchronizer configured,
+startup now allows those caches; each read/write route still requires current
+entitlement and actor ACL. The expanded federation test reopens the consumer
+listener, asserts no foreign membership before fresh inventory, then verifies
+Bob receives the authorized replica. Without a synchronizer the original guard
+still rejects a foreign store. This is a repair within ADR 0019, not a new model.
+
+Actual window captures exposed a vertical stretch separating the header from
+the document, and checklist rows sized from the empty text label, clipping the
+native controls. Removed the header stretch, reserved wrapped typed-widget
+height and hid the unused checklist text label. The live gadget test checks
+child geometry and header placement. Capture mode waits for authenticated
+connection and stable geometry/sequence; an immediate grab had recorded both
+unfinished layouts and a still-connecting cached window.
+
+The walkthrough offers Carol as an optional third real client: she sees the
+parent but neither child identity/link. It states that live draft previews are
+same-provider only, and that attachment transfer, private creation and robot
+management lack full GUI workflows. README, AGENTS and ONBOARDING still pointed
+to completed earlier stages; reconciled those summaries with TASKLIST's later
+Stage-8 decisions instead of treating them as new work.
+
+Evidence: the verifier passes twice across complete provider restarts; three
+fresh authenticated Qt captures were inspected; the final required dev suite
+passes 25/25 in 137.28 seconds; dev/release configure/build pass. The kit is left
+seeded and stopped, ready for `./scripts/demo.py`. This establishes reproducible
+startup and the named gates, not a claim that a person has completed the manual
+walkthrough or that public hosting has been packaged.

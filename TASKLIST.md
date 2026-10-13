@@ -989,3 +989,24 @@ reclamation or offline outgoing queue is claimed by this gate.
   shared transport state signal, labels local authority versus WebSocket state,
   and identifies the source's data as a local cache; real-client reconnect and
   shell transition tests pass.
+
+- [x] **T-908 — Deliver a runnable local demo kit and operator guide.**
+  **Done 2026-10-13.**
+  User-requested follow-up after Stage 8. Two independent local provider stacks,
+  separate Qt client identities/caches, seeded public and private conversations,
+  lifecycle commands and an honest walkthrough of GUI versus API features.
+  *Done when:* one command opens both clients; headless verification proves
+  cross-provider replication and an authenticated remote write; real windows
+  render the seeded document and screenshots are inspected; restart preserves
+  accepted state; dev tests and release build pass; guide and evidence are
+  committed and pushed.
+  Evidence: `scripts/demo.py verify` passed twice across provider restarts,
+  including a Bob-authenticated contribution and CollabText edit from a fresh
+  client cache, home/replica/client frontier convergence, and Carol membership
+  exclusion. `start --capture --carol` produced three inspected, authenticated
+  real-window captures; the fresh Alice capture is in `docs/images/local-demo.png`.
+  The demo exposed and repaired persisted-replica listener startup, header
+  spacing and clipped checklists; new restart/geometry assertions pass in the
+  full 25/25 dev CTest run. Dev/release configure/build pass. See the
+  [plan](docs/plans/2026-10-13-t908-local-demo-kit.md),
+  [walkthrough](docs/DEMO.md) and [scope guide](docs/WHAT-WE-BUILT.md).

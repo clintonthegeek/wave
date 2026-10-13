@@ -8,6 +8,7 @@
 #include <QIcon>
 #include <QStandardPaths>
 #include <QUrl>
+#include <QTimer>
 
 #include "wave/ConversationWriter.h"
 #include "wave/EventStore.h"
@@ -194,7 +195,17 @@ int main(int argc, char *argv[])
              "Without it this client is its own host and no network is used."),
         i18n("url"));
     parser.addOption(serverOption);
+    const QCommandLineOption openOption(QStringLiteral("open"),
+        i18n("Open this conversation after it becomes available."), i18n("id"));
+    const QCommandLineOption captureOption(QStringLiteral("capture"),
+        i18n("Save the rendered window to a PNG file, then exit. Requires --open."), i18n("path"));
+    parser.addOption(openOption);
+    parser.addOption(captureOption);
     parser.process(app);
+    if (parser.isSet(captureOption) && !parser.isSet(openOption)) {
+        qCritical().noquote() << i18n("--capture requires --open with an authorized conversation id.");
+        return 2;
+    }
 
     const QString actorAddress = localActorAddress();
     if (actorAddress.isEmpty()) {
@@ -372,6 +383,7 @@ int main(int argc, char *argv[])
     window.setLocalActor(Wave::Actor{actorAddress});
     const QString authorityHost = qEnvironmentVariable("WAVE_HOST", QStringLiteral("waves.local"));
     window.setConversationHost(Wave::Host{authorityHost});
+    window.setWindowTitle(i18n("%1 — %2", window.windowTitle(), actorAddress));
     window.show();
 
     if (!host.isEmpty()) {
@@ -382,6 +394,61 @@ int main(int argc, char *argv[])
         static_cast<Wave::Wire::WebSocketTransport *>(transport.get())->connectToHost();
         // The cache asks when the host announces membership (§9.3), which arrives with
         // the session. There is no id to hand it here: a fresh client has none.
+    }
+
+    // Automation uses the same authenticated cache and real window as interactive use.
+    // Wait for content rather than taking a screenshot before the socket has answered.
+    QTimer openTimer;
+    bool openedRequested = false;
+    QList<QRect> captureGeometry;
+    qint64 captureSequence = -1;
+    int stableCaptureFrames = 0;
+    if (parser.isSet(openOption)) {
+        const Wave::ConversationId requested{parser.value(openOption)};
+        openTimer.setInterval(50);
+        QObject::connect(&openTimer, &QTimer::timeout, &window, [&, requested] {
+            if (parser.isSet(captureOption) && !host.isEmpty()
+                && transport->connectionState() != Wave::ConnectionState::Online)
+                return;
+            const auto view = source.conversation(requested);
+            if (!view || (parser.isSet(captureOption)
+                          && (view->threads.isEmpty() || view->threads.first().blocks.isEmpty())))
+                return;
+            if (!openedRequested) {
+                window.openConversationIn(requested);
+                openedRequested = true;
+                if (!parser.isSet(captureOption))
+                    openTimer.stop();
+                return;
+            }
+            // Showing a document schedules several layout/row-height passes.
+            // Capture only after the actual geometry and accepted sequence settle.
+            QList<QRect> geometry;
+            for (QWidget *widget : window.findChildren<QWidget *>()) {
+                if (widget->isVisible())
+                    geometry.append(widget->geometry());
+            }
+            if (geometry != captureGeometry || captureSequence != view->lastActivity.value) {
+                captureGeometry = geometry;
+                captureSequence = view->lastActivity.value;
+                stableCaptureFrames = 0;
+                return;
+            }
+            if (++stableCaptureFrames < 3)
+                return;
+            openTimer.stop();
+            const bool saved = window.grab().save(parser.value(captureOption), "PNG");
+            if (!saved)
+                qCritical().noquote() << i18n("Could not save the window capture.");
+            app.exit(saved ? 0 : 5);
+        });
+        openTimer.start();
+        if (parser.isSet(captureOption)) {
+            QTimer::singleShot(30000, &window, [&] {
+                qCritical().noquote() << i18n("Timed out waiting for the conversation to render.");
+                app.exit(6);
+            });
+        }
     }
 
     if (parser.isSet(selfTestOption)) {

@@ -20,6 +20,7 @@ add_subdirectory(shell)
 add_subdirectory(wire)
 add_subdirectory(server)
 add_subdirectory(app)
+add_subdirectory(demo)
 
 if(BUILD_TESTING)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Test)

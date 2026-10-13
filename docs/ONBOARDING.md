@@ -37,18 +37,11 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-Stages 0–6 passed. T-403 through T-410, T-500 through T-505, and T-600 through
-T-603 are complete.
-The app/server require protocol 3 and the pinned CollabText-backed `Document`.
-T-600 binds private-object lifecycle, T-601 passes the child ACL wire gate,
-T-602 renders links only where both independent ACLs authorize the actor, and
-T-603 proves participant-set divergence across reconnect and playback. Stage 6
-passed. T-700 binds the home authority, provider trust, provider service vs
-XMPP roles, contiguous replica frontier, revocation and private-object rules;
-read [spec 0004](specs/0004-provider-federation.md) and [ADR 0019](adr/0019-provider-authority-and-xmpp-data-boundary.md).
-**Next is T-703**, XMPP identity, discovery, presence and invitations. T-702
-bound the local socket endpoint to its canonical home domain; provider-to-provider
-forwarding remains T-705.
+Stages 0–8 passed; the shipped app/server negotiate protocol 3 and require the
+pinned CollabText-backed `Document`. Provider replication, private ACLs and the
+selected typed extensions have completed their recorded gates. The user-facing
+local kit and practical scope are documented in [DEMO.md](DEMO.md) and
+[WHAT-WE-BUILT.md](WHAT-WE-BUILT.md); current follow-up status lives in the queue.
 The exact gates are indexed
 in [current state](PROJECT-STATE.md), the [task queue](../TASKLIST.md)
 and the [stage-4 plan](plans/2026-10-10-t406-collabtext-integration.md).
@@ -64,7 +57,7 @@ cmake --build --preset dev -j 10
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-The last recorded run passed 13/13 ctest targets. That is historical evidence;
+The Stage-8 baseline passed 25/25 ctest targets. That is historical evidence;
 run the suite for the task at hand and inspect the actual GUI for UI work.
 
 ## Reading order
@@ -327,9 +320,9 @@ a plain `-l` order drops `applyConversationFilter` and fails at link time.
 Stage 4 uses collabtext Core as the pinned, gated candidate. The no-alpha-
 migration scope and exact package SHA are recorded in the
 [consumer adoption review](plans/2026-10-11-collabtext-consumer-adoption.md) and
-[T-406 plan](plans/2026-10-10-t406-collabtext-integration.md). Durable delta
-writes remain disabled until production projection, identity, marker and
-two-client gates pass.
+[T-406 plan](plans/2026-10-10-t406-collabtext-integration.md). Durable delta writes are enabled following the completed production projection,
+identity, marker and two-client gates. Earlier plans describe the pre-cutover
+restrictions; they do not disable the shipped implementation.
 
 | Engine | Verdict |
 |---|---|

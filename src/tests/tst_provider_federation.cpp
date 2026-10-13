@@ -853,9 +853,37 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
     Server::ProviderReplicaSync restartedSync(
         Host{QStringLiteral("beta.localhost")}, restartedReplica, restartedBetaProvider,
         betaAuthorities.first(), betaPrivateKey, alphaAuthorities, 60000);
+    Server::UserStore restartedUsers(directory.filePath(QStringLiteral("beta-users")));
+    QVERIFY2(!restartedUsers.open(), "beta's user store must reopen for the consumer listener restart");
+    LocalTransport restartedTransport(restartedReplica);
+    Server::SocketServer restartedSocketServer(restartedReplica, restartedUsers, restartedTransport,
+                                               QStringLiteral("beta.localhost"));
+    const auto withoutSync = restartedSocketServer.listen(0);
+    QVERIFY2(withoutSync && withoutSync->reason.contains(QStringLiteral("another provider")),
+             "a non-federated endpoint must still reject a foreign conversation store");
+    restartedSocketServer.setProviderReplicaSync(&restartedSync);
+    quint16 restartedPort = 0;
+    const auto restartListen = restartedSocketServer.listen(0, &restartedPort);
+    QVERIFY2(!restartListen, "a federated consumer endpoint must reopen its persisted remote replicas");
+    Wire::WebSocketTransport restartedBob(QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(restartedPort)));
+    restartedBob.setCredentials(Actor{QStringLiteral("bob@beta.localhost")}, QStringLiteral("bob-password"));
+    bool restartedMembershipReceived = false;
+    QList<ConversationId> restartedMembership;
+    connect(&restartedBob, &WaveTransport::membershipAnnounced, &restartedBob,
+            [&](const QList<ConversationId> &ids) {
+                restartedMembership = ids;
+                restartedMembershipReceived = true;
+            });
+    restartedBob.connectToHost();
+    QTRY_VERIFY_WITH_TIMEOUT(restartedMembershipReceived, 10000);
+    QVERIFY2(!restartedMembership.contains(invitation.conversation),
+             "a persisted replica must not be disclosed before fresh entitlement reconciliation");
     restartedSync.reconcileNow();
     QTRY_COMPARE_WITH_TIMEOUT(restartedReplica.committedSeq(invitation.conversation),
                               Seq{8}, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(restartedMembership.contains(invitation.conversation), 10000);
+    QVERIFY2(restartedMembership.contains(invitation.conversation),
+             "fresh home entitlement must make the reopened replica available to Bob");
 }
 
 QTEST_GUILESS_MAIN(TestProviderFederation)

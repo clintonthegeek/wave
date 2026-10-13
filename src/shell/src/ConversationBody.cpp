@@ -369,7 +369,19 @@ void ConversationBody::relayoutRows()
                                             visibleButtonHeight(QStringLiteral("blockRestoreButton")),
                                             visibleButtonHeight(QStringLiteral("privateSubConversationLink"))});
 
-        const int content = std::max({textHeight, authorHeight, buttonHeight});
+        int content = std::max({textHeight, authorHeight, buttonHeight});
+        // Typed content is a native widget beside (or instead of) the text
+        // label. Its full wrapped height must fit inside the same block row.
+        for (int childIndex = 0; childIndex < rowLayout->count(); ++childIndex) {
+            QWidget *child = rowLayout->itemAt(childIndex)->widget();
+            if (!child || child->isHidden()
+                || (child->objectName() != QLatin1String("checklistGadget")
+                    && child->objectName() != QLatin1String("blockAttachment")))
+                continue;
+            const int height = child->hasHeightForWidth()
+                ? child->heightForWidth(child->width()) : child->sizeHint().height();
+            content = std::max(content, height);
+        }
         row->setFixedHeight(content + topMargin + bottomMargin);
     }
 
@@ -543,6 +555,8 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
         rowLayout->addWidget(body, 1);
 
     if (block.checklist && block.unsupportedBody.isEmpty() && !block.deleted) {
+        if (block.body.isEmpty())
+            body->hide();
         auto *checklist = new QWidget(row);
         checklist->setObjectName(QStringLiteral("checklistGadget"));
         auto *checklistLayout = new QVBoxLayout(checklist);

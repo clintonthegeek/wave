@@ -4,10 +4,10 @@
 > are an agent, this is what you read. If you change it, change it here.
 >
 > **State of the world:** see [`docs/PROJECT-STATE.md`](docs/PROJECT-STATE.md).
-> Stages 0–6 passed their gates. The server owns the canonical log, and
+> Stages 0–8 passed their gates. The server owns the canonical log, and
 > the open wave is a document (ADR 0008). A within-block anchor is an identity
 > (ADRs 0009–0015); private sub-conversation lifecycle is bound by ADR 0018.
-> **Next task: T-703.** New here: read
+> **Local demo:** [`docs/DEMO.md`](docs/DEMO.md). No actionable task remains in the current queue. New here: read
 > [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
 
 ---
@@ -170,7 +170,7 @@ cmake --build --preset dev -j 10        # always -j 10; serial builds are slow
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-Current baseline: **20/20 ctest targets pass**. `tst_eventlog` and
+Current baseline: **25/25 ctest targets pass**. `tst_eventlog` and
 `tst_foundation` cover conformance plus isolation, restart and failure recovery;
 `tst_provider_service` covers provider mTLS routes, and `tst_provider_federation`
 covers the two-provider XMPP control path. `tst_seam_independence` is a CMake script that **fails the
