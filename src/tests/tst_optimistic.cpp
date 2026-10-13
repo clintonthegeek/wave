@@ -53,9 +53,11 @@
 
 #include <QElapsedTimer>
 #include <QFile>
+#include <QApplication>
 #include <QInputDialog>
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QPushButton>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -64,8 +66,12 @@
 #include <QTimer>
 #include <QtTest>
 #include <QUrl>
+#include <QWebSocket>
+#include <QUuid>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <optional>
 
 using namespace Wave;
@@ -260,6 +266,13 @@ private Q_SLOTS:
     void aClientWithNoCacheCatchesUpFromTheHostOnReconnect();
     void aClientWithAnEmptyCacheLearnsTheConversationFromTheHost();
     void aQueuedOfflineEditCatchesUpBeforeRetryAfterRestart();
+    void aCommittedQueueBatchSurvivesAbruptProcessExit();
+    void anUncommittedQueueBatchIsNeverSubmitted();
+    void aLostAcknowledgementRetriesTheSameBatchAfterRestart();
+    void twoOfflineWritersMergeAfterBothRestart();
+    void aRevokedParticipantKeepsQueuedWorkWithoutUploading();
+    void aTerminalHostRejectionBlocksLaterQueuedBatches();
+    void aTerminalHostRefusalBlocksLaterQueuedBatches();
     void aFreshClientCanCreateAConversationAndAdmitASecondClient();
     void anOfflineClientKeepsDurableOptimismUntilReconnect();
     void aStaleCacheIsRefusedRatherThanPatchedOver();
@@ -1129,6 +1142,421 @@ void tst_optimistic::aQueuedOfflineEditCatchesUpBeforeRetryAfterRestart()
     QCOMPARE(it->state, OutgoingBatchState::Applied);
 }
 
+void tst_optimistic::aCommittedQueueBatchSurvivesAbruptProcessExit()
+{
+    const QString clientDirectory = QDir(m_dir.path()).filePath(QStringLiteral("crashed-queue-client"));
+    QDir().mkpath(clientDirectory);
+    QProcess child;
+    child.start(QCoreApplication::applicationFilePath(),
+                {QStringLiteral("--queue-crash-after-commit"), clientDirectory});
+    QVERIFY2(child.waitForFinished(10000), "the queue writer child did not terminate");
+    QCOMPARE(child.exitCode(), 73);
+    const QString batchId = QString::fromUtf8(child.readAllStandardOutput()).trimmed();
+    QVERIFY2(!batchId.isEmpty(), "the child did not report the committed batch id");
+
+    LocalStore recovered(clientDirectory);
+    const auto opened = recovered.open();
+    QVERIFY2(!opened.has_value(), qPrintable(opened ? opened->reason : QString{}));
+    const OutgoingBatchList batches = recovered.outgoingBatches(kClinton);
+    QVERIFY2(std::holds_alternative<QList<StoredOutgoingBatch>>(batches),
+             "the abrupt-exit queue could not be read after restart");
+    const auto &stored = std::get<QList<StoredOutgoingBatch>>(batches);
+    QCOMPARE(stored.size(), 1);
+    QCOMPARE(stored.first().batch.batchId, batchId);
+    QCOMPARE(stored.first().state, OutgoingBatchState::Pending);
+    QCOMPARE(stored.first().batch.operations.size(), 1);
+    QVERIFY2(std::holds_alternative<RenameConversation>(stored.first().batch.operations.first()),
+             "the operation bytes changed across abrupt process exit");
+}
+
+void tst_optimistic::anUncommittedQueueBatchIsNeverSubmitted()
+{
+    const auto made = makeWave(QStringLiteral("Queue commit boundary"));
+    QVERIFY2(made.has_value(), "the host could not create the queue-boundary fixture");
+    const ConversationId wave = *made;
+    Client client(QDir(m_dir.path()).filePath(QStringLiteral("queue-failure-client")),
+                  kClinton, kClintonPassword, m_port);
+    QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
+    QVERIFY2(client.comeOnline(), "the queue-boundary client did not connect");
+    client.cache.watch(wave);
+    QVERIFY2(waitFor([&] { return client.store.committedSeq(wave) == Seq{1}; }),
+             "the queue-boundary client did not catch up");
+    client.transport.disconnectFromHost();
+    QVERIFY2(waitFor([&] { return client.transport.isOffline(); }),
+             "the queue-boundary client did not disconnect");
+
+    const QString connectionName = QStringLiteral("inject-queue-%1").arg(QUuid::createUuid().toString());
+    {
+        QSqlDatabase injection = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connectionName);
+        injection.setDatabaseName(client.local.path());
+        QVERIFY2(injection.open(), qPrintable(injection.lastError().text()));
+        QSqlQuery trigger(injection);
+        QVERIFY2(trigger.exec(QStringLiteral(
+                     "CREATE TRIGGER reject_outgoing BEFORE INSERT ON outgoing_batch "
+                     "BEGIN SELECT RAISE(ABORT,'injected queue commit failure'); END")),
+                 qPrintable(trigger.lastError().text()));
+        injection.close();
+    }
+    QSqlDatabase::removeDatabase(connectionName);
+
+    const OperationBatch batch = OperationBatch::create(
+        wave, {RenameConversation{QStringLiteral("must not escape")}});
+    QList<OperationOutcome> outcomes;
+    connect(&client.queuedTransport, &WaveTransport::batchResolved, &client.window,
+            [&](const ConversationId &, const QString &, const QList<OperationOutcome> &result) {
+                outcomes = result;
+            });
+    const Seq hostBefore = m_hostStore->committedSeq(wave);
+    client.queuedTransport.submit(batch);
+    QCOMPARE(outcomes.size(), 1);
+    QVERIFY2(std::holds_alternative<Failed>(outcomes.first()),
+             "a queue transaction failure must remain a visible failed submission");
+    const OutgoingBatchList queued = client.local.outgoingBatches(kClinton);
+    QVERIFY(std::holds_alternative<QList<StoredOutgoingBatch>>(queued));
+    QVERIFY2(std::get<QList<StoredOutgoingBatch>>(queued).isEmpty(),
+             "a transaction that rolled back left a durable queue row");
+    QCOMPARE(m_hostStore->committedSeq(wave), hostBefore);
+}
+
+void tst_optimistic::aLostAcknowledgementRetriesTheSameBatchAfterRestart()
+{
+    const auto made = makeWave(QStringLiteral("Lost acknowledgement"));
+    QVERIFY2(made.has_value(), "the host could not create the lost-ack fixture");
+    const ConversationId wave = *made;
+    admitSam(wave);
+    const auto block = hostWriter()->appendToRoot(wave, QStringLiteral("shared body"));
+    QVERIFY2(block.has_value(), "the host could not seed the lost-ack fixture");
+    const Seq commonPrefix = m_hostStore->committedSeq(wave);
+    QCOMPARE(commonPrefix, Seq{3});
+
+    const QString clientDirectory = QDir(m_dir.path()).filePath(QStringLiteral("lost-ack-client"));
+    const QString edit = QStringLiteral("shared body plus queued edit");
+    QString batchId;
+    QByteArray payload;
+    {
+        Client client(clientDirectory, kClinton, kClintonPassword, m_port);
+        QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
+        QVERIFY2(client.comeOnline(), "the lost-ack client did not connect");
+        client.cache.watch(wave);
+        QVERIFY2(waitFor([&] { return client.store.committedSeq(wave) == commonPrefix; }),
+                 "the lost-ack client did not catch up");
+        client.window.openConversationIn(wave);
+        client.transport.disconnectFromHost();
+        QVERIFY2(waitFor([&] { return client.transport.isOffline(); }),
+                 "the lost-ack client did not disconnect before editing");
+        client.window.conversationPane()->beginEditing(*block);
+        client.window.conversationPane()->commitEdit(*block, edit);
+        QVERIFY2(waitFor([&] { return client.source.pendingOperationCount().value_or(-1) == 1; }),
+                 "the edit was not committed to the local queue before reconnect");
+
+        const OutgoingBatchList beforeRetry = client.local.retryableOutgoingBatches(kClinton);
+        QVERIFY(std::holds_alternative<QList<StoredOutgoingBatch>>(beforeRetry));
+        const auto &queued = std::get<QList<StoredOutgoingBatch>>(beforeRetry);
+        QCOMPARE(queued.size(), 1);
+        batchId = queued.first().batch.batchId;
+        payload = Canonical::payloadBytes(queued.first().batch.operations.first());
+
+        QWebSocket *socket = client.transport.findChild<QWebSocket *>();
+        QVERIFY2(socket, "the WebSocket transport did not own its client socket");
+        bool acknowledgementSignalDisconnected = false;
+        connect(&client.queuedTransport, &WaveTransport::pendingWorkChanged, &client.window, [&] {
+            const OutgoingBatchList current = client.local.outgoingBatches(kClinton);
+            if (!std::holds_alternative<QList<StoredOutgoingBatch>>(current))
+                return;
+            const auto &stored = std::get<QList<StoredOutgoingBatch>>(current);
+            const auto active = std::find_if(stored.cbegin(), stored.cend(), [&](const auto &item) {
+                return item.batch.batchId == batchId
+                    && item.state == OutgoingBatchState::InFlight;
+            });
+            if (active == stored.cend() || acknowledgementSignalDisconnected)
+                return;
+            acknowledgementSignalDisconnected = QObject::disconnect(
+                socket, &QWebSocket::textMessageReceived, &client.transport, nullptr);
+        });
+        bool acknowledgementWindowClosed = false;
+        connect(m_server, &Server::SocketServer::logAppended, &client.window,
+                [&](const ConversationId &appended) {
+                    if (appended != wave || m_hostStore->committedSeq(wave) != Seq{4})
+                        return;
+                    acknowledgementWindowClosed = true;
+                    client.transport.disconnectFromHost();
+                });
+
+        client.transport.connectToHost();
+        QVERIFY2(waitFor([&] { return acknowledgementSignalDisconnected; }),
+                 "the queue did not reach its post-catch-up send boundary");
+        QVERIFY2(waitFor([&] { return acknowledgementWindowClosed; }),
+                 "the server did not commit the queued batch during reconnect");
+        QVERIFY2(waitFor([&] { return client.transport.isOffline(); }),
+                 "the client did not observe the dropped acknowledgement connection");
+        QCOMPARE(m_hostStore->committedSeq(wave), Seq{4});
+        const OutgoingBatchList afterDrop = client.local.retryableOutgoingBatches(kClinton);
+        QVERIFY(std::holds_alternative<QList<StoredOutgoingBatch>>(afterDrop));
+        const auto &stillQueued = std::get<QList<StoredOutgoingBatch>>(afterDrop);
+        QCOMPARE(stillQueued.size(), 1);
+        QCOMPARE(stillQueued.first().batch.batchId, batchId);
+        QCOMPARE(stillQueued.first().state, OutgoingBatchState::Pending);
+    }
+
+    Client resumed(clientDirectory, kClinton, kClintonPassword, m_port);
+    QVERIFY2(resumed.openedCleanly(), qPrintable(resumed.openProblem));
+    QVERIFY2(resumed.comeOnline(), "the restarted lost-ack client did not reconnect");
+    QVERIFY2(waitFor([&] { return resumed.store.committedSeq(wave) == Seq{4}; }),
+             "the restarted client did not catch up before exact retry");
+    QVERIFY2(waitFor([&] { return resumed.source.pendingOperationCount().value_or(-1) == 0; }),
+             "the retained applied receipt did not settle the retried local batch");
+    QCOMPARE(m_hostStore->committedSeq(wave), Seq{4});
+    const QList<Event> events = m_hostStore->eventsAfter(wave, NoSeq);
+    QCOMPARE(events.size(), 4);
+    QCOMPARE(Canonical::payloadBytes(events.last().operation), payload);
+    QCOMPARE(events.last().actor, kClinton);
+}
+
+void tst_optimistic::twoOfflineWritersMergeAfterBothRestart()
+{
+    const auto made = makeWave(QStringLiteral("Two offline writers"));
+    QVERIFY2(made.has_value(), "the host could not create the two-writer fixture");
+    const ConversationId wave = *made;
+    admitSam(wave);
+    const auto block = hostWriter()->appendToRoot(wave, QStringLiteral("shared sentence"));
+    QVERIFY2(block.has_value(), "the host could not seed the shared document");
+    const Seq commonPrefix = m_hostStore->committedSeq(wave);
+    QCOMPARE(commonPrefix, Seq{3});
+
+    const QString aliceDirectory = QDir(m_dir.path()).filePath(QStringLiteral("offline-alice"));
+    const QString samDirectory = QDir(m_dir.path()).filePath(QStringLiteral("offline-sam"));
+    const QString aliceEdit = QStringLiteral("shared sentence from Alice");
+    const QString samEdit = QStringLiteral("shared sentence from Sam");
+    {
+        Client alice(aliceDirectory, kClinton, kClintonPassword, m_port);
+        Client sam(samDirectory, kSam, kSamPassword, m_port);
+        QVERIFY2(alice.openedCleanly(), qPrintable(alice.openProblem));
+        QVERIFY2(sam.openedCleanly(), qPrintable(sam.openProblem));
+        QVERIFY2(alice.comeOnline(), "Alice did not connect before going offline");
+        QVERIFY2(sam.comeOnline(), "Sam did not connect before going offline");
+        alice.cache.watch(wave);
+        sam.cache.watch(wave);
+        QVERIFY2(waitFor([&] { return alice.store.committedSeq(wave) == commonPrefix
+                                      && sam.store.committedSeq(wave) == commonPrefix; }),
+                 "both writers must start from the same accepted prefix");
+        alice.window.openConversationIn(wave);
+        sam.window.openConversationIn(wave);
+        alice.transport.disconnectFromHost();
+        sam.transport.disconnectFromHost();
+        QVERIFY2(waitFor([&] { return alice.transport.isOffline() && sam.transport.isOffline(); }),
+                 "both clients must be offline before either edit");
+
+        alice.window.conversationPane()->beginEditing(*block);
+        alice.window.conversationPane()->commitEdit(*block, aliceEdit);
+        sam.window.conversationPane()->beginEditing(*block);
+        sam.window.conversationPane()->commitEdit(*block, samEdit);
+        QVERIFY2(waitFor([&] { return alice.source.pendingOperationCount().value_or(-1) == 1
+                                      && sam.source.pendingOperationCount().value_or(-1) == 1; }),
+                 "both offline edits must be durably queued");
+        QCOMPARE(m_hostStore->committedSeq(wave), commonPrefix);
+    }
+
+    Client aliceRestarted(aliceDirectory, kClinton, kClintonPassword, m_port);
+    Client samRestarted(samDirectory, kSam, kSamPassword, m_port);
+    QVERIFY2(aliceRestarted.openedCleanly(), qPrintable(aliceRestarted.openProblem));
+    QVERIFY2(samRestarted.openedCleanly(), qPrintable(samRestarted.openProblem));
+    QVERIFY2(aliceRestarted.comeOnline(), "restarted Alice did not reconnect");
+    QVERIFY2(samRestarted.comeOnline(), "restarted Sam did not reconnect");
+    QVERIFY2(waitFor([&] { return m_hostStore->committedSeq(wave) == Seq{5}; }),
+             "the host did not accept both offline writers' batches");
+    QVERIFY2(waitFor([&] {
+                 return aliceRestarted.source.pendingOperationCount().value_or(-1) == 0
+                     && samRestarted.source.pendingOperationCount().value_or(-1) == 0;
+             }),
+             "both durable queues must settle after their host receipts");
+    QVERIFY2(waitFor([&] { return aliceRestarted.store.committedSeq(wave) == Seq{5}
+                                  && samRestarted.store.committedSeq(wave) == Seq{5}; }),
+             "both restarted clients must hold the same accepted frontier");
+
+    const auto aliceView = aliceRestarted.source.conversation(wave);
+    const auto samView = samRestarted.source.conversation(wave);
+    QVERIFY(aliceView.has_value());
+    QVERIFY(samView.has_value());
+    const QString aliceBody = aliceView->threads.first().blocks.first().body;
+    const QString samBody = samView->threads.first().blocks.first().body;
+    QCOMPARE(aliceBody, samBody);
+    QVERIFY2(aliceBody.contains(QStringLiteral("Alice")) && aliceBody.contains(QStringLiteral("Sam")),
+             qPrintable(QStringLiteral("merged body lost an offline contribution: %1").arg(aliceBody)));
+    const QList<Event> hostEvents = m_hostStore->eventsAfter(wave, NoSeq);
+    const QList<Event> aliceEvents = aliceRestarted.store.eventsAfter(wave, NoSeq);
+    const QList<Event> samEvents = samRestarted.store.eventsAfter(wave, NoSeq);
+    QCOMPARE(hostEvents.size(), 5);
+    QCOMPARE(aliceEvents.size(), hostEvents.size());
+    QCOMPARE(samEvents.size(), hostEvents.size());
+    for (qsizetype i = 0; i < hostEvents.size(); ++i) {
+        for (const Event *replica : {&aliceEvents.at(i), &samEvents.at(i)}) {
+            QCOMPARE(replica->id, hostEvents.at(i).id);
+            QCOMPARE(replica->seq, hostEvents.at(i).seq);
+            QCOMPARE(replica->prevHash, hostEvents.at(i).prevHash);
+            QCOMPARE(replica->historyHash, hostEvents.at(i).historyHash);
+            QCOMPARE(Canonical::payloadBytes(replica->operation),
+                     Canonical::payloadBytes(hostEvents.at(i).operation));
+        }
+    }
+}
+
+void tst_optimistic::aRevokedParticipantKeepsQueuedWorkWithoutUploading()
+{
+    // Sam owns this conversation so the host can revoke Clinton while Clinton is offline.
+    m_hostTransport->setActor(kSam);
+    m_writer->setActor(kSam);
+    const auto made = m_writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                   QStringLiteral("Membership revocation"));
+    QVERIFY2(made.has_value(), "Sam could not create the revocation fixture");
+    const ConversationId wave = *made;
+    QVERIFY2(m_writer->addParticipant(wave, kClinton, Role::Participant),
+             "Sam could not admit Clinton to the revocation fixture");
+    const auto block = m_writer->appendToRoot(wave, QStringLiteral("authorized prefix"));
+    QVERIFY2(block.has_value(), "Sam could not seed the revocation fixture");
+    const Seq authorizedPrefix = m_hostStore->committedSeq(wave);
+    QCOMPARE(authorizedPrefix, Seq{3});
+
+    Client client(QDir(m_dir.path()).filePath(QStringLiteral("revoked-client")),
+                  kClinton, kClintonPassword, m_port);
+    QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
+    QVERIFY2(client.comeOnline(), "Clinton did not connect before revocation");
+    client.cache.watch(wave);
+    QVERIFY2(waitFor([&] { return client.store.committedSeq(wave) == authorizedPrefix; }),
+             "Clinton did not catch up while authorized");
+    client.window.openConversationIn(wave);
+    client.transport.disconnectFromHost();
+    QVERIFY2(waitFor([&] { return client.transport.isOffline(); }),
+             "Clinton did not disconnect before revocation");
+    client.window.conversationPane()->beginEditing(*block);
+    client.window.conversationPane()->commitEdit(*block, QStringLiteral("offline unauthorized edit"));
+    QVERIFY2(waitFor([&] { return client.source.pendingOperationCount().value_or(-1) == 1; }),
+             "the offline work was not durably queued before revocation");
+
+    m_hostTransport->setActor(kSam);
+    m_writer->setActor(kSam);
+    QVERIFY2(m_writer->removeParticipant(wave, kClinton),
+             "Sam could not revoke Clinton while the client was offline");
+    const Seq revokedFrontier = m_hostStore->committedSeq(wave);
+    QCOMPARE(revokedFrontier, Seq{4});
+
+    bool membershipRefreshed = false;
+    connect(&client.queuedTransport, &WaveTransport::membershipAnnounced, &client.window,
+            [&](const QList<ConversationId> &membership) {
+                membershipRefreshed = !membership.contains(wave);
+            });
+    client.transport.connectToHost();
+    QVERIFY2(waitFor([&] { return membershipRefreshed; }),
+             "the reconnect session did not replace membership before sender decisions");
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 500);
+    QCOMPARE(m_hostStore->committedSeq(wave), revokedFrontier);
+    QCOMPARE(client.source.pendingOperationCount().value_or(-1), 1);
+    const OutgoingBatchList pending = client.local.outgoingBatches(kClinton);
+    QVERIFY(std::holds_alternative<QList<StoredOutgoingBatch>>(pending));
+    const auto &retained = std::get<QList<StoredOutgoingBatch>>(pending);
+    QCOMPARE(retained.size(), 1);
+    QCOMPARE(retained.first().state, OutgoingBatchState::Pending);
+}
+
+void tst_optimistic::aTerminalHostRefusalBlocksLaterQueuedBatches()
+{
+    const auto made = makeWave(QStringLiteral("Terminal queue blocker"));
+    QVERIFY2(made.has_value(), "the host could not create the terminal-batch fixture");
+    const ConversationId wave = *made;
+    admitSam(wave);
+
+    Client client(QDir(m_dir.path()).filePath(QStringLiteral("terminal-client")),
+                  kSam, kSamPassword, m_port);
+    QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
+    QVERIFY2(client.comeOnline(), "the non-owner client did not connect");
+    client.cache.watch(wave);
+    QVERIFY2(waitFor([&] { return client.store.committedSeq(wave) == Seq{2}; }),
+             "the non-owner client did not catch up");
+
+    const OperationBatch refused = OperationBatch::create(wave, {RemoveParticipant{kClinton}});
+    const OperationBatch dependent =
+        OperationBatch::create(wave, {RenameConversation{QStringLiteral("must remain queued")} });
+    QList<OperationOutcome> firstOutcome;
+    connect(&client.queuedTransport, &WaveTransport::batchResolved, &client.window,
+            [&](const ConversationId &, const QString &batchId,
+                const QList<OperationOutcome> &outcomes) {
+                if (batchId == refused.batchId)
+                    firstOutcome = outcomes;
+            });
+    const Seq hostBefore = m_hostStore->committedSeq(wave);
+    client.queuedTransport.submit(refused);
+    QVERIFY2(waitFor([&] { return !firstOutcome.isEmpty(); }),
+             "the host did not return a terminal authorization result");
+    QCOMPARE(firstOutcome.size(), 1);
+    QVERIFY2(std::holds_alternative<Refusal>(firstOutcome.first()),
+             "the non-owner's participant removal was not refused by the host");
+
+    client.queuedTransport.submit(dependent);
+    const OutgoingBatchList all = client.local.outgoingBatches(kSam);
+    QVERIFY(std::holds_alternative<QList<StoredOutgoingBatch>>(all));
+    const auto &batches = std::get<QList<StoredOutgoingBatch>>(all);
+    QCOMPARE(batches.size(), 2);
+    QCOMPARE(batches.at(0).batch.batchId, refused.batchId);
+    QCOMPARE(batches.at(0).state, OutgoingBatchState::Refused);
+    QCOMPARE(batches.at(1).batch.batchId, dependent.batchId);
+    QCOMPARE(batches.at(1).state, OutgoingBatchState::Pending);
+    QCOMPARE(m_hostStore->committedSeq(wave), hostBefore);
+}
+
+void tst_optimistic::aTerminalHostRejectionBlocksLaterQueuedBatches()
+{
+    const auto made = makeWave(QStringLiteral("Terminal queue rejection"));
+    QVERIFY2(made.has_value(), "the host could not create the rejected-batch fixture");
+    const ConversationId wave = *made;
+    admitSam(wave);
+    const auto existingBlock = hostWriter()->appendToRoot(wave, QStringLiteral("already exists"));
+    QVERIFY2(existingBlock.has_value(), "the host could not seed the rejected-batch fixture");
+
+    Client client(QDir(m_dir.path()).filePath(QStringLiteral("rejected-client")),
+                  kSam, kSamPassword, m_port);
+    QVERIFY2(client.openedCleanly(), qPrintable(client.openProblem));
+    QVERIFY2(client.comeOnline(), "the member client did not connect");
+    client.cache.watch(wave);
+    QVERIFY2(waitFor([&] { return client.store.committedSeq(wave) == Seq{3}; }),
+             "the member client did not catch up");
+
+    InsertBlock duplicate;
+    duplicate.block = *existingBlock;
+    duplicate.parentThread = ThreadId{QStringLiteral("root")};
+    duplicate.body = QStringLiteral("duplicate identifier");
+    const OperationBatch rejected = OperationBatch::create(wave, {duplicate});
+    InsertBlock dependentInsert;
+    dependentInsert.block = BlockId{QStringLiteral("00000000-0000-4000-8000-000000000099")};
+    dependentInsert.parentThread = ThreadId{QStringLiteral("root")};
+    dependentInsert.body = QStringLiteral("dependent contribution");
+    const OperationBatch dependent = OperationBatch::create(wave, {dependentInsert});
+    QList<OperationOutcome> firstOutcome;
+    connect(&client.queuedTransport, &WaveTransport::batchResolved, &client.window,
+            [&](const ConversationId &, const QString &batchId,
+                const QList<OperationOutcome> &outcomes) {
+                if (batchId == rejected.batchId)
+                    firstOutcome = outcomes;
+            });
+    const Seq hostBefore = m_hostStore->committedSeq(wave);
+    client.queuedTransport.submit(rejected);
+    QVERIFY2(waitFor([&] { return !firstOutcome.isEmpty(); }),
+             "the host did not return the duplicate-identity rejection");
+    QCOMPARE(firstOutcome.size(), 1);
+    const auto *conflict = std::get_if<Rejected>(&firstOutcome.first());
+    QVERIFY2(conflict, "a duplicate block identity must be a rejection for this authorized member");
+    QCOMPARE(conflict->reason, Rejected::Reason::BlockAlreadyExists);
+
+    client.queuedTransport.submit(dependent);
+    const OutgoingBatchList all = client.local.outgoingBatches(kSam);
+    QVERIFY(std::holds_alternative<QList<StoredOutgoingBatch>>(all));
+    const auto &batches = std::get<QList<StoredOutgoingBatch>>(all);
+    QCOMPARE(batches.size(), 2);
+    QCOMPARE(batches.at(0).batch.batchId, rejected.batchId);
+    QCOMPARE(batches.at(0).state, OutgoingBatchState::Rejected);
+    QCOMPARE(batches.at(1).batch.batchId, dependent.batchId);
+    QCOMPARE(batches.at(1).state, OutgoingBatchState::Pending);
+    QCOMPARE(m_hostStore->committedSeq(wave), hostBefore);
+}
+
 void tst_optimistic::aFreshClientCanCreateAConversationAndAdmitASecondClient()
 {
     const Actor firstTimeActor{QStringLiteral("firsttime@waves.local")};
@@ -1558,5 +1986,24 @@ void tst_optimistic::aTamperedEventIsRefusedAndTheCacheKeepsWhatItHad()
                             .arg(client.shownBodies().join(QStringLiteral(", ")))));
 }
 
-QTEST_MAIN(tst_optimistic)
+int main(int argc, char **argv)
+{
+    QApplication app(argc, argv);
+    if (argc == 3 && QString::fromLocal8Bit(argv[1])
+                          == QStringLiteral("--queue-crash-after-commit")) {
+        LocalStore local(QString::fromLocal8Bit(argv[2]));
+        if (local.open())
+            return 71;
+        const OperationBatch batch = OperationBatch::create(
+            ConversationId{QStringLiteral("00000000000000000000000000000000@waves.local")},
+            {RenameConversation{QStringLiteral("committed before crash")}});
+        if (local.enqueueOutgoingBatch(kClinton, batch))
+            return 72;
+        std::puts(qPrintable(batch.batchId));
+        std::fflush(stdout);
+        std::_Exit(73); // Deliberately bypass Qt/SQLite destructors after the durable commit.
+    }
+    tst_optimistic tests;
+    return QTest::qExec(&tests, argc, argv);
+}
 #include "tst_optimistic.moc"

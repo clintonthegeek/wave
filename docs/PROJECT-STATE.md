@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–4 passed; T-403 through T-410 and T-500–T-504 are complete. T-503 now reconnects, catches up before exact ordered retries, and proves two-client recovery. **Current task: T-505**, systematic interruption tests for queue commit, send/ack, rejection and revoked membership.
+Stages 0–5 passed; T-403 through T-410 and T-500–T-505 are complete. Offline edits now survive queue/process/network interruption, catch up before exact retry, and merge across restarted clients. **Current task: T-600**, specify private-object lifecycle and visibility.
 
 ## Boundaries that govern the next work
 

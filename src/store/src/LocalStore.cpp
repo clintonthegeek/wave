@@ -313,7 +313,8 @@ std::optional<Failed> LocalStore::open()
     QSqlQuery query(db);
     if (!query.exec(QStringLiteral("PRAGMA busy_timeout = 5000"))
         || !query.exec(QStringLiteral("PRAGMA foreign_keys = ON"))
-        || !query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))) {
+        || !query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))
+        || !query.exec(QStringLiteral("PRAGMA synchronous = FULL"))) {
         return Failed{QStringLiteral("cannot configure local.db: %1").arg(query.lastError().text()), true};
     }
 
@@ -375,9 +376,9 @@ std::optional<Failed> LocalStore::open()
         }
     }
 
-    // The connection already enabled WAL above. Remove only that pragma from
-    // the canonical DDL so table creation and schema stamping share this
-    // immediate transaction.
+    // The connection already enabled WAL and FULL synchronous mode above.
+    // Remove the journal pragma from canonical DDL so table creation and schema
+    // stamping share this immediate transaction.
     QByteArray ddl = Schema::localDbDdl();
     ddl.replace(QByteArrayLiteral("PRAGMA journal_mode = WAL;"), QByteArray());
     if (!Schema::applyDdl(query, ddl)) {

@@ -728,10 +728,19 @@ reclamation or offline outgoing queue is claimed by this gate.
   leaves the queued batch intact and host history unchanged. Full offscreen dev
   CTest passed 17/17 with loopback enabled; release configure/build and
   `git diff --check` passed. Implementation: [T-503 plan](docs/plans/2026-10-12-t503-reconnect-and-merge.md).
-- [ ] **T-505 — Interruption tests.**
+- [x] **T-505 — Interruption tests.** **Done 2026-10-13.**
   Kill the network mid-edit, reconnect, assert no lost writes. *Done when:*
-  before/after fsync, between send/ack, rejection and revoked membership cases
-  pass against a real host and two clients.
+  queue commit failure/recovery, lost acknowledgement, server rejection, revoked
+  membership and two offline writers recovering after restart are covered against
+  a real host and two clients. Evidence: the queue insert failure leaves no row
+  and does not submit; abrupt child exit after the committed queue transaction
+  recovers the same batch; a dropped acknowledgement retries after restart with
+  no duplicate event; two offline clients restart, merge and replay identical
+  host history; revoked membership leaves work pending without upload; terminal
+  rejection and refusal block dependent batches. Existing
+  `ingestRefusesAGapAndWritesNothing` covers missing-event fail-closed behavior.
+  Full offscreen dev CTest passed 17/17 with loopback enabled; release
+  configure/build and `git diff --check` passed. Implementation: [T-505 plan](docs/plans/2026-10-12-t505-interruption-tests.md).
 
 ## Stage 6 — Sub-conversations
 

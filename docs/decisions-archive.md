@@ -3034,3 +3034,21 @@ converges to identical accepted history on both clients. A stale-cache fixture
 proves mismatch never uploads. Full dev CTest passed 17/17 with loopback enabled,
 release configure/build passed, and `git diff --check` passed. Systematic crash,
 send/ack, rejection and revocation points remain T-505's gate.
+
+## 2026-10-13 — T-505: interrupt offline edits at recovery boundaries
+
+Both SQLite stores now request WAL with `synchronous = FULL`, making successful
+transaction commit the explicit durability boundary for canonical events and
+the local outgoing queue. The queue tests abort an insert before commit and
+abruptly terminate a child after commit; reopening proves rollback leaves no
+work and committed work retains its exact batch. The latter is process-crash
+evidence, not a claim about hardware power loss.
+
+Real client/server fixtures drop an acknowledgement after host commit, revoke a
+disconnected participant, restart two offline writers editing the same block,
+and exercise terminal rejection/refusal while dependent work is queued. Exact
+event bytes and history hashes converge on both restarted clients; revoked or
+blocked work is retained locally. The existing missing-sequence fixture proves
+the cache fails closed without a partial write. Full dev CTest passed 17/17 with
+loopback enabled, release configure/build passed, and `git diff --check` passed.
+This closes Stage 5; Stage 6 begins with T-600's private-object contract.

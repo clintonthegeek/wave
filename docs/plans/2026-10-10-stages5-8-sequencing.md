@@ -57,6 +57,12 @@ documents.
 The gate is a real client continuing to edit with the network down and
 converging after reconnection without losing accepted or pending work.
 
+**Stage 5 passed 2026-10-13.** T-501–T-505 now cover verified snapshots,
+durable batches, cache-only open, catch-up-before-retry, lost acknowledgements,
+queue commit recovery, revocation, terminal outcomes and two offline writers.
+The complete dev suite passes 17/17 and the release build passes; see the
+[T-505 interruption evidence](2026-10-12-t505-interruption-tests.md).
+
 ## Stage 6: private sub-conversations as separate objects
 
 **Entry:** stage 5 can persist and resynchronize independent conversations.

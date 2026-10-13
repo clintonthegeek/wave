@@ -358,7 +358,8 @@ std::optional<Failed> EventStore::open()
     // means anything if something enforces it — would otherwise be decoration.
     if (!query.exec(QStringLiteral("PRAGMA foreign_keys = ON"))
         || !query.exec(QStringLiteral("PRAGMA busy_timeout = 5000"))
-        || !query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))) {
+        || !query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))
+        || !query.exec(QStringLiteral("PRAGMA synchronous = FULL"))) {
         return Failed{QStringLiteral("cannot configure SQLite: %1").arg(query.lastError().text()), true};
     }
 
