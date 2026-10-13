@@ -33,17 +33,22 @@ The cross-provider probe started two independently authenticated
 `alpha.localhost` and `beta.localhost` identities and routed QXmpp's standard
 S2S port through a local proxy to each ephemeral server listener. The proxy
 must listen on IPv6 because QXmpp resolves the `*.localhost` federation
-fallback to `::1`. The peer stream reached alpha's incoming-server handler,
-but the bare-account disco callback never completed. The captured
-`Incoming server connection from ...` line reports the TCP peer address, not
-the remote XMPP domain, so it does not identify which handshake step stalled.
-The temporary two-server fixture also crashed in QXmpp teardown after the
-failed assertion, so it was removed rather than kept as a permanently failing
-test. The S2S stream handshake, bare-account routing, advisory presence
-filtering and live revocation remain unproven. A new diagnostic should capture
-both byte directions through STARTTLS and attach logging to each incoming
-server stream, with cleanup exercised on every failure path. The same-domain
-full-JID discovery and invitation checks still pass;
+fallback to `::1`. The first diagnostic shows both local identities completing
+TLS and SASL, then alpha sending an S2S stream opening for beta. The proxy
+selected beta's reported S2S listener port, but did not log whether its backend
+socket connected or whether bytes reached that listener. Beta emitted no
+incoming-server log and sent no stream response before the discovery timeout.
+An isolated listener probe confirmed that QXmpp exposes two `QXmppSslServer`
+listeners on IPv4, and a raw TCP connection to the second listener succeeds;
+the probe received no response to a plaintext stream opening. This still does
+not identify whether the production S2S socket is accepted and stalled inside
+QXmpp, or whether the proxy delivers it incorrectly. The cross-provider S2S
+handshake, bare-account routing, advisory presence filtering and live revocation
+remain unproven. The next diagnostic must log backend connect/errors, bytes in
+both directions, and QXmpp's incoming-server socket signals. The temporary
+fixture corrupted memory during failure cleanup, so it was removed rather than
+kept as a failing test. The same-domain full-JID discovery and invitation
+checks still pass;
 codec and policy tests cover malformed identity, default-deny and revocation,
 but none substitutes for the cross-provider wire gate. Do not mark T-703
 complete until the remaining live evidence passes.
