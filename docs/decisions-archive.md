@@ -3246,3 +3246,25 @@ identical batch retry returns the retained result, private-child visibility is
 checked independently from its parent, and a restarted Beta store catches up
 after Alpha's service outage. This closes T-704's catch-up requirement along
 with T-706; there is no consumer-install compatibility obligation to preserve.
+
+## 2026-10-13 — Stage 8 remains on the canonical event model
+
+T-800 bound the five selected extensions before implementation. Attachments use
+immutable digest-addressed bytes with a typed event reference; committed bytes
+remain available because accepted history has no compaction or hard-delete
+operation. Search and semantic playback are disposable projections, robots are
+ordinary authenticated actors constrained by both membership and credential
+scope, and the first gadget is a declarative checklist rather than executable
+content.
+
+No Stage-8 feature needs a new conversation operation today. That preserves the
+closed operation set while leaving each task responsible for proving its typed
+body and ACL path. A future need for a new operation must amend protocol 0001,
+including replay, inversion and denial vectors, before implementation.
+
+Because Wave has no installed users, providers or retained data, the Stage-8
+portfolio can use a coordinated protocol-3 cutover after all five gates pass.
+We do not need a speculative rolling-compatibility layer for clients that do
+not exist. Private children retain independent ACLs across search, attachment
+reads, robot scope and semantic playback. ADR 0020 and spec 0005 bind these
+choices; each feature still needs its own end-to-end CTest gate.

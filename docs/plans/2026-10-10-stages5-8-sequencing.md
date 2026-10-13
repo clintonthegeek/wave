@@ -130,8 +130,11 @@ closed; each new operation needs a spec amendment before implementation.
 - **T-805 semantic playback:** indexes over accepted event kinds and historical
   cuts, with the same visibility filter as ordinary playback.
 
-For every feature, test a new reader, an old compatible reader or a documented
-upgrade boundary, a restart/rebuild, a historical cut, and a non-member read.
-The stage-8 gate is a real shared-document demo whose selected extension
-survives those checks. Do not mark the whole portfolio complete because one
-demo works.
+The binding contracts and order are in
+[`0005-stage8-typed-extensions.md`](../specs/0005-stage8-typed-extensions.md).
+They select all five features and a coordinated protocol-3 upgrade boundary;
+Wave has no installed population or retained data for a rolling migration.
+Each task adds and runs its named end-to-end CTest gate, including restart/rebuild,
+historical cut and non-member checks. The stage-8 gate is a real shared-document
+demo whose selected extensions survive those checks. Do not mark the whole
+portfolio complete because one demo works.

@@ -260,6 +260,9 @@ Deliverable, in rough value order:
 
 Each extension gets its own typed contract and gate in the
 [stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md#stage-8-typed-extensions-one-at-a-time).
+T-800 binds the selected order, payload boundaries, authorization, replay,
+inversion and version boundary in [spec 0005](docs/specs/0005-stage8-typed-extensions.md);
+the implementation tasks add their executable end-to-end gates one at a time.
 
 ---
 

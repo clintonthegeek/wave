@@ -1,0 +1,78 @@
+{
+  "spec": "0005-stage8-typed-extensions",
+  "version": 1,
+  "attachments": {
+    "valid": {
+      "type": "attachment",
+      "version": 1,
+      "blob": "sha256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+      "media_type": "application/pdf",
+      "size": 11,
+      "name": "report.pdf"
+    },
+    "invalid": [
+      { "case": "bad_digest", "blob": "sha256:ABCDEF" },
+      { "case": "path_name", "name": "../report.pdf" },
+      { "case": "media_parameters", "media_type": "text/plain;charset=utf-8" },
+      { "case": "oversize", "size": 26214401 }
+    ],
+    "limits": {
+      "max_bytes": 26214400,
+      "max_name_utf8_bytes": 255,
+      "max_media_type_ascii_bytes": 127,
+      "orphan_grace_seconds": 86400
+    }
+  },
+  "gadgets": {
+    "valid": {
+      "type": "gadget",
+      "version": 1,
+      "app": "checklist/v1",
+      "label": "Tasks",
+      "items": [
+        {
+          "id": "11111111111111111111111111111111",
+          "text": "Review",
+          "checked": false
+        },
+        {
+          "id": "22222222222222222222222222222222",
+          "text": "Approve",
+          "checked": true
+        }
+      ]
+    },
+    "invalid": [
+      { "case": "duplicate_item_id", "ids": ["11111111111111111111111111111111", "11111111111111111111111111111111"] },
+      { "case": "unknown_app", "app": "arbitrary-script/v1" },
+      { "case": "too_many_items", "count": 201 }
+    ]
+  },
+  "search": {
+    "normalization": [
+      { "input": "  Café\tWave  ", "normalized": "café wave" },
+      { "input": "ＡＢＣ", "normalized": "abc" },
+      { "input": "Straße", "normalized": "strasse" }
+    ],
+    "ordering": [
+      "conversation",
+      "block_null_first_then_id",
+      "seq",
+      "source_current_before_history",
+      "field_title_body_attachment_name"
+    ],
+    "limits": { "max_query_scalars": 256, "max_page_size": 100, "default_page_size": 50, "max_snippet_scalars": 160 }
+  },
+  "robots": {
+    "admission_operation": "conversation.add_participant",
+    "credential_does_not_grant_membership": true,
+    "credential_does_not_override_role": true,
+    "checks_per_submission": ["credential_active", "actor_identity", "current_membership", "role", "conversation_scope", "operation_scope"]
+  },
+  "semantic_playback": {
+    "edit": ["block.replace_body", "block.apply_delta"],
+    "contribution": ["block.insert"],
+    "participant_change": ["conversation.add_participant", "conversation.remove_participant"],
+    "sequence_is_order_authority": true
+  }
+}

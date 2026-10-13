@@ -25,6 +25,7 @@ advice.** If your change contradicts one, stop and follow the
 | [0017](0017-durable-queue-progress-and-reconnect.md) | Durable queue progress and reconnect | accepted |
 | [0018](0018-private-subconversations-are-independent-acl-scopes.md) | Private sub-conversations are independent ACL scopes | accepted |
 | [0019](0019-provider-authority-and-xmpp-data-boundary.md) | One home authority; XMPP is control and invalidation | accepted |
+| [0020](0020-stage8-typed-extension-boundaries.md) | Stage 8 adds typed extensions without a second state model | accepted |
 
 ## How to write one
 

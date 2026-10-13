@@ -12,6 +12,7 @@ unless the spec is changed first, deliberately, by an ADR.
 | `0002-wave-0.1-sqlite-schema.md` | T-002 | written; verified against sqlite3 3.53.4 |
 | `0003-wave-0.1-evolution-path.md` | T-004 | written |
 | [`0004-provider-federation.md`](0004-provider-federation.md) | T-700 | binding; fixture [`0002-provider-federation.json`](fixtures/0002-provider-federation.json) |
+| [`0005-stage8-typed-extensions.md`](0005-stage8-typed-extensions.md) | T-800 | binding selected Stage-8 payload, ACL, replay, inversion and gate contract; fixture [`0003-stage8-typed-extensions.json`](fixtures/0003-stage8-typed-extensions.json) |
 
 Naming: zero-padded sequence, kebab-case, never reused. If a spec is
 superseded, add a `Superseded by` line at the top; do not edit the old one

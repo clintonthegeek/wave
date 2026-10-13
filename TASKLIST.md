@@ -872,11 +872,18 @@ reclamation or offline outgoing queue is claimed by this gate.
 
 ## Stage 8 — The extravagant things
 
-- [ ] **T-800 — Specify selected typed extensions and their gates.**
+- [x] **T-800 — Specify selected typed extensions and their gates.** **Done 2026-10-13.**
   Choose the order and define payload, ACL, replay, inversion and compatibility
   for each selected feature under the
-  [stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md).
-  *Done when:* each selected T-801–T-805 has a binding spec and runnable gate.
+  [stages 5–8 plan](docs/plans/2026-10-10-stages5-8-sequencing.md) and binding
+  [stage-8 spec](docs/specs/0005-stage8-typed-extensions.md). Contract work is
+  tracked in the [T-800 plan](docs/plans/2026-10-13-t800-stage8-contracts.md).
+  *Done when:* each selected T-801–T-805 has a binding spec and an executable
+  end-to-end gate contract naming its CTest target, scope and failure cases.
+  Spec 0005 binds all five in roadmap order, including exact typed payloads,
+  ACL, replay/inversion, and the coordinated protocol-3 upgrade boundary.
+  [ADR 0020](docs/adr/0020-stage8-typed-extension-boundaries.md) binds the
+  cross-feature model decision.
 - [ ] **T-801 — Attachments as typed document nodes.**
   *Done when:* an authorized attachment survives replay and restart, and an
   unauthorized reader receives no content or blob reference.

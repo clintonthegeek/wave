@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–7 passed; the provider consumer now reconciles durable replicas over verified pages, and T-704/T-706 recovery and independent-provider gates are complete. Full dev CTest (20/20) and release configure/build passed. T-707 is conditional on a strategy change and remains dormant.
+Stages 0–7 passed, T-704/T-706 recovery gates are complete, and T-800 has bound Stage-8 payloads, ACL, replay/inversion, test gates and the coordinated protocol-3 boundary. Next: T-801 attachment storage and authorized blob transfer; T-707 remains dormant unless the strategy changes.
 
 ## Boundaries that govern the next work
 
