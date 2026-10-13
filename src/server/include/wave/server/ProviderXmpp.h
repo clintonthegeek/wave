@@ -78,6 +78,7 @@ public:
     bool trustProvider(const QString &domain);
     bool revokeProvider(const QString &domain);
     bool trustsProvider(const QString &domain) const;
+    ProviderTrustPolicy &trustPolicy() { return m_trust; }
 
     /// Sends advisory availability to a trusted provider's service account.
     /// The notification never grants membership or changes authorization.

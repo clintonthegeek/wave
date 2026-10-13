@@ -168,8 +168,9 @@ cmake --build --preset dev -j 10        # always -j 10; serial builds are slow
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-Baseline before T-703: **17/17 ctest targets pass**; `tst_eventlog` and
-`tst_foundation` cover conformance plus isolation, restart and failure recovery. `tst_seam_independence` is a CMake script that **fails the
+Current baseline: **19/19 ctest targets pass**. `tst_eventlog` and
+`tst_foundation` cover conformance plus isolation, restart and failure recovery;
+`tst_provider_service` covers provider mTLS routes. `tst_seam_independence` is a CMake script that **fails the
 required test suite** if a seam header reaches another seam or a non-allowlisted Qt header — it is
 a guard, not a test with a tolerance.
 

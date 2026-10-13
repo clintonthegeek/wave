@@ -12,6 +12,7 @@
 #include "wave/LocalStore.h"
 #include "wave/server/ConversationRegistry.h"
 #include "wave/server/SocketServer.h"
+#include "wave/server/ProviderServiceServer.h"
 #include "wave/server/UserStore.h"
 #include "wave/collabtext/CollabTextDocument.h"
 #include "wave/collabtext/DurableIdentityAllocator.h"
@@ -22,6 +23,9 @@
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTextStream>
+#include <QFile>
+#include <QSslCertificate>
+#include <QSslKey>
 
 #include <cstdio>
 #include <limits>
@@ -100,7 +104,9 @@ void usage(QTextStream &out)
         << "  listen [port]            accept WebSocket clients on 127.0.0.1 (port 0 picks one)\n\n"
         << "Data directory: $WAVE_SERVER_DATA, else the standard app data location.\n"
         << "Provider domain: $WAVE_HOST, else waves.local.\n"
-        << "XMPP: set WAVE_XMPP_PASSWORD and WAVE_PROVIDER_ENDPOINT to enable provider control.\n"
+        << "Provider federation: set WAVE_XMPP_PASSWORD and WAVE_PROVIDER_ENDPOINT.\n"
+        << "  Provider HTTPS also requires WAVE_PROVIDER_TLS_CERT, WAVE_PROVIDER_TLS_KEY, and\n"
+        << "  WAVE_PROVIDER_CLIENT_CA; optional WAVE_PROVIDER_SERVICE_PORT sets the advertised port.\n"
         << "  WAVE_TRUSTED_PROVIDERS is a comma-separated allowlist; default deny.\n"
         << "The canonical log is wave.db in that directory. Credentials are server.db, beside it.\n";
 }
@@ -261,6 +267,7 @@ int main(int argc, char **argv)
         const QString homeDomain = qEnvironmentVariable("WAVE_HOST", QStringLiteral("waves.local"));
         Wave::Server::SocketServer sockets(store, users, transport, homeDomain);
         std::unique_ptr<Wave::Server::ProviderXmppControl> providerXmpp;
+        std::unique_ptr<Wave::Server::ProviderServiceServer> providerService;
         const QString xmppPassword = qEnvironmentVariable("WAVE_XMPP_PASSWORD");
         if (!xmppPassword.isEmpty()) {
             const QString endpointText = qEnvironmentVariable("WAVE_PROVIDER_ENDPOINT");
@@ -278,8 +285,19 @@ int main(int argc, char **argv)
                 }
                 xmppPort = static_cast<quint16>(parsed);
             }
+            QUrl endpoint(endpointText);
+            if (qEnvironmentVariableIsSet("WAVE_PROVIDER_SERVICE_PORT")) {
+                bool endpointPortOk = false;
+                const uint endpointPort = qEnvironmentVariable("WAVE_PROVIDER_SERVICE_PORT").toUInt(&endpointPortOk);
+                if (!endpointPortOk || endpointPort == 0
+                    || endpointPort > std::numeric_limits<quint16>::max()) {
+                    out << "cannot listen: WAVE_PROVIDER_SERVICE_PORT must be between 1 and 65535\n";
+                    return 7;
+                }
+                endpoint.setPort(static_cast<int>(endpointPort));
+            }
             providerXmpp = std::make_unique<Wave::Server::ProviderXmppControl>(
-                Wave::Host{homeDomain}, QUrl(endpointText), xmppPassword,
+                Wave::Host{homeDomain}, endpoint, xmppPassword,
                 qEnvironmentVariable("WAVE_XMPP_SERVER_HOST"), xmppPort);
             if (const auto error = providerXmpp->configurationError()) {
                 out << "cannot listen: XMPP provider configuration: " << *error << "\n";
@@ -291,6 +309,49 @@ int main(int argc, char **argv)
                     out << "cannot listen: invalid trusted provider domain\n";
                     return 7;
                 }
+            }
+            const QString certPath = qEnvironmentVariable("WAVE_PROVIDER_TLS_CERT");
+            const QString keyPath = qEnvironmentVariable("WAVE_PROVIDER_TLS_KEY");
+            const QString caPath = qEnvironmentVariable("WAVE_PROVIDER_CLIENT_CA");
+            const QUrl endpointWithConfiguredPort(endpoint);
+            if (certPath.isEmpty() || keyPath.isEmpty() || caPath.isEmpty()) {
+                out << "cannot listen: WAVE_PROVIDER_TLS_CERT, WAVE_PROVIDER_TLS_KEY, and WAVE_PROVIDER_CLIENT_CA are required for provider service\n";
+                return 7;
+            }
+            QFile keyFile(keyPath);
+            if (!keyFile.open(QIODevice::ReadOnly)) {
+                out << "cannot listen: cannot read provider TLS private key\n";
+                return 7;
+            }
+            const QByteArray privateKeyBytes = keyFile.readAll();
+            QSslKey serviceKey;
+            for (const QSsl::KeyAlgorithm algorithm : {QSsl::Rsa, QSsl::Ec, QSsl::Dsa}) {
+                serviceKey = QSslKey(privateKeyBytes, algorithm, QSsl::Pem, QSsl::PrivateKey);
+                if (!serviceKey.isNull())
+                    break;
+            }
+            const auto serviceCertificates = QSslCertificate::fromPath(certPath);
+            const auto clientAuthorities = QSslCertificate::fromPath(caPath);
+            if (serviceCertificates.size() != 1 || serviceKey.isNull() || clientAuthorities.isEmpty()) {
+                out << "cannot listen: provider TLS certificate, key, or client CA is invalid\n";
+                return 7;
+            }
+            bool servicePortOk = true;
+            const uint configuredServicePort = qEnvironmentVariableIsSet("WAVE_PROVIDER_SERVICE_PORT")
+                ? qEnvironmentVariable("WAVE_PROVIDER_SERVICE_PORT").toUInt(&servicePortOk)
+                : static_cast<uint>(endpointWithConfiguredPort.port(443));
+            if (!servicePortOk || configuredServicePort == 0
+                || configuredServicePort > std::numeric_limits<quint16>::max()) {
+                out << "cannot listen: provider service port must be between 1 and 65535\n";
+                return 7;
+            }
+            providerService = std::make_unique<Wave::Server::ProviderServiceServer>(
+                store, transport, Wave::Host{homeDomain}, providerXmpp->trustPolicy(), endpoint.path());
+            if (const auto failure = providerService->listen(
+                    static_cast<quint16>(configuredServicePort), serviceCertificates.first(),
+                    serviceKey, clientAuthorities)) {
+                out << "cannot listen: provider service: " << failure->reason << "\n";
+                return 7;
             }
             sockets.setProviderXmppControl(providerXmpp.get());
             providerXmpp->start();

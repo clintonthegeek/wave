@@ -3161,3 +3161,21 @@ refusal, and a mismatched store cannot be bound to another home. Provider-level
 authenticated forwarding and canonical remote event responses remain T-705,
 where that route exists. Focused authority test and full dev CTest (17/17),
 release configure/build and `git diff --check` passed.
+
+## 2026-10-13 — T-705 provider service transport
+
+The provider service is now a separate, mutually authenticated HTTPS data path.
+The server binds the TLS client certificate's canonical DNS SAN to explicit
+local provider trust, then serves only ID inventory, complete hash-verified
+history pages and home-admitted batch forwarding. It reuses `EventStore` and
+`LocalTransport`, preserving the home's canonical log, authorization and
+idempotency receipt behavior. The typed client verifies the discovered home
+identity, current trust, history chain and accepted event/receipt pairing before
+returning data to its consumer.
+
+An in-process live mTLS test covers all routes, exact duplicate results,
+untrusted peer rejection, actor/provider binding and trust revocation. The full
+19-target dev suite and release build pass. Two-provider recovery after restart
+and link outage is a T-706 replication gate, rather than a second T-705 service
+gate; that test needs two independently configured providers and verifies
+catch-up using the transport built here.

@@ -840,18 +840,26 @@ reclamation or offline outgoing queue is claimed by this gate.
 - [~] **T-704 — Invalidation notices.**
   A message carrying only conversation id and version. The receiver then asks for
   events after the version it holds. **No persistence or concurrency protocol is
-  squeezed into XMPP stanzas. The provider XMPP boundary now has a direct notice
-  codec and receive signal; provider-service catch-up remains for T-705, so this
-  task is still open pending wire and consumer evidence.
-- [ ] **T-705 — Provider service transport.**
+  squeezed into XMPP stanzas. The provider XMPP boundary has a direct notice
+  codec and receive signal, and T-705 now provides the service catch-up path.
+  This task remains open pending live XMPP publication/receive and
+  consumer-driven catch-up evidence under T-706.
+- [x] **T-705 — Provider service transport.** **Done 2026-10-13.**
   Authenticated Wave service route for provider membership, history and submit;
   XMPP remains identity/discovery/invitation/invalidation only (ADR 0019).
   *Done when:* neutral service tests pass for the provider route, the home is
   the sole canonical writer, and no substrate type reaches the conversation
-  model.
+  model. The server-side mTLS listener now serves inventory, verified history
+  pages, and idempotent forwarding through `EventStore`/`LocalTransport`. Its
+  typed consumer client pins the discovered home identity and validates history
+  pages before returning them. Live tests cover all routes, duplicate receipts
+  and trust revocation; full dev CTest 19/19, release configure/build and
+  `git diff --check` passed. Two-provider recovery belongs to T-706.
 - [ ] **T-706 — Cross-provider replication.**
   *Done when:* two independently run providers converge after concurrent edits,
-  restart and a link outage; a third unauthorized provider gets no history.
+  restart and a link outage; retries preserve actor, batch id and operation
+  bytes; replicas advance only over verified contiguous pages; and a third
+  unauthorized provider gets no history or write path.
 - [ ] **T-707 — Revisit Matrix.**
   Only if project philosophy shifts toward shortest-path-to-federated-deployment.
   Requires a new ADR superseding 0002. Do not do this casually.

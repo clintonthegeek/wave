@@ -208,6 +208,12 @@ public:
     /// `ingestDelivered` still refuses one, because this host does not emit one.
     QList<Event> eventsAfter(const ConversationId &conversation, Seq afterSeq) const;
 
+    /// A bounded contiguous prefix for provider replication. Authorization is
+    /// still checked separately before this query; the database never skips
+    /// rows to hide gaps.
+    QList<Event> eventsAfterPage(const ConversationId &conversation, Seq afterSeq,
+                                 int limit) const;
+
     /// §3.1: `actor` is a current member of `conversation` and may therefore read it.
     ///
     /// `owner`, `participant` and `reader` all may. A missing conversation, a member
@@ -229,6 +235,11 @@ public:
     /// empty list, which would be the host claiming the actor is in nothing.
     /// Empty is a real answer and means exactly that.
     std::optional<QList<ConversationId>> conversationsFor(const Actor &actor) const;
+
+    /// Conversations with at least one current member at `provider`. These
+    /// provider-level queries fail closed and never expose object metadata.
+    std::optional<QList<ConversationId>> conversationsForProvider(const Host &provider) const;
+    bool providerMayRead(const ConversationId &conversation, const Host &provider) const;
 
     /// §6 and T-204: stores events the **host** assigned, without assigning anything.
     ///
@@ -271,6 +282,11 @@ public:
     /// A `throughSeq` beyond the log's head yields the whole log rather than an error, so a caller
     /// asking for "now" cannot be told no.
     QList<Event> eventsUpTo(const ConversationId &conversation, Seq throughSeq) const;
+
+    /// Events in the closed sequence interval `[fromSeq, throughSeq]`.
+    /// Returns empty for an inverted or non-positive range.
+    QList<Event> eventsBetween(const ConversationId &conversation, Seq fromSeq,
+                               Seq throughSeq) const;
 
     std::optional<Event> eventAt(const ConversationId &conversation, Seq seq) const;
 
@@ -318,7 +334,8 @@ private:
     /// scrub: the play timer asks for a prefix on every tick, and a full scan that throws most of
     /// it away makes the per-tick cost grow with the whole log instead of with the position.
     QList<Event> readRange(const ConversationId &conversation, Seq afterSeq, bool inclusive,
-                           std::optional<Seq> throughSeq = std::nullopt) const;
+                           std::optional<Seq> throughSeq = std::nullopt,
+                           std::optional<int> limit = std::nullopt) const;
 
     QString m_path;
     QString m_connectionName;

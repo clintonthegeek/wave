@@ -93,6 +93,27 @@ original outcome. Reuse of a batch UUID with a different conversation or
 content is rejected without appending events. Accepted event bytes, ids,
 sequences and hashes are created once by the home and copied unchanged.
 
+T-705 binds the service to HTTP/1.1 over mutually authenticated TLS. The
+discovered HTTPS endpoint is a base path; append `/v1/membership`,
+`/v1/history`, or `/v1/batches`. Each connection carries one `POST`, requires
+`Content-Length`, and closes after its JSON response. Chunked transfer and
+content compression are rejected. Headers are limited to 16 KiB and request
+and response bodies to 16 MiB. History pages contain at most eight events.
+The home requires a valid client certificate whose DNS
+subjectAltName is exactly the canonical provider domain and whose domain is in
+local default-deny trust policy. A body field never overrides that identity.
+
+The membership request has an empty JSON object as its body and returns the
+existing `Wire::Membership` JSON frame. History requests and responses are
+existing `Wire::Request`, `Wire::Events`, `Wire::HistoryMismatch`, and
+`Wire::Refused` frames. Batch requests use a JSON envelope with the claimed bare
+actor and a base64-encoded `Wire::Submit` frame; the home checks the actor's
+domain against the authenticated provider. The response includes a base64
+`Wire::Resolved` frame and, when accepted events exist, a base64 `Wire::Events`
+frame containing the exact home-assigned events. For a refusal, the response is
+the constant `Wire::Refused` frame alone. Internal/transient service failure
+uses an HTTP 503 and must not be turned into a cached operation outcome.
+
 No wall clock establishes event order, membership, freshness or a replication
 frontier. Host `recorded_at` remains the home clock and informational provider
 metadata. TLS session security and stable batch IDs handle retries; an expired

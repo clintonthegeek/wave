@@ -313,6 +313,7 @@ private slots:
     void eventTableIsTheOnlyCanonicalThing();
     void conversationRowIsImmutableAfterInsert();
     void contributorsAndMembershipAreFoldedFromTheLog();
+    void providerMembershipQueriesAndHistoryPagesAreBounded();
     void deletingLocalDatabaseLosesNothingButReadState();
     void deletingSnapshotCacheLosesNothing();
 
@@ -659,6 +660,68 @@ void tst_eventlog::contributorsAndMembershipAreFoldedFromTheLog()
     QVERIFY2(bob != nullptr, "bob != nullptr must hold");
     QVERIFY2(bob->isMember(), "bob->isMember() must hold");
     QCOMPARE(bob->role, Role::Participant);
+}
+
+void tst_eventlog::providerMembershipQueriesAndHistoryPagesAreBounded()
+{
+    const QString path = m_dir.filePath(QStringLiteral("provider-inventory.db"));
+    EventStore *storePtr = openStore(path);
+    QVERIFY2(storePtr != nullptr, qPrintable(QStringLiteral("could not open %1").arg(path)));
+    std::unique_ptr<EventStore> storeOwner(storePtr);
+    EventStore &store = *storeOwner;
+    LocalTransport transport(store);
+    transport.setActor(m_alice);
+    transport.setHostClock(1700000000000);
+
+    const ConversationId shared = conversationFor(QStringLiteral("ab01"));
+    const ConversationId localOnly = conversationFor(QStringLiteral("ab02"));
+    auto outcomes = submit(transport, OperationBatch::create(
+        shared, {Operation{createPayload(shared, QStringLiteral("Shared"))}}));
+    QVERIFY2(outcomes.size() == 1 && std::holds_alternative<Applied>(outcomes.first()),
+             "the home could not create the provider-shared conversation");
+    outcomes = submit(transport, OperationBatch::create(
+        shared, {Operation{AddParticipant{Actor{QStringLiteral("bob@beta.example")},
+                                          Role::Participant}}}));
+    QVERIFY2(outcomes.size() == 1 && std::holds_alternative<Applied>(outcomes.first()),
+             "the home could not admit the remote provider's current member");
+    outcomes = submit(transport, OperationBatch::create(
+        localOnly, {Operation{createPayload(localOnly, QStringLiteral("Local only"))}}));
+    QVERIFY2(outcomes.size() == 1 && std::holds_alternative<Applied>(outcomes.first()),
+             "the home could not create the local-only conversation");
+
+    const Host beta{QStringLiteral("beta.example")};
+    const auto inventory = store.conversationsForProvider(beta);
+    QVERIFY2(inventory.has_value(), "provider membership inventory query failed");
+    QCOMPARE(*inventory, QList<ConversationId>{shared});
+    QVERIFY2(store.providerMayRead(shared, beta),
+             "a provider with a current member was not entitled to request the replica");
+    QVERIFY2(!store.providerMayRead(localOnly, beta),
+             "provider history authorization leaked a conversation with no local member");
+
+    const QList<Event> firstPage = store.eventsAfterPage(shared, NoSeq, 1);
+    QCOMPARE(firstPage.size(), 1);
+    QCOMPARE(firstPage.first().seq, Seq{1});
+    const QList<Event> secondPage = store.eventsAfterPage(shared, firstPage.last().seq, 1);
+    QCOMPARE(secondPage.size(), 1);
+    QCOMPARE(secondPage.first().seq, Seq{2});
+    const QList<Event> retainedBatchRange = store.eventsBetween(shared, Seq{2}, Seq{2});
+    QCOMPARE(retainedBatchRange.size(), 1);
+    QCOMPARE(retainedBatchRange.first().seq, Seq{2});
+    QVERIFY2(store.eventsBetween(shared, Seq{3}, Seq{2}).isEmpty(),
+             "an inverted event range returned canonical history");
+    QVERIFY2(store.eventsAfterPage(shared, Seq{2}, 0).isEmpty(),
+             "a non-positive history page limit returned canonical events");
+
+    outcomes = submit(transport, OperationBatch::create(
+        shared, {Operation{RemoveParticipant{Actor{QStringLiteral("bob@beta.example")}}}}));
+    QVERIFY2(outcomes.size() == 1 && std::holds_alternative<Applied>(outcomes.first()),
+             "the home could not revoke the remote member through its canonical log");
+    const auto afterRemoval = store.conversationsForProvider(beta);
+    QVERIFY2(afterRemoval.has_value(), "provider inventory failed after a committed removal");
+    QVERIFY2(afterRemoval->isEmpty(),
+             "provider inventory retained a conversation after its last local member left");
+    QVERIFY2(!store.providerMayRead(shared, beta),
+             "future replica authorization survived removal of the provider's last member");
 }
 
 void tst_eventlog::deletingLocalDatabaseLosesNothingButReadState()

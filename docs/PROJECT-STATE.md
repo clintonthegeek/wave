@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–6 passed; T-403 through T-410, T-500–T-505 and T-600–T-603 are complete. T-700–T-702 bind canonical provider IDs and local home authority; `WAVE_HOST` selects the server's home, and foreign-home submissions/reads are refused. **Current task: T-703**, XMPP identity, discovery, presence and invitations.
+Stages 0–6 passed; T-403 through T-410, T-500–T-505 and T-600–T-603 are complete. T-700–T-702 bind canonical provider IDs and local home authority; T-705's bounded mTLS provider service and typed client passed their gate. T-703/T-704's XMPP evidence and T-706's two-provider recovery gate remain open.
 
 ## Boundaries that govern the next work
 

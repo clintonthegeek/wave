@@ -927,8 +927,11 @@ std::optional<BatchRecord> EventStore::batchRecord(const QString &batchId, const
 // ---------------------------------------------------------------------------
 
 QList<Event> EventStore::readRange(const ConversationId &conversation, Seq afterSeq, bool inclusive,
-                                   std::optional<Seq> throughSeq) const
+                                   std::optional<Seq> throughSeq,
+                                   std::optional<int> limit) const
 {
+    if (limit.has_value() && *limit <= 0)
+        return {};
     QList<Event> events;
     QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
     // The upper bound goes in the WHERE clause rather than into a loop that drops rows: both
@@ -944,11 +947,15 @@ QList<Event> EventStore::readRange(const ConversationId &conversation, Seq after
     if (throughSeq.has_value())
         sql += QStringLiteral(" AND seq <= ?");
     sql += QStringLiteral(" ORDER BY seq");
+    if (limit.has_value())
+        sql += QStringLiteral(" LIMIT ?");
     query.prepare(sql);
     query.addBindValue(conversation.value);
     query.addBindValue(static_cast<qlonglong>(afterSeq.value));
     if (throughSeq.has_value())
         query.addBindValue(static_cast<qlonglong>(throughSeq->value));
+    if (limit.has_value())
+        query.addBindValue(*limit);
     if (!query.exec()) {
         return events;
     }
@@ -988,6 +995,12 @@ QList<Event> EventStore::readRange(const ConversationId &conversation, Seq after
 QList<Event> EventStore::eventsAfter(const ConversationId &conversation, Seq afterSeq) const
 {
     return readRange(conversation, afterSeq, false);
+}
+
+QList<Event> EventStore::eventsAfterPage(const ConversationId &conversation, Seq afterSeq,
+                                         int limit) const
+{
+    return readRange(conversation, afterSeq, false, std::nullopt, limit);
 }
 
 bool EventStore::actorMayRead(const ConversationId &conversation, const Actor &actor) const
@@ -1042,6 +1055,47 @@ std::optional<QList<ConversationId>> EventStore::conversationsFor(const Actor &a
     return ids;
 }
 
+std::optional<QList<ConversationId>> EventStore::conversationsForProvider(
+    const Host &provider) const
+{
+    const auto canonical = canonicalProviderDomain(provider.domain);
+    if (!isOpen() || !canonical || *canonical != provider.domain)
+        return std::nullopt;
+
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "SELECT conversation_id FROM participant\n"
+        "WHERE left_seq IS NULL AND substr(actor, instr(actor, '@') + 1) = ?1\n"
+        "GROUP BY conversation_id ORDER BY MIN(joined_seq), conversation_id"));
+    query.addBindValue(provider.domain);
+    if (!query.exec())
+        return std::nullopt;
+
+    QList<ConversationId> ids;
+    while (query.next())
+        ids.append(ConversationId{query.value(0).toString()});
+    return ids;
+}
+
+bool EventStore::providerMayRead(const ConversationId &conversation,
+                                 const Host &provider) const
+{
+    const auto canonical = canonicalProviderDomain(provider.domain);
+    if (!isOpen() || conversation.isNull() || !canonical || *canonical != provider.domain)
+        return false;
+
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    query.prepare(QStringLiteral(
+        "SELECT 1 FROM participant\n"
+        "WHERE conversation_id = ?1 AND left_seq IS NULL\n"
+        "AND substr(actor, instr(actor, '@') + 1) = ?2 LIMIT 1"));
+    query.addBindValue(conversation.value);
+    query.addBindValue(provider.domain);
+    if (!query.exec())
+        return false;
+    return query.next();
+}
+
 QList<Event> EventStore::eventsUpTo(const ConversationId &conversation, Seq throughSeq) const
 {
     // Deliberately not `eventsAfter(NoSeq)` plus a loop-and-drop. The bounded read is the
@@ -1053,6 +1107,14 @@ QList<Event> EventStore::eventsUpTo(const ConversationId &conversation, Seq thro
     // filtered in C++, which returned identical events and was slower on exactly the operation
     // that repeats: correct output, and the comment above it claiming otherwise.
     return readRange(conversation, Seq{0}, true, throughSeq);
+}
+
+QList<Event> EventStore::eventsBetween(const ConversationId &conversation, Seq fromSeq,
+                                       Seq throughSeq) const
+{
+    if (fromSeq.value <= 0 || throughSeq < fromSeq)
+        return {};
+    return readRange(conversation, Seq{fromSeq.value - 1}, false, throughSeq);
 }
 
 std::optional<Event> EventStore::eventAt(const ConversationId &conversation, Seq seq) const

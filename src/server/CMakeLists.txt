@@ -15,6 +15,8 @@ set(waveserver_PUBLIC_HEADERS
     include/wave/server/ConversationRegistry.h
     include/wave/server/SocketServer.h
     include/wave/server/ProviderXmpp.h
+    include/wave/server/ProviderServiceServer.h
+    include/wave/server/ProviderServiceClient.h
 )
 
 add_library(waveserver STATIC
@@ -23,6 +25,8 @@ add_library(waveserver STATIC
     src/ConversationRegistry.cpp
     src/SocketServer.cpp
     src/ProviderXmpp.cpp
+    src/ProviderServiceServer.cpp
+    src/ProviderServiceClient.cpp
 )
 add_library(Wave::Server ALIAS waveserver)
 
@@ -34,7 +38,7 @@ target_include_directories(waveserver
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-target_link_libraries(waveserver PUBLIC Wave::Store Wave::Wire Qt6::Sql Qt6::WebSockets QXmpp::QXmpp)
+target_link_libraries(waveserver PUBLIC Wave::Store Wave::Wire Qt6::Sql Qt6::Network Qt6::WebSockets QXmpp::QXmpp)
 target_compile_features(waveserver PUBLIC cxx_std_20)
 set_target_properties(waveserver PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
