@@ -168,9 +168,10 @@ cmake --build --preset dev -j 10        # always -j 10; serial builds are slow
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
 ```
 
-Current baseline: **19/19 ctest targets pass**. `tst_eventlog` and
+Current baseline: **20/20 ctest targets pass**. `tst_eventlog` and
 `tst_foundation` cover conformance plus isolation, restart and failure recovery;
-`tst_provider_service` covers provider mTLS routes. `tst_seam_independence` is a CMake script that **fails the
+`tst_provider_service` covers provider mTLS routes, and `tst_provider_federation`
+covers the two-provider XMPP control path. `tst_seam_independence` is a CMake script that **fails the
 required test suite** if a seam header reaches another seam or a non-allowlisted Qt header — it is
 a guard, not a test with a tolerance.
 
@@ -191,8 +192,15 @@ Established by T-005 and T-003. They go here and nowhere else.
 - The pinned CollabText Core package is required for app/server and consumer tests.
   `Wave::CollabTextAdapter` implements `Document`; keep the engine out of
   `Wave::Core`, `Wave::Store` and `waveshell`.
-- QXmpp Qt 6 (minimum 1.16) is required by the server federation control plane;
-  keep its types out of `Wave::Core`, `Wave::Store` and `waveshell`.
+- QXmpp Qt 6 is used by the server federation control plane; keep its types out
+  of `Wave::Core`, `Wave::Store` and `waveshell`. The pinned upstream 1.16.3 has
+  an incoming S2S socket-wiring defect and rejects valid IQ responses from a
+  resource when the request targeted that account's bare JID. Build the pinned
+  patched dependency with `scripts/build-qxmpp-patched.sh`, then pass
+  `-DQXmppQt6_DIR=build-deps/qxmpp/lib/cmake/QXmppQt6` to the configure preset.
+  `tst_provider_xmpp::incomingServerAnswersTheStandardStreamOpening` guards the
+  listener fix; `tst_provider_federation` exercises bare-account discovery and
+  the complete two-provider path.
 - `cmake --build --preset dev -j 10` — always pass `-j 10`; serial builds are slow
 - GUI tests need `QT_QPA_PLATFORM=offscreen`
 - `i18n()` for all user-visible strings; never a bare string literal in UI code

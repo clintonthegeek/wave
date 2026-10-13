@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–6 passed; T-403 through T-410, T-500–T-505 and T-600–T-603 are complete. T-700–T-702 bind canonical provider IDs and local home authority; T-705's bounded mTLS provider service and typed client passed their gate. T-703/T-704's XMPP evidence and T-706's two-provider recovery gate remain open.
+Stages 0–6 passed; T-403 through T-410, T-500–T-505 and T-600–T-603 are complete. T-700–T-705 now pass, including two-provider XMPP discovery, presence and invitation delivery over pinned QXmpp patches. Next close T-704's live invalidation and consumer catch-up gate, then T-706's cross-provider recovery gate.
 
 ## Boundaries that govern the next work
 

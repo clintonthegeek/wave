@@ -3,6 +3,7 @@
 
 #include <QDomDocument>
 #include <QAnyStringView>
+#include <QElapsedTimer>
 #include <QProcess>
 #include <QScopeGuard>
 #include <QTcpServer>
@@ -81,8 +82,72 @@ private Q_SLOTS:
     void invitationRejectsUntrustedOrMismatchedIdentity();
     void invalidationRoundTripContainsOnlyConversationAndSequence();
     void invalidationRejectsMalformedOrUntrustedNotices();
+    void incomingServerAnswersTheStandardStreamOpening();
     void providerAccountAuthenticatesAndAdvertisesServiceDiscovery();
 };
+
+void TestProviderXmpp::incomingServerAnswersTheStandardStreamOpening()
+{
+    QTemporaryDir directory;
+    QVERIFY2(directory.isValid(), "could not create temporary S2S certificate directory");
+    const QString certificatePath = directory.filePath(QStringLiteral("beta.pem"));
+    const QString keyPath = directory.filePath(QStringLiteral("beta-key.pem"));
+    QProcess openssl;
+    openssl.start(QStringLiteral("openssl"),
+                  {QStringLiteral("req"), QStringLiteral("-x509"), QStringLiteral("-newkey"),
+                   QStringLiteral("rsa:2048"), QStringLiteral("-nodes"),
+                   QStringLiteral("-keyout"), keyPath, QStringLiteral("-out"), certificatePath,
+                   QStringLiteral("-days"), QStringLiteral("1"), QStringLiteral("-subj"),
+                   QStringLiteral("/CN=beta.localhost"), QStringLiteral("-addext"),
+                   QStringLiteral("subjectAltName=DNS:beta.localhost")});
+    QVERIFY2(openssl.waitForStarted(), "could not start openssl for an S2S test certificate");
+    QVERIFY2(openssl.waitForFinished(15000), "openssl did not finish the S2S test certificate");
+    QVERIFY2(openssl.exitStatus() == QProcess::NormalExit && openssl.exitCode() == 0,
+             qPrintable(QString::fromUtf8(openssl.readAllStandardError())));
+
+    QXmppServer server;
+    server.setDomain(QStringLiteral("beta.localhost"));
+    server.setLocalCertificate(certificatePath);
+    server.setPrivateKey(keyPath);
+    QVERIFY2(server.listenForServers(QHostAddress::LocalHost, 0),
+             "the in-process provider could not open its S2S listener");
+    const auto listeners = server.findChildren<QTcpServer *>();
+    QCOMPARE(listeners.size(), 1);
+    const quint16 port = listeners.first()->serverPort();
+    QVERIFY2(port != 0, "the in-process S2S listener reported port zero");
+
+    QTcpSocket peer;
+    peer.connectToHost(QHostAddress::LocalHost, port);
+    QElapsedTimer connectTimer;
+    connectTimer.start();
+    while (peer.state() != QAbstractSocket::ConnectedState && connectTimer.elapsed() < 5000)
+        QTest::qWait(10);
+    QVERIFY2(peer.state() == QAbstractSocket::ConnectedState,
+             "the test peer could not connect to the S2S listener");
+    QVERIFY2(peer.write(QByteArrayLiteral(
+                 "<?xml version='1.0'?><stream:stream xmlns='jabber:server' "
+                 "xmlns:db='jabber:server:dialback' "
+                 "xmlns:stream='http://etherx.jabber.org/streams' "
+                 "version='1.0' from='alpha.localhost' to='beta.localhost'>")) > 0,
+             "the test peer could not send the standard S2S opening");
+    QVERIFY2(peer.flush(), "the test peer could not flush the S2S opening");
+    QElapsedTimer responseTimer;
+    responseTimer.start();
+    while (peer.bytesAvailable() == 0 && responseTimer.elapsed() < 5000)
+        QTest::qWait(10);
+    QVERIFY2(peer.bytesAvailable() > 0,
+             "QXmpp's incoming S2S stream did not answer the opening; the accepted socket must be attached to its parser");
+    const QByteArray response = peer.readAll();
+    QVERIFY2(response.contains("<stream:stream") && response.contains("id=")
+                 && response.contains("<stream:features"),
+             qPrintable(QStringLiteral("the S2S peer returned an incomplete stream response: %1")
+                            .arg(QString::fromUtf8(response))));
+    QVERIFY2(response.contains("<starttls"),
+             qPrintable(QStringLiteral("the S2S peer did not advertise TLS: %1")
+                            .arg(QString::fromUtf8(response))));
+    peer.abort();
+    server.close();
+}
 
 void TestProviderXmpp::configurationRequiresCanonicalHomeTlsEndpointAndSecret()
 {

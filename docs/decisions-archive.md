@@ -3179,3 +3179,29 @@ untrusted peer rejection, actor/provider binding and trust revocation. The full
 and link outage is a T-706 replication gate, rather than a second T-705 service
 gate; that test needs two independently configured providers and verifies
 catch-up using the transport built here.
+
+## 2026-10-13 — T-703 patch QXmpp's accepted S2S socket
+
+The live S2S listener test exposed a dependency defect that prevented any
+cross-provider XMPP flow: QXmpp 1.16.3's `QXmppIncomingServerPrivate` discarded
+the accepted socket and constructed an unrelated `XmppSocket` from its QObject
+parent. The same defect remains in the inspected 1.18.0 source. A one-line
+downstream patch now attaches the accepted socket, with a pinned build helper
+and a Wave regression that fails against stock QXmpp and passes against the
+patched library. This keeps the accepted XMPP architecture and auth model while
+making the dependency behavior testable. It does not complete T-703: the
+two-provider dialback, discovery, presence and targeted invitation gate remains
+required.
+
+## 2026-10-13 — T-703 cross-provider XMPP gate completed
+
+The two-provider flow exposed a second QXmpp defect: its strict bare/full-JID
+comparison ignored a valid resource-qualified response to a request addressed
+to a bare service account. A second pinned patch accepts the response only when
+stripping its resource yields the exact requested bare JID; full-JID requests
+retain exact matching. `tst_provider_federation` then passed eight consecutive
+runs through S2S dialback, discovery, presence and targeted invitation
+delivery. Its intermittent teardown heap failure came from the test log buffer
+being destroyed before cleanup processed queued QXmpp logs; moving the buffer
+before the cleanup guard fixed that lifetime. T-703's acceptance gate now
+passes; T-704 live invalidation and T-706 replication recovery remain open.

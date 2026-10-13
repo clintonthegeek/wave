@@ -1,0 +1,10 @@
+diff --git a/src/server/QXmppIncomingServer.cpp b/src/server/QXmppIncomingServer.cpp
+index 19f9eb8..e437b8a 100644
+--- a/src/server/QXmppIncomingServer.cpp
++++ b/src/server/QXmppIncomingServer.cpp
+@@ -41,4 +41,4 @@
+     : q(qq),
+-      socket(qq)
++      socket(socket, qq)
+ {
+ }

@@ -1,6 +1,7 @@
 # Build output
 build/
 build-*/
+build-deps/
 Testing/
 compile_commands.json
 CMakeUserPresets.json

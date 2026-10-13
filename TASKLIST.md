@@ -828,15 +828,19 @@ reclamation or offline outgoing queue is claimed by this gate.
   Authenticated provider forwarding and home-issued event bytes/sequences are
   T-705; no relay route exists yet. Focused authority test, full dev CTest 17/17,
   release configure/build and `git diff --check` passed.
-- [~] **T-703 — XMPP identity, discovery, presence, invitations.**
+- [x] **T-703 — XMPP identity, discovery, presence, invitations.** **Done 2026-10-13.**
   *Done when:* two independently configured provider identities authenticate,
   discover the Wave service bound to the home domain, exchange advisory
   presence, and deliver a targeted invitation only after the home admission
   commits. Refusal, default-deny trust and revocation paths pass, and the notice
-  carries no title, history, event or credential. The T-703 plan records current
-  live evidence and the remaining cross-provider test gate, including resolving
-  bare-account disco routing. QXmpp 1.16.3-2 is installed; codec-only tests do
-  not pass the interoperability task.
+  carries no title, history, event or credential. `tst_provider_federation`
+  runs two independent QXmpp providers through S2S dialback, bare-account
+  service discovery, trusted presence and a bodyless targeted invitation;
+  eight consecutive runs passed. `tst_socket::aRemoteInvitationRequiresCurrentProviderTrust`
+  proves trust is checked before canonical admission, and the host emits the
+  notice only from the accepted-batch path. Pinned QXmpp patches fix accepted
+  S2S socket attachment and valid resource-qualified responses to bare-JID IQs;
+  see the T-703 plan and dependency builder.
 - [~] **T-704 — Invalidation notices.**
   A message carrying only conversation id and version. The receiver then asks for
   events after the version it holds. **No persistence or concurrency protocol is
