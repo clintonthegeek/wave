@@ -714,9 +714,20 @@ reclamation or offline outgoing queue is claimed by this gate.
   fresh window reopened without connecting and showed the accepted content plus
   the queued count. Full dev CTest passed 17/17 with loopback enabled; release
   configure/build and `git diff --check` passed.
-- [ ] **T-503 — Reconnect and merge.**
-  *Done when:* catch-up precedes upload where required by T-500, and two
-  independently edited clients converge after an outage and restart.
+- [x] **T-503 — Reconnect and merge.** **Done 2026-10-12.**
+  Reconnect authenticated clients automatically after a transient socket loss.
+  On every session, catch up the currently authorized accepted prefix before
+  retrying exact queued batches; serialize dependent batches per conversation
+  and stop that chain on an unresolved or terminal result. *Done when:*
+  catch-up precedes upload under ADRs 0016–0017, a cache mismatch never uploads, and
+  two independently edited real clients converge after an outage and process
+  restart with identical accepted history. Evidence: automatic reconnect
+  reauthenticates after host restart; the real two-client restart test proves
+  catch-up reached seq 4 before exact queued retry and both clients replay the
+  same five accepted event ids, hashes and payloads. A stale-cache mismatch
+  leaves the queued batch intact and host history unchanged. Full offscreen dev
+  CTest passed 17/17 with loopback enabled; release configure/build and
+  `git diff --check` passed. Implementation: [T-503 plan](docs/plans/2026-10-12-t503-reconnect-and-merge.md).
 - [ ] **T-505 — Interruption tests.**
   Kill the network mid-edit, reconnect, assert no lost writes. *Done when:*
   before/after fsync, between send/ack, rejection and revoked membership cases

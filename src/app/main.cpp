@@ -327,11 +327,13 @@ int main(int argc, char *argv[])
         // The cache fills from whatever transport it is given and does not know which. The
         // order matters: the source is attached *before* `catchUp`, so an event that arrives
         // during catch-up invalidates a listener that already exists.
-        cache.setSource(socket.get());
         transport = std::move(socket);
     }
 
-    Wave::QueuedWaveTransport queuedTransport(*transport, localState, Wave::Actor{actorAddress});
+    Wave::QueuedWaveTransport queuedTransport(*transport, localState,
+        Wave::Actor{actorAddress}, host.isEmpty() ? nullptr : &cache);
+    if (!host.isEmpty())
+        cache.setSource(&queuedTransport);
 
     Wave::StoreConversationSource source(store, &cache, &queuedTransport, localState);
     source.setActor(Wave::Actor{actorAddress});

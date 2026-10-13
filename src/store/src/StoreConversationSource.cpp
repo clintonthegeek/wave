@@ -454,6 +454,8 @@ StoreConversationSource::StoreConversationSource(EventStore &store,
     // incomplete — and §2's rule that gaps are normal means an ACL-filtered event looks
     // like a gap, so nothing downstream may assume it saw everything.
     if (m_transport) {
+        connect(m_transport, &WaveTransport::pendingWorkChanged,
+                this, &ConversationSource::pendingChangesChanged);
         connect(m_transport, &WaveTransport::batchResolved, this,
                 [this](const ConversationId &conversation, const QString &,
                        const QList<OperationOutcome> &outcomes) {

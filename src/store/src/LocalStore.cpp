@@ -809,6 +809,19 @@ std::optional<Failed> LocalStore::enqueueOutgoingBatch(const Actor &actor, const
 
 OutgoingBatchList LocalStore::retryableOutgoingBatches(const Actor &actor) const
 {
+    const OutgoingBatchList all = outgoingBatches(actor);
+    if (const auto *failure = std::get_if<Failed>(&all))
+        return *failure;
+    QList<StoredOutgoingBatch> batches;
+    for (const StoredOutgoingBatch &batch : std::get<QList<StoredOutgoingBatch>>(all)) {
+        if (batch.state == OutgoingBatchState::Pending || batch.state == OutgoingBatchState::InFlight)
+            batches.append(batch);
+    }
+    return batches;
+}
+
+OutgoingBatchList LocalStore::outgoingBatches(const Actor &actor) const
+{
     if (!m_open || actor.isNull()) {
         m_error = QStringLiteral("invalid outgoing queue read");
         return Failed{m_error, false};
@@ -816,7 +829,7 @@ OutgoingBatchList LocalStore::retryableOutgoingBatches(const Actor &actor) const
     QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
     query.prepare(QStringLiteral(
         "SELECT batch_id, conversation_id, operations, state, receipt FROM outgoing_batch "
-        "WHERE actor = ? AND state IN ('pending', 'in_flight') ORDER BY created_at, batch_id COLLATE BINARY"));
+        "WHERE actor = ? ORDER BY created_at, batch_id COLLATE BINARY"));
     query.addBindValue(actor.address);
     if (!query.exec()) {
         m_error = QStringLiteral("cannot read outgoing queue: %1").arg(query.lastError().text());
@@ -824,14 +837,28 @@ OutgoingBatchList LocalStore::retryableOutgoingBatches(const Actor &actor) const
     }
     QList<StoredOutgoingBatch> batches;
     while (query.next()) {
-        const auto decoded = decodeOperationList(query.value(2).toByteArray());
+        const QByteArray encodedOperations = query.value(2).toByteArray();
         const auto state = outgoingStateFromId(query.value(3).toString());
-        if (!decoded || !state || (*state != OutgoingBatchState::Pending && *state != OutgoingBatchState::InFlight)) {
+        const QByteArray encodedReceipt = query.value(4).toByteArray();
+        const bool applied = state && *state == OutgoingBatchState::Applied;
+        const auto decoded = applied && encodedOperations.isEmpty()
+            ? std::optional<QList<Operation>>{QList<Operation>{}}
+            : decodeOperationList(encodedOperations);
+        const auto outcomes = encodedReceipt.isEmpty()
+            ? std::optional<QList<OperationOutcome>>{QList<OperationOutcome>{}}
+            : decodeOutcomes(encodedReceipt);
+        const bool terminal = state && (*state == OutgoingBatchState::Applied
+                                         || *state == OutgoingBatchState::Rejected
+                                         || *state == OutgoingBatchState::Refused);
+        if (!decoded || !state || !outcomes
+            || (terminal && !applied && outcomes->size() != decoded->size())
+            || (applied && outcomes->isEmpty())
+            || (!terminal && !outcomes->isEmpty())) {
             m_error = QStringLiteral("stored outgoing batch is corrupt or has an invalid retry state");
             return Failed{m_error, false};
         }
         OperationBatch batch{ConversationId{query.value(1).toString()}, query.value(0).toString(), *decoded};
-        batches.append(StoredOutgoingBatch{actor, std::move(batch), *state, {}});
+        batches.append(StoredOutgoingBatch{actor, std::move(batch), *state, *outcomes});
     }
     m_error.clear();
     return batches;

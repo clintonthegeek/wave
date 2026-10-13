@@ -130,6 +130,11 @@ public:
                                  const QString &password,
                                  std::chrono::seconds lifetime);
 
+    /// Resolves a live bearer token and issues its replacement session without
+    /// requiring the password again.
+    std::optional<Session> renewSession(const QByteArray &token,
+                                        std::chrono::seconds lifetime);
+
     /// The user a bearer token belongs to, or nothing when the token is unknown,
     /// expired, or belongs to a user who has since been disabled.
     std::optional<Actor> actorForToken(const QByteArray &token) const;
@@ -159,6 +164,9 @@ private:
 
     /// 32 bytes from `QRandomGenerator`, which seeds itself from the OS.
     static QByteArray mintToken();
+
+    std::optional<Session> issueSession(const Actor &address,
+                                        std::chrono::seconds lifetime);
 
     QString m_directory;
     QString m_path;

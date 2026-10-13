@@ -102,6 +102,8 @@ Q_SIGNALS:
 
 private:
     void setState(ConnectionState state);
+    void beginConnect();
+    void scheduleReconnect();
     void onConnected();
     void onDisconnected();
     void onTextMessageReceived(const QString &message);
@@ -118,6 +120,9 @@ private:
     std::optional<int> m_negotiatedProtocolVersion;
     QWebSocket *m_socket = nullptr;
     ConnectionState m_state = ConnectionState::Offline;
+    QTimer m_reconnectTimer;
+    bool m_connectionDesired = false;
+    int m_reconnectAttempt = 0;
 
     /// Batches submitted and not yet answered. §7.2 needs the outcomes in submission order and
     /// §7.1 needs a repeated `batchId` to re-emit rather than re-apply, so the id is the key

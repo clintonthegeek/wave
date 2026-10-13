@@ -226,23 +226,21 @@ void SocketServer::handleHello(Peer &peer, const Wire::Hello &hello)
 
 void SocketServer::handleAuth(Peer &peer, const Wire::Auth &auth)
 {
-    const auto actor = m_users.actorForToken(auth.token);
-    if (!actor.has_value()) {
-        sendRefusal(peer, QStringLiteral("token rejected"));
-        return;
-    }
     const auto selected = selectProtocol(auth.offer);
     if (!selected.has_value()) {
         send(peer, Wire::UnsupportedVersionFrame{kSupportedProtocols});
         return;
     }
-    peer.actor = *actor;
+    const auto session = m_users.renewSession(auth.token, kSessionLifetime);
+    if (!session.has_value()) {
+        sendRefusal(peer, QStringLiteral("token rejected"));
+        return;
+    }
+    peer.actor = session->user;
     peer.protocolVersion = *selected;
-    // A reconnect gets a fresh token rather than the one it presented, so the expiry moves
-    // forward and a long-lived session can be renewed without re-sending a password.
-    const auto session = m_users.login(*actor, QString(), kSessionLifetime);
-    send(peer, Wire::Welcome{*actor, session.has_value() ? session->token : QByteArray(),
-                             session.has_value() ? session->expiresAt : 0,
+    // The validated bearer token gets a fresh expiry without asking the user to
+    // send the password again.
+    send(peer, Wire::Welcome{session->user, session->token, session->expiresAt,
                              selected, QStringLiteral("wdlt1")});
     announceMembership(peer);
 }

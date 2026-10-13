@@ -135,6 +135,7 @@ void tst_offline_window::reopenedWindowReadsAcceptedCacheAndReportsQueuedChanges
         client.window.openConversationIn(conversation);
         QCOMPARE(shownBodies(client.window), QStringList{QStringLiteral("Accepted before disconnect.")});
         QCOMPARE(client.transport.connectionState(), ConnectionState::Offline);
+        const Seq acceptedPrefix = client.store.committedSeq(conversation);
 
         auto *composer = client.window.conversationPane()->composer();
         composer->restoreText(QStringLiteral("Queued but not accepted."));
@@ -142,10 +143,13 @@ void tst_offline_window::reopenedWindowReadsAcceptedCacheAndReportsQueuedChanges
         QTRY_COMPARE_WITH_TIMEOUT(client.source.pendingOperationCount().value_or(-1), 1, 3000);
         QTRY_VERIFY_WITH_TIMEOUT(client.window.statusText().contains(
                                      QStringLiteral("1 change waiting to sync")), 3000);
-        QVERIFY2(!composer->errorText().isEmpty(),
-                 "an offline submission failed without telling the user it remains unsent");
-        QCOMPARE(composer->text(), QStringLiteral("Queued but not accepted."));
-        QCOMPARE(shownBodies(client.window), QStringList{QStringLiteral("Accepted before disconnect.")});
+        QVERIFY2(composer->errorText().isEmpty(),
+                 "a durably queued offline edit was reported as a submission failure");
+        QVERIFY2(composer->text().isEmpty(), "the queued contribution remained in the composer");
+        QCOMPARE(shownBodies(client.window),
+                 (QStringList{QStringLiteral("Accepted before disconnect."),
+                              QStringLiteral("Queued but not accepted.")}));
+        QCOMPARE(client.store.committedSeq(conversation), acceptedPrefix);
         QCOMPARE(client.transport.connectionState(), ConnectionState::Offline);
     }
 

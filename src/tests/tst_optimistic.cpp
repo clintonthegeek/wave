@@ -33,6 +33,7 @@
 #include "wave/LocalStore.h"
 #include "wave/LocalTransport.h"
 #include "wave/LogCache.h"
+#include "wave/QueuedWaveTransport.h"
 #include "wave/StoreConversationSource.h"
 #include "wave/shell/ShellWindow.h"
 #include "wave/server/SocketServer.h"
@@ -156,8 +157,9 @@ struct Client
         , local(directory)
         , cache(store)
         , transport(QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(port)))
-        , source(store, &cache, &transport, local)
-        , writer(&transport)
+        , queuedTransport(transport, local, actor, &cache)
+        , source(store, &cache, &queuedTransport, local)
+        , writer(&queuedTransport)
         , window(&source, &writer)
     {
         // `LocalStore::open` will not create its directory, and a client that silently fails to
@@ -184,7 +186,7 @@ struct Client
         }
         openProblem = problem;
 
-        cache.setSource(&transport);
+        cache.setSource(&queuedTransport);
         transport.setCredentials(actor, password);
         writer.setActor(actor);
         writer.setTextUpdateFactory([this](const ConversationId &conversation,
@@ -195,7 +197,7 @@ struct Client
         source.setActor(actor);
         window.setLocalActor(actor);
         window.setConversationHost(Host{QStringLiteral("waves.local")});
-        window.setAuthorityStatusSource(&transport, AuthorityLocation::Server);
+        window.setAuthorityStatusSource(&queuedTransport, AuthorityLocation::Server);
     }
 
     /// Connects and shows. Returns false when the client never reached `Online`, which every test
@@ -229,6 +231,7 @@ struct Client
     LocalStore local;
     LogCache cache;
     Wire::WebSocketTransport transport;
+    QueuedWaveTransport queuedTransport;
     StoreConversationSource source;
     ConversationWriter writer;
     MainWindow window;
@@ -256,8 +259,9 @@ private Q_SLOTS:
     void concurrentTextEditsThroughTwoWindowsSurviveEitherArrivalOrder();
     void aClientWithNoCacheCatchesUpFromTheHostOnReconnect();
     void aClientWithAnEmptyCacheLearnsTheConversationFromTheHost();
+    void aQueuedOfflineEditCatchesUpBeforeRetryAfterRestart();
     void aFreshClientCanCreateAConversationAndAdmitASecondClient();
-    void anOfflineClientWithdrawsRatherThanLeavingAParagraphOnScreen();
+    void anOfflineClientKeepsDurableOptimismUntilReconnect();
     void aStaleCacheIsRefusedRatherThanPatchedOver();
     void aTamperedEventIsRefusedAndTheCacheKeepsWhatItHad();
 
@@ -730,8 +734,8 @@ void tst_optimistic::aRemoteDraftIsVisibleInTwoRealWindowsWithoutAnEvent()
     QVERIFY2(fresh.window.grab().save(QDir::temp().filePath(QStringLiteral("wave-t304-fresh.png"))),
              "could not capture the fresh client's committed-only window");
 
-    // A lost link cannot turn a pause into a silently accepted edit. Keep the
-    // person's text in the editor and leave the canonical host log untouched.
+    // A lost link commits the edit to the durable local queue. Keep its local
+    // editor state visible and leave the canonical host log untouched.
     clinton.window.conversationPane()->beginEditing(block);
     clintonEditor = clinton.window.conversationPane()->body()->findChild<QPlainTextEdit *>(
         QStringLiteral("blockEditor"));
@@ -741,11 +745,10 @@ void tst_optimistic::aRemoteDraftIsVisibleInTwoRealWindowsWithoutAnEvent()
     clinton.transport.disconnectFromHost();
     QVERIFY2(waitFor([&] { return clinton.transport.isOffline(); }),
              "the transport did not report the deliberately disconnected link");
-    QVERIFY2(waitFor([&] {
-                 return clinton.window.conversationPane()->composer()->errorText()
-                     .contains(QStringLiteral("not been saved"));
-             }),
-             "an offline pause failed without telling the editor that it was unsaved");
+    QVERIFY2(waitFor([&] { return clinton.source.pendingOperationCount().value_or(-1) == 1; }),
+             "the offline pause did not commit its operation to the durable queue");
+    QVERIFY2(clinton.window.conversationPane()->composer()->errorText().isEmpty(),
+             "a durably queued pause was reported as unsaved");
     QCOMPARE(clinton.window.conversationPane()->body()->editingText(),
              QStringLiteral("unsaved offline words"));
     QCOMPARE(m_hostStore->eventsAfter(wave, NoSeq).size(), eventsBefore + 2);
@@ -1004,6 +1007,128 @@ void tst_optimistic::aClientWithAnEmptyCacheLearnsTheConversationFromTheHost()
              QStringList{QStringLiteral("Written before this client existed.")});
 }
 
+void tst_optimistic::aQueuedOfflineEditCatchesUpBeforeRetryAfterRestart()
+{
+    const auto made = makeWave(QStringLiteral("Reconnect and merge"));
+    QVERIFY2(made.has_value(), "the host could not create the reconnect fixture conversation");
+    const ConversationId wave = *made;
+    admitSam(wave);
+    const auto block = hostWriter()->appendToRoot(wave, QStringLiteral("shared 🧭"));
+    QVERIFY2(block.has_value(), "the host could not seed the shared paragraph");
+
+    const QString clientDirectory = QDir(m_dir.path()).filePath(QStringLiteral("reconnect-client"));
+    const QString offlineText = QStringLiteral("shared 🧭 - clinton contribution");
+    const QString remoteText = QStringLiteral("shared 🧭 - sam contribution");
+    QString queuedBatchId;
+    QByteArray queuedPayload;
+    const Seq commonPrefix = m_hostStore->committedSeq(wave);
+    QCOMPARE(commonPrefix, Seq{3});
+
+    Client remote(QDir(m_dir.path()).filePath(QStringLiteral("reconnect-remote")), kSam,
+                  kSamPassword, m_port);
+    QVERIFY2(remote.openedCleanly(), qPrintable(remote.openProblem));
+    QVERIFY2(remote.comeOnline(), "the remote editor did not connect");
+    remote.cache.watch(wave);
+    QVERIFY2(waitFor([&] { return remote.store.committedSeq(wave) == commonPrefix; }),
+             "the remote client did not catch up to the accepted prefix");
+    remote.window.openConversationIn(wave);
+
+    {
+        Client offline(clientDirectory, kClinton, kClintonPassword, m_port);
+        QVERIFY2(offline.openedCleanly(), qPrintable(offline.openProblem));
+        QVERIFY2(offline.comeOnline(), "the offline-edit client did not connect");
+        offline.cache.watch(wave);
+        QVERIFY2(waitFor([&] { return offline.store.committedSeq(wave) == commonPrefix; }),
+                 "the offline-edit client did not catch up to the accepted prefix");
+        offline.window.openConversationIn(wave);
+        remote.window.openConversationIn(wave);
+        QVERIFY2(waitFor([&] { return offline.shownBodies().size() == 1
+                                      && remote.shownBodies().size() == 1; }),
+                 "both windows did not show the accepted paragraph");
+
+        offline.transport.disconnectFromHost();
+        QVERIFY2(waitFor([&] { return offline.transport.isOffline(); }),
+                 "the offline-edit client did not enter the disconnected state");
+        offline.window.conversationPane()->beginEditing(*block);
+        offline.window.conversationPane()->commitEdit(*block, offlineText);
+        QVERIFY2(waitFor([&] { return offline.source.pendingOperationCount().value_or(-1) == 1; }),
+                 "the offline edit was not durably queued");
+
+        const OutgoingBatchList pending = offline.local.retryableOutgoingBatches(kClinton);
+        QVERIFY2(std::holds_alternative<QList<StoredOutgoingBatch>>(pending),
+                 "the queued batch could not be read before process restart");
+        const auto &batches = std::get<QList<StoredOutgoingBatch>>(pending);
+        QCOMPARE(batches.size(), 1);
+        queuedBatchId = batches.first().batch.batchId;
+        QCOMPARE(batches.first().batch.operations.size(), 1);
+        QVERIFY2(std::holds_alternative<ApplyDelta>(batches.first().batch.operations.first()),
+                 "the offline text edit was not stored as a durable document delta");
+        queuedPayload = Canonical::payloadBytes(batches.first().batch.operations.first());
+
+        remote.window.conversationPane()->beginEditing(*block);
+        remote.window.conversationPane()->commitEdit(*block, remoteText);
+        QVERIFY2(waitFor([&] { return m_hostStore->committedSeq(wave) == Seq{4}; }),
+                 "the online client's edit did not reach the host during the outage");
+        QCOMPARE(offline.store.committedSeq(wave), commonPrefix);
+    }
+
+    Client resumed(clientDirectory, kClinton, kClintonPassword, m_port);
+    QVERIFY2(resumed.openedCleanly(), qPrintable(resumed.openProblem));
+    Seq acceptedAtRetry = NoSeq;
+    QObject guard;
+    connect(&resumed.queuedTransport, &WaveTransport::pendingWorkChanged, &guard, [&] {
+        const OutgoingBatchList all = resumed.local.outgoingBatches(kClinton);
+        if (!std::holds_alternative<QList<StoredOutgoingBatch>>(all))
+            return;
+        for (const StoredOutgoingBatch &stored : std::get<QList<StoredOutgoingBatch>>(all)) {
+            if (stored.batch.batchId == queuedBatchId
+                && stored.state == OutgoingBatchState::InFlight)
+                acceptedAtRetry = resumed.store.committedSeq(wave);
+        }
+    });
+    QVERIFY2(resumed.comeOnline(), "the restarted client did not reconnect to the host");
+    QVERIFY2(waitFor([&] { return m_hostStore->committedSeq(wave) == Seq{5}; }),
+             "the host did not accept the persisted offline edit after catch-up");
+    QVERIFY2(waitFor([&] { return resumed.source.pendingOperationCount().value_or(-1) == 0; }),
+             "the accepted receipt did not settle the durable queue after restart");
+    QCOMPARE(acceptedAtRetry, Seq{4});
+
+    const QList<Event> hostEvents = m_hostStore->eventsAfter(wave, NoSeq);
+    const QList<Event> resumedEvents = resumed.store.eventsAfter(wave, NoSeq);
+    QCOMPARE(resumedEvents.size(), hostEvents.size());
+    for (qsizetype i = 0; i < hostEvents.size(); ++i) {
+        QCOMPARE(resumedEvents.at(i).id, hostEvents.at(i).id);
+        QCOMPARE(resumedEvents.at(i).seq, hostEvents.at(i).seq);
+        QCOMPARE(resumedEvents.at(i).prevHash, hostEvents.at(i).prevHash);
+        QCOMPARE(resumedEvents.at(i).historyHash, hostEvents.at(i).historyHash);
+        QCOMPARE(Canonical::payloadBytes(resumedEvents.at(i).operation),
+                 Canonical::payloadBytes(hostEvents.at(i).operation));
+    }
+    QCOMPARE(hostEvents.size(), 5);
+    QCOMPARE(hostEvents.last().actor, kClinton);
+    QCOMPARE(Canonical::payloadBytes(hostEvents.last().operation), queuedPayload);
+    QVERIFY2(waitFor([&] { return remote.store.committedSeq(wave) == Seq{5}; }),
+             "the other real client did not receive the retried edit");
+    remote.window.openConversationIn(wave);
+    QVERIFY2(waitFor([&] {
+                 const auto view = remote.source.conversation(wave);
+                 return view.has_value() && resumed.source.conversation(wave).has_value()
+                     && view->threads.first().blocks.first().body
+                         == resumed.source.conversation(wave)->threads.first().blocks.first().body;
+             }),
+             "the online and restarted windows did not converge on the same merged body");
+
+    const OutgoingBatchList settled = resumed.local.outgoingBatches(kClinton);
+    QVERIFY(std::holds_alternative<QList<StoredOutgoingBatch>>(settled));
+    const auto &settledBatches = std::get<QList<StoredOutgoingBatch>>(settled);
+    const auto it = std::find_if(settledBatches.cbegin(), settledBatches.cend(),
+                                 [&](const StoredOutgoingBatch &item) {
+                                     return item.batch.batchId == queuedBatchId;
+                                 });
+    QVERIFY(it != settledBatches.cend());
+    QCOMPARE(it->state, OutgoingBatchState::Applied);
+}
+
 void tst_optimistic::aFreshClientCanCreateAConversationAndAdmitASecondClient()
 {
     const Actor firstTimeActor{QStringLiteral("firsttime@waves.local")};
@@ -1074,7 +1199,7 @@ void tst_optimistic::aFreshClientCanCreateAConversationAndAdmitASecondClient()
     QCOMPARE(visibleToSam->title, QStringLiteral("Created from the empty client"));
 }
 
-void tst_optimistic::anOfflineClientWithdrawsRatherThanLeavingAParagraphOnScreen()
+void tst_optimistic::anOfflineClientKeepsDurableOptimismUntilReconnect()
 {
     const std::optional<ConversationId> made = makeWave(QStringLiteral("Offline"));
     QVERIFY2(made.has_value(),
@@ -1091,8 +1216,8 @@ void tst_optimistic::anOfflineClientWithdrawsRatherThanLeavingAParagraphOnScreen
     QVERIFY(waitFor([&] { return !client.source.conversations().isEmpty(); }));
     client.window.openConversationIn(wave);
 
-    // The socket dies. §7.1's "must not silently drop": every batch in flight is answered, so the
-    // pane has something to withdraw rather than a paragraph that will never resolve.
+    // An explicit disconnect stops automatic reconnect. The durable decorator
+    // keeps the optimistic contribution pending instead of withdrawing it.
     client.transport.disconnectFromHost();
     QVERIFY(waitFor([&] { return client.transport.isOffline(); }));
 
@@ -1100,16 +1225,17 @@ void tst_optimistic::anOfflineClientWithdrawsRatherThanLeavingAParagraphOnScreen
     client.window.conversationPane()->composer()->restoreText(QStringLiteral("Into the void."));
     client.window.conversationPane()->composer()->requestSend();
 
-    QVERIFY2(waitFor([&] { return client.window.conversationPane()->pendingCount() == 0; }),
-             "a paragraph typed while offline is still on screen: the user is looking at content "
-             "the log never heard about and will never hear about");
-    QVERIFY2(client.shownBodies().isEmpty(),
-             qPrintable(QStringLiteral("after an offline send the pane shows [%1]; nothing was "
-                                       "committed, so nothing should be there")
-                            .arg(client.shownBodies().join(QStringLiteral(", ")))));
-    QVERIFY2(!client.window.conversationPane()->composer()->errorText().isEmpty(),
-             "the withdrawal happened silently, so the user typed a paragraph and was told "
-             "nothing at all");
+    QVERIFY2(waitFor([&] { return client.source.pendingOperationCount().value_or(-1) == 1; }),
+             "the offline edit did not reach the durable outgoing queue");
+    QCOMPARE(client.window.conversationPane()->pendingCount(), 1);
+    QCOMPARE(client.shownBodies(),
+             (QStringList{QStringLiteral("Into the void.")}));
+    QVERIFY2(client.window.conversationPane()->composer()->errorText().isEmpty(),
+             "a durably queued edit was reported as a terminal submission failure");
+    const auto accepted = client.source.conversation(wave);
+    QVERIFY(accepted.has_value());
+    QVERIFY2(accepted->threads.isEmpty(),
+             "the pending contribution leaked into the accepted read model");
     QCOMPARE(m_hostStore->committedSeq(wave), hostBefore);
 }
 
@@ -1136,6 +1262,10 @@ void tst_optimistic::aStaleCacheIsRefusedRatherThanPatchedOver()
                  "the first run never caught up, so there is no cache to fork");
         client.transport.disconnectFromHost();
         QVERIFY(waitFor([&] { return client.transport.isOffline(); }));
+        QVERIFY2(client.writer.appendToRoot(wave, QStringLiteral("Must wait for a verified prefix.")).has_value(),
+                 "the disconnected client could not create its queued operation");
+        QVERIFY2(waitFor([&] { return client.source.pendingOperationCount().value_or(-1) == 1; }),
+                 "the offline operation was not durably stored before the cache was forked");
     }
 
     // While it was away, the host's history was *rewritten*. Not a mistake a well-behaved server
@@ -1316,6 +1446,8 @@ void tst_optimistic::aStaleCacheIsRefusedRatherThanPatchedOver()
                                        "subscription must each be told the histories disagree")
                             .arg(mismatches)));
     QCOMPARE(refusals, 0);
+    QCOMPARE(client.source.pendingOperationCount().value_or(-1), 1);
+    QCOMPARE(m_hostStore->committedSeq(wave), Seq{3});
 
     // And nothing was taken on trust from it. The forged event is still exactly where it was,
     // because "refused" has to mean the cache did not advance — and it is *still* the forged one,

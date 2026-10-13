@@ -53,6 +53,7 @@ private Q_SLOTS:
     void cleanupTestCase();
 
     void aClientThatLogsInComesOnline();
+    void aConnectedClientReconnectsAfterTheHostRestarts();
     void protocolNegotiationSelectsV2AndRejectsIncompleteOffers();
     void aWrongPasswordIsRefusedWithNothingToGoOn();
     void aFrameBeforeALoginIsRefused();
@@ -218,6 +219,51 @@ void TestSocket::aClientThatLogsInComesOnline()
     // `isOffline` must agree with `connectionState`; here they do, by construction, and the
     // assertion is that nothing else can be introduced that makes them disagree.
     QCOMPARE(transport->isOffline(), transport->connectionState() != ConnectionState::Online);
+}
+
+void TestSocket::aConnectedClientReconnectsAfterTheHostRestarts()
+{
+    const Actor actor{QStringLiteral("sam@waves.local")};
+    Wire::WebSocketTransport *reconnecting = loggedIn(actor, QStringLiteral("sam-password"));
+    QVERIFY2(waitFor([&] { return reconnecting->connectionState() == ConnectionState::Online; }),
+             "the reconnect test client did not establish its initial session");
+    QVERIFY2(!reconnecting->token().isEmpty(), "the host did not issue a session token");
+    reconnecting->setCredentials(actor, QString());
+
+    // Other test transports are intentionally stopped so only this client
+    // participates in the host restart below.
+    for (Wire::WebSocketTransport *transport : m_transports) {
+        if (transport != reconnecting)
+            transport->disconnectFromHost();
+    }
+    QVERIFY2(waitFor([&] {
+                 return std::all_of(m_transports.cbegin(), m_transports.cend(),
+                                    [reconnecting](const auto *transport) {
+                                        return transport == reconnecting || transport->isOffline();
+                                    });
+             }),
+             "older socket fixtures did not stop before replacing their host");
+
+    delete m_server;
+    m_server = nullptr;
+    QVERIFY2(waitFor([&] { return reconnecting->isOffline(); }),
+             "destroying the host did not interrupt the established session");
+
+    auto *replacement = new Server::SocketServer(*m_store, *m_users, *m_transport);
+    quint16 replacementPort = 0;
+    const auto failure = replacement->listen(m_port, &replacementPort);
+    if (failure) {
+        delete replacement;
+        QFAIL(qPrintable(QStringLiteral("the replacement host could not bind the original port: %1")
+                             .arg(failure->reason)));
+    }
+    m_server = replacement;
+    QCOMPARE(replacementPort, m_port);
+
+    QVERIFY2(waitFor([&] { return reconnecting->connectionState() == ConnectionState::Online; }, 6000),
+             "the transport did not reconnect with its retained session token after the host returned");
+    QVERIFY2(!reconnecting->token().isEmpty(),
+             "the automatically restored session did not retain a usable token");
 }
 
 void TestSocket::protocolNegotiationSelectsV2AndRejectsIncompleteOffers()

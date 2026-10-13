@@ -7,6 +7,8 @@
 #include <QDateTime>
 #include <QWebSocket>
 
+#include <algorithm>
+
 namespace Wave::Wire
 {
 
@@ -29,6 +31,8 @@ WebSocketTransport::WebSocketTransport(QUrl url, QObject *parent)
             &WebSocketTransport::onTextMessageReceived);
     m_draftTimer.setSingleShot(true);
     connect(&m_draftTimer, &QTimer::timeout, this, &WebSocketTransport::flushDrafts);
+    m_reconnectTimer.setSingleShot(true);
+    connect(&m_reconnectTimer, &QTimer::timeout, this, &WebSocketTransport::beginConnect);
 }
 
 WebSocketTransport::~WebSocketTransport() = default;
@@ -41,7 +45,17 @@ void WebSocketTransport::setCredentials(const Actor &actor, const QString &passw
 
 void WebSocketTransport::connectToHost()
 {
+    m_connectionDesired = true;
+    m_reconnectTimer.stop();
     if (m_state == ConnectionState::Connecting || m_state == ConnectionState::Online)
+        return;
+    beginConnect();
+}
+
+void WebSocketTransport::beginConnect()
+{
+    if (!m_connectionDesired || m_state == ConnectionState::Connecting
+        || m_state == ConnectionState::Online)
         return;
     m_negotiatedProtocolVersion.reset();
     // Refused rather than attempted. A `wss://` endpoint would need a TLS configuration this
@@ -57,7 +71,19 @@ void WebSocketTransport::connectToHost()
 
 void WebSocketTransport::disconnectFromHost()
 {
+    m_connectionDesired = false;
+    m_reconnectTimer.stop();
     m_socket->close();
+}
+
+void WebSocketTransport::scheduleReconnect()
+{
+    if (!m_connectionDesired || m_reconnectTimer.isActive())
+        return;
+    const int exponent = std::min(m_reconnectAttempt, 6);
+    const int delayMs = std::min(30'000, 500 * (1 << exponent));
+    ++m_reconnectAttempt;
+    m_reconnectTimer.start(delayMs);
 }
 
 void WebSocketTransport::setState(ConnectionState state)
@@ -97,6 +123,7 @@ void WebSocketTransport::onDisconnected()
     for (const OperationBatch &batch : orphaned) {
         resolveAsFailed(batch, QStringLiteral("the connection closed before the batch was answered"));
     }
+    scheduleReconnect();
 }
 
 void WebSocketTransport::send(const Frame &frame)
@@ -220,17 +247,20 @@ void WebSocketTransport::onTextMessageReceived(const QString &message)
 
     if (const auto *welcome = std::get_if<Welcome>(&*decoded)) {
         if (welcome->protocolVersion != 2 || welcome->documentAdapter != QStringLiteral("wdlt1")) {
+            m_connectionDesired = false;
             setState(ConnectionState::Offline);
             m_socket->close();
             return;
         }
         m_negotiatedProtocolVersion = welcome->protocolVersion;
         m_token = welcome->token;
+        m_reconnectAttempt = 0;
         setState(ConnectionState::Online);
         return;
     }
 
     if (const auto *unsupported = std::get_if<UnsupportedVersionFrame>(&*decoded)) {
+        m_connectionDesired = false;
         Q_EMIT protocolNegotiationFailed(unsupported->supportedProtocols);
         setState(ConnectionState::Offline);
         m_socket->close();
@@ -247,6 +277,7 @@ void WebSocketTransport::onTextMessageReceived(const QString &message)
         // token and went nowhere, and `hasToken()` answered true to a caller deciding whether
         // it could reconnect.
         m_token.clear();
+        m_connectionDesired = false;
         setState(ConnectionState::Offline);
         return;
     }

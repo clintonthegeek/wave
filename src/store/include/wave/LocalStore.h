@@ -156,6 +156,9 @@ public:
     std::optional<Failed> enqueueOutgoingBatch(const Actor &actor, const OperationBatch &batch);
     /// Returns pending/in-flight batches in local creation order for retry.
     OutgoingBatchList retryableOutgoingBatches(const Actor &actor) const;
+    /// Returns all batch states in creation order so the sender can enforce
+    /// that terminal work blocks later dependent batches after a restart.
+    OutgoingBatchList outgoingBatches(const Actor &actor) const;
     /// Counts queued operations without exposing their contents to the shell.
     PendingOutgoingCount pendingOutgoingOperationCount(const Actor &actor) const;
     /// Marks a batch in flight, or records its final receipt idempotently.

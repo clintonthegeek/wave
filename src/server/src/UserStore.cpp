@@ -316,6 +316,24 @@ std::optional<Session> UserStore::login(const Actor &address,
         return std::nullopt;
     }
 
+    return issueSession(address, lifetime);
+}
+
+std::optional<Session> UserStore::renewSession(const QByteArray &token,
+                                               std::chrono::seconds lifetime)
+{
+    const std::optional<Actor> actor = actorForToken(token);
+    if (!actor.has_value()) {
+        m_lastError = QStringLiteral("refused: those credentials do not open a session");
+        return std::nullopt;
+    }
+    return issueSession(*actor, lifetime);
+}
+
+std::optional<Session> UserStore::issueSession(const Actor &address,
+                                               std::chrono::seconds lifetime)
+{
+
     // A session that expires at or before it is created is not a session. Treated as a
     // caller error rather than a silent no-op, because "logged in" with a token that
     // is already dead is the hardest kind of failure to diagnose later.

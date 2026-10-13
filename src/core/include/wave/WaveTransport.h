@@ -192,6 +192,10 @@ Q_SIGNALS:
                        const QString &batchId,
                        const QList<OperationOutcome> &outcomes);
 
+    /// A local durable transport queue changed state. This carries no operation
+    /// content; readers use it to refresh pending-work status.
+    void pendingWorkChanged();
+
     /// Events after `fromSeq` through `toSeq`, plus the hash at `toSeq` so the
     /// caller can quote it on its next request (§9.1).
     void operationsDelivered(const ConversationId &conversation,

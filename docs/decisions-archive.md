@@ -3016,3 +3016,21 @@ durable queue. After closing it, a fresh window opens with its own disconnected
 transport and reconstructs the accepted view while reporting the retained queue.
 The complete dev suite passed 17/17, including loopback integration; the release
 configure/build and diff check passed. T-503 now owns catch-up and ordered retry.
+
+## 2026-10-12 — T-503: reconnect and merge durable edits
+
+The queue decorator now owns the reconnect sender below `WaveTransport`: it
+reconnects only when the WebSocket connection was explicitly started, waits for
+current membership and a verified cache catch-up barrier, and retries immutable
+batches in creation order with one in flight per conversation. Retryable and
+history-mismatch outcomes stop that conversation's sender until a new successful
+catch-up; terminal batches remain durable and prevent dependent edits from
+leapfrogging. A token renewal path was needed because automatic reconnect cannot
+prompt for a password; unsupported protocol offers are rejected before renewal.
+
+The stage-5 integration fixture proves an offline edit is stored, survives
+process restart, catches up the other client's accepted edit before retry, and
+converges to identical accepted history on both clients. A stale-cache fixture
+proves mismatch never uploads. Full dev CTest passed 17/17 with loopback enabled,
+release configure/build passed, and `git diff --check` passed. Systematic crash,
+send/ack, rejection and revocation points remain T-505's gate.

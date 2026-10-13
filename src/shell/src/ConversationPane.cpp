@@ -1375,6 +1375,14 @@ void ConversationPane::renderBody()
     // A reply is not a pending paragraph: it joins as its own anchored thread below.
     const QList<PendingContribution> pending = m_pending.value(m_view->id.value);
     if (!pending.isEmpty()) {
+        const auto hasRoot = std::any_of(threads.cbegin(), threads.cend(), [](const ThreadSummary &thread) {
+            return !thread.anchorBlock.has_value();
+        });
+        if (!hasRoot) {
+            ThreadSummary root;
+            root.id = ThreadId{QStringLiteral("root")};
+            threads.append(root);
+        }
         for (ThreadSummary &thread : threads) {
             if (thread.anchorBlock.has_value())
                 continue;
