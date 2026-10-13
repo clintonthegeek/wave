@@ -6,6 +6,7 @@
 
 #include <QDateTime>
 #include <QRegularExpression>
+#include <QUuid>
 #include <QWebSocket>
 
 #include <algorithm>
@@ -133,6 +134,11 @@ void WebSocketTransport::onDisconnected()
     if (m_downloadCallback) {
         auto callback = std::move(m_downloadCallback);
         callback(std::nullopt, QStringLiteral("connection closed during attachment download"));
+    }
+    const auto searchCallbacks = std::exchange(m_searchCallbacks, {});
+    for (const auto &callback : searchCallbacks) {
+        if (callback)
+            callback(std::nullopt, QStringLiteral("connection closed during search"));
     }
     m_transferState = TransferState::None;
     m_uploadReference.reset();
@@ -262,6 +268,25 @@ void WebSocketTransport::downloadAttachment(const ConversationId &conversation,
     m_downloadCallback = std::move(callback);
     m_requestedDownloadDigest = digest;
     send(DownloadAttachment{conversation, digest});
+}
+
+void WebSocketTransport::search(const SearchRequest &request,
+                                ConversationSearch::Callback callback)
+{
+    if (!callback)
+        return;
+    if (isOffline() || (m_negotiatedProtocolVersion != 2 && m_negotiatedProtocolVersion != 3)) {
+        callback(std::nullopt, QStringLiteral("search is unavailable in this session"));
+        return;
+    }
+    if (searchUnicodeScalarCount(request.query) > 256 || request.query.trimmed().isEmpty()
+        || request.limit < 1 || request.limit > 100 || request.cursor.size() > 64) {
+        callback(std::nullopt, QStringLiteral("search request is invalid"));
+        return;
+    }
+    const QString requestId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    m_searchCallbacks.insert(requestId, std::move(callback));
+    send(SearchRequestFrame{requestId, request});
 }
 
 void WebSocketTransport::flushDrafts()
@@ -444,6 +469,22 @@ void WebSocketTransport::onTextMessageReceived(const QString &message)
         }
         m_downloadReference = download->reference;
         m_transferState = TransferState::DownloadBytes;
+        return;
+    }
+    if (const auto *search = std::get_if<SearchResultsFrame>(&*decoded)) {
+        const auto callback = m_searchCallbacks.take(search->requestId);
+        if (!callback) {
+            m_socket->close();
+            return;
+        }
+        if (search->status == SearchStatus::Ok)
+            callback(search->page, {});
+        else if (search->status == SearchStatus::StaleCursor)
+            callback(std::nullopt, QStringLiteral("search cursor is stale"));
+        else if (search->status == SearchStatus::InvalidRequest)
+            callback(std::nullopt, QStringLiteral("search request is invalid"));
+        else
+            callback(std::nullopt, QStringLiteral("search is unavailable"));
         return;
     }
 }

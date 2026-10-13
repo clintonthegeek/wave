@@ -88,8 +88,9 @@ run as proof of a window nobody drove.
 ## Rules that are not negotiable
 
 **The interfaces are the product.** `WaveTransport`, `Document`,
-`FederationAdapter` (T-003), `ConversationSource` (T-101, ADR 0007), and
-`AttachmentTransfer` (T-801, ADR 0021) are what
+`FederationAdapter` (T-003), `ConversationSource` (T-101, ADR 0007),
+`AttachmentTransfer` (T-801, ADR 0021), and `ConversationSearch` (T-802,
+ADR 0022) are what
 let hard subsystems be swapped underneath. If your change requires the
 conversation model to know what transport, engine or store it is talking to,
 **the boundary is wrong — fix the boundary.** Do not work around it.
@@ -183,9 +184,10 @@ a guard, not a test with a tolerance.
 Established by T-005 and T-003. They go here and nowhere else.
 
 - C++20, Qt 6.11, KDE Frameworks 6, CMake presets `dev` and `release`
-- Targets: `wavecore` (aliases `Wave::Core`) holds the five seams and links
+- Targets: `wavecore` (aliases `Wave::Core`) holds the six seams and links
   `Qt6::Core` **only** — no database, no widgets. `wavestore` (`Wave::Store`) holds
-  the event log and links `Wave::Core` + `Qt6::Sql`. `waveshell` (`Wave::Shell`)
+  the event log and links `Wave::Core` + `Qt6::Sql` + `ICU::uc` for full Unicode
+  search folding (ADR 0023). `waveshell` (`Wave::Shell`)
   holds the window and the three panes, links `Wave::Core` + `Qt6::Widgets`, and
   **must not** link `Wave::Store` — if it needs to, the read boundary is wrong.
   The dependency runs one way only, and the header boundary is guarded by

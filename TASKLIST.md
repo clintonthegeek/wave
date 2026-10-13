@@ -891,9 +891,13 @@ reclamation or offline outgoing queue is claimed by this gate.
   tests cover remote transfer and revocation. All 21 dev CTest targets and the
   release build pass. The implementation is recorded in the [T-801 plan](docs/plans/2026-10-13-t801-attachments.md)
   and [ADR 0021](docs/adr/0021-attachment-transfer-seam.md).
-- [ ] **T-802 — Search over reconstructed state and event history.**
+- [x] **T-802 — Search over reconstructed state and event history.**
   *Done when:* rebuilt index results agree with accepted history and respect
-  the same visibility boundary as conversation reads.
+  the same visibility boundary as conversation reads. The implementation path
+  is in the [T-802 plan](docs/plans/2026-10-13-t802-search.md), with the separate
+  read seam bound by [ADR 0022](docs/adr/0022-conversation-search-seam.md).
+  Done 2026-10-13: `tst_search` covers restart, replica catch-up, and revocation
+  at the page disclosure boundary; shell and authenticated socket searches pass.
 - [ ] **T-803 — Robots as authorised participants.**
   *Done when:* a robot's accepted events are attributed and authorized by the
   host under explicit credentials and scopes.

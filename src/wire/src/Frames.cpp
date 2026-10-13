@@ -42,6 +42,8 @@ QString typeId(FrameType type)
         return QStringLiteral("attachment_upload");
     case FrameType::DownloadAttachment:
         return QStringLiteral("attachment_download_request");
+    case FrameType::Search:
+        return QStringLiteral("search");
     case FrameType::Welcome:
         return QStringLiteral("welcome");
     case FrameType::UnsupportedVersion:
@@ -66,8 +68,86 @@ QString typeId(FrameType type)
         return QStringLiteral("attachment_uploaded");
     case FrameType::AttachmentDownload:
         return QStringLiteral("attachment_download");
+    case FrameType::SearchResults:
+        return QStringLiteral("search_results");
     }
     return QString();
+}
+
+QString searchScopeId(SearchScope scope)
+{
+    switch (scope) {
+    case SearchScope::Current: return QStringLiteral("current");
+    case SearchScope::History: return QStringLiteral("history");
+    case SearchScope::Both: return QStringLiteral("both");
+    }
+    return {};
+}
+
+std::optional<SearchScope> searchScopeFromId(const QString &id)
+{
+    if (id == QLatin1String("current")) return SearchScope::Current;
+    if (id == QLatin1String("history")) return SearchScope::History;
+    if (id == QLatin1String("both")) return SearchScope::Both;
+    return std::nullopt;
+}
+
+QString searchSourceId(SearchSource source)
+{
+    return source == SearchSource::Current ? QStringLiteral("current")
+                                           : QStringLiteral("history");
+}
+
+std::optional<SearchSource> searchSourceFromId(const QString &id)
+{
+    if (id == QLatin1String("current")) return SearchSource::Current;
+    if (id == QLatin1String("history")) return SearchSource::History;
+    return std::nullopt;
+}
+
+QString searchFieldId(SearchField field)
+{
+    switch (field) {
+    case SearchField::Title: return QStringLiteral("title");
+    case SearchField::Body: return QStringLiteral("body");
+    case SearchField::AttachmentName: return QStringLiteral("attachment_name");
+    }
+    return {};
+}
+
+std::optional<SearchField> searchFieldFromId(const QString &id)
+{
+    if (id == QLatin1String("title")) return SearchField::Title;
+    if (id == QLatin1String("body")) return SearchField::Body;
+    if (id == QLatin1String("attachment_name")) return SearchField::AttachmentName;
+    return std::nullopt;
+}
+
+QString searchStatusId(SearchStatus status)
+{
+    switch (status) {
+    case SearchStatus::Ok: return QStringLiteral("ok");
+    case SearchStatus::InvalidRequest: return QStringLiteral("invalid_request");
+    case SearchStatus::StaleCursor: return QStringLiteral("stale_cursor");
+    case SearchStatus::Unavailable: return QStringLiteral("unavailable");
+    }
+    return {};
+}
+
+std::optional<SearchStatus> searchStatusFromId(const QString &id)
+{
+    if (id == QLatin1String("ok")) return SearchStatus::Ok;
+    if (id == QLatin1String("invalid_request")) return SearchStatus::InvalidRequest;
+    if (id == QLatin1String("stale_cursor")) return SearchStatus::StaleCursor;
+    if (id == QLatin1String("unavailable")) return SearchStatus::Unavailable;
+    return std::nullopt;
+}
+
+bool validSearchRequestId(const QString &id)
+{
+    static const QRegularExpression pattern(
+        QStringLiteral("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"));
+    return pattern.match(id).hasMatch();
 }
 
 /// Reads a member that must be a string. `ok` says whether it was, so one helper covers
@@ -354,8 +434,9 @@ std::optional<FrameType> frameTypeFromId(const QString &id)
         FrameType::UnsupportedVersion, FrameType::Refused, FrameType::Resolved, FrameType::Events,
         FrameType::HistoryMismatch, FrameType::Membership, FrameType::Draft,
         FrameType::DraftWithdrawn, FrameType::UploadAttachment, FrameType::DownloadAttachment,
+        FrameType::Search,
         FrameType::AttachmentUploadReady, FrameType::AttachmentUploaded,
-        FrameType::AttachmentDownload,
+        FrameType::AttachmentDownload, FrameType::SearchResults,
     };
     for (FrameType candidate : all) {
         if (typeId(candidate) == id)
@@ -377,6 +458,7 @@ bool frameSentByClient(FrameType type)
     case FrameType::WithdrawDraft:
     case FrameType::UploadAttachment:
     case FrameType::DownloadAttachment:
+    case FrameType::Search:
         return true;
     case FrameType::Welcome:
     case FrameType::UnsupportedVersion:
@@ -390,6 +472,7 @@ bool frameSentByClient(FrameType type)
     case FrameType::AttachmentUploadReady:
     case FrameType::AttachmentUploaded:
     case FrameType::AttachmentDownload:
+    case FrameType::SearchResults:
         return false;
     }
     return false;
@@ -420,6 +503,8 @@ FrameType frameTypeOf(const Frame &frame)
                 return FrameType::UploadAttachment;
             else if constexpr (std::is_same_v<T, DownloadAttachment>)
                 return FrameType::DownloadAttachment;
+            else if constexpr (std::is_same_v<T, SearchRequestFrame>)
+                return FrameType::Search;
             else if constexpr (std::is_same_v<T, Welcome>)
                 return FrameType::Welcome;
             else if constexpr (std::is_same_v<T, UnsupportedVersionFrame>)
@@ -444,6 +529,8 @@ FrameType frameTypeOf(const Frame &frame)
                 return FrameType::AttachmentUploaded;
             else if constexpr (std::is_same_v<T, AttachmentDownload>)
                 return FrameType::AttachmentDownload;
+            else if constexpr (std::is_same_v<T, SearchResultsFrame>)
+                return FrameType::SearchResults;
             else
                 return FrameType::Refused;
         },
@@ -463,6 +550,29 @@ std::optional<QByteArray> encode(const Frame &frame)
         return std::nullopt;
     if (const auto *auth = std::get_if<Auth>(&frame); auth && !validOffer(auth->offer))
         return std::nullopt;
+    if (const auto *search = std::get_if<SearchRequestFrame>(&frame)) {
+        if (!validSearchRequestId(search->requestId)
+            || searchUnicodeScalarCount(search->request.query) > 256
+            || search->request.query.trimmed().isEmpty()
+            || search->request.limit < 1 || search->request.limit > 100
+            || search->request.cursor.size() > 64
+            || searchScopeId(search->request.scope).isEmpty())
+            return std::nullopt;
+    }
+    if (const auto *results = std::get_if<SearchResultsFrame>(&frame)) {
+        if (!validSearchRequestId(results->requestId)
+            || results->page.results.size() > 100
+            || (results->status != SearchStatus::Ok
+                && (!results->page.results.isEmpty() || results->page.nextCursor)))
+            return std::nullopt;
+        for (const SearchResult &result : results->page.results) {
+            if (result.conversation.isNull() || result.seq.value < 0
+                || searchUnicodeScalarCount(result.snippet) > 160)
+                return std::nullopt;
+        }
+        if (results->page.nextCursor && results->page.nextCursor->size() > 64)
+            return std::nullopt;
+    }
     if (const auto *unsupported = std::get_if<UnsupportedVersionFrame>(&frame)) {
         Hello::Offer check{true, unsupported->supportedProtocols, {}};
         if (!validOffer(check))
@@ -562,6 +672,12 @@ std::optional<QByteArray> encode(const Frame &frame)
             } else if constexpr (std::is_same_v<T, DownloadAttachment>) {
                 object.insert(QStringLiteral("conversation_id"), held.conversation.value);
                 object.insert(QStringLiteral("digest"), held.digest);
+            } else if constexpr (std::is_same_v<T, SearchRequestFrame>) {
+                object.insert(QStringLiteral("request_id"), held.requestId);
+                object.insert(QStringLiteral("query"), held.request.query);
+                object.insert(QStringLiteral("scope"), searchScopeId(held.request.scope));
+                object.insert(QStringLiteral("limit"), held.request.limit);
+                object.insert(QStringLiteral("cursor"), held.request.cursor);
             } else if constexpr (std::is_same_v<T, Welcome>) {
                 object.insert(QStringLiteral("actor"), held.actor.address);
                 object.insert(QStringLiteral("token"), QString::fromLatin1(held.token.toHex()));
@@ -624,6 +740,24 @@ std::optional<QByteArray> encode(const Frame &frame)
                 object.insert(QStringLiteral("media_type"), held.reference.mediaType());
                 object.insert(QStringLiteral("size"), static_cast<double>(held.reference.size()));
                 object.insert(QStringLiteral("name"), held.reference.name());
+            } else if constexpr (std::is_same_v<T, SearchResultsFrame>) {
+                object.insert(QStringLiteral("request_id"), held.requestId);
+                object.insert(QStringLiteral("status"), searchStatusId(held.status));
+                QJsonArray results;
+                for (const SearchResult &result : held.page.results) {
+                    QJsonObject item;
+                    item.insert(QStringLiteral("conversation"), result.conversation.value);
+                    item.insert(QStringLiteral("block"), result.block
+                        ? QJsonValue(result.block->value) : QJsonValue(QJsonValue::Null));
+                    item.insert(QStringLiteral("seq"), static_cast<qlonglong>(result.seq.value));
+                    item.insert(QStringLiteral("source"), searchSourceId(result.source));
+                    item.insert(QStringLiteral("field"), searchFieldId(result.field));
+                    item.insert(QStringLiteral("snippet"), result.snippet);
+                    results.append(item);
+                }
+                object.insert(QStringLiteral("results"), results);
+                object.insert(QStringLiteral("next_cursor"), held.page.nextCursor
+                    ? QJsonValue(*held.page.nextCursor) : QJsonValue(QJsonValue::Null));
             }
             // `RefusalFrame` and `Unsubscribe` need no other members, and
             // `RefusalFrame` must have none: that is §7.3.
@@ -781,6 +915,27 @@ std::optional<Frame> decode(const QByteArray &bytes)
             return std::nullopt;
         return Frame{request};
     }
+    case FrameType::Search: {
+        if (!exactKeys(object, {QStringLiteral("type"), QStringLiteral("request_id"),
+                                QStringLiteral("query"), QStringLiteral("scope"),
+                                QStringLiteral("limit"), QStringLiteral("cursor")}))
+            return std::nullopt;
+        SearchRequestFrame search;
+        search.requestId = requiredString(object, QByteArrayLiteral("request_id"), &ok);
+        search.request.query = requiredString(object, QByteArrayLiteral("query"), &ok);
+        const auto scope = searchScopeFromId(
+            requiredString(object, QByteArrayLiteral("scope"), &ok));
+        const qint64 limit = requiredInteger(object, QByteArrayLiteral("limit"), &ok);
+        search.request.cursor = requiredString(object, QByteArrayLiteral("cursor"), &ok);
+        if (!ok || !validSearchRequestId(search.requestId) || !scope
+            || searchUnicodeScalarCount(search.request.query) > 256
+            || search.request.query.trimmed().isEmpty() || limit < 1 || limit > 100
+            || search.request.cursor.size() > 64)
+            return std::nullopt;
+        search.request.scope = *scope;
+        search.request.limit = static_cast<int>(limit);
+        return Frame{search};
+    }
     case FrameType::DraftWithdrawn: {
         DraftWithdrawn withdrawn;
         withdrawn.author = Actor{requiredString(object, QByteArrayLiteral("actor"), &ok)};
@@ -814,6 +969,64 @@ std::optional<Frame> decode(const QByteArray &bytes)
         if (!reference)
             return std::nullopt;
         return Frame{AttachmentDownload{*reference}};
+    }
+    case FrameType::SearchResults: {
+        if (!exactKeys(object, {QStringLiteral("type"), QStringLiteral("request_id"),
+                                QStringLiteral("status"), QStringLiteral("results"),
+                                QStringLiteral("next_cursor")}))
+            return std::nullopt;
+        SearchResultsFrame response;
+        response.requestId = requiredString(object, QByteArrayLiteral("request_id"), &ok);
+        const auto status = searchStatusFromId(
+            requiredString(object, QByteArrayLiteral("status"), &ok));
+        const QJsonValue resultsValue = object.value(QStringLiteral("results"));
+        const QJsonValue cursorValue = object.value(QStringLiteral("next_cursor"));
+        if (!ok || !validSearchRequestId(response.requestId) || !status
+            || !resultsValue.isArray() || resultsValue.toArray().size() > 100)
+            return std::nullopt;
+        response.status = *status;
+        for (const QJsonValue &value : resultsValue.toArray()) {
+            if (!value.isObject())
+                return std::nullopt;
+            const QJsonObject item = value.toObject();
+            if (!exactKeys(item, {QStringLiteral("conversation"), QStringLiteral("block"),
+                                  QStringLiteral("seq"), QStringLiteral("source"),
+                                  QStringLiteral("field"), QStringLiteral("snippet")}))
+                return std::nullopt;
+            SearchResult result;
+            result.conversation = ConversationId{
+                requiredString(item, QByteArrayLiteral("conversation"), &ok)};
+            const QJsonValue blockValue = item.value(QStringLiteral("block"));
+            if (blockValue.isString())
+                result.block = BlockId{blockValue.toString()};
+            else if (!blockValue.isNull())
+                ok = false;
+            const qint64 seq = requiredInteger(item, QByteArrayLiteral("seq"), &ok);
+            const auto source = searchSourceFromId(
+                requiredString(item, QByteArrayLiteral("source"), &ok));
+            const auto field = searchFieldFromId(
+                requiredString(item, QByteArrayLiteral("field"), &ok));
+            result.snippet = requiredString(item, QByteArrayLiteral("snippet"), &ok);
+            if (!ok || !source || !field || result.conversation.isNull() || seq < 0
+                || (result.block && result.block->value.isEmpty())
+                || searchUnicodeScalarCount(result.snippet) > 160)
+                return std::nullopt;
+            result.seq = Seq{seq};
+            result.source = *source;
+            result.field = *field;
+            response.page.results.append(result);
+        }
+        if (cursorValue.isString()) {
+            response.page.nextCursor = cursorValue.toString();
+            if (response.page.nextCursor->isEmpty() || response.page.nextCursor->size() > 64)
+                return std::nullopt;
+        } else if (!cursorValue.isNull()) {
+            return std::nullopt;
+        }
+        if (response.status != SearchStatus::Ok
+            && (!response.page.results.isEmpty() || response.page.nextCursor))
+            return std::nullopt;
+        return Frame{response};
     }
     case FrameType::Unsubscribe:
         return Frame{Unsubscribe{ConversationId{

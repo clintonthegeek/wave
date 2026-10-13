@@ -11,6 +11,7 @@
 
 #include "wave/ConversationWriter.h"
 #include "wave/EventStore.h"
+#include "wave/EventSearchIndex.h"
 #include "wave/LocalStore.h"
 #include "wave/LocalTransport.h"
 #include "wave/QueuedWaveTransport.h"
@@ -353,7 +354,16 @@ int main(int argc, char *argv[])
         return cache.createTextReplacementUpdate(conversation, block, revision, body);
     });
 
+    std::unique_ptr<Wave::EventSearchIndex> localSearch;
+    Wave::ConversationSearch *search = nullptr;
+    if (host.isEmpty()) {
+        localSearch = std::make_unique<Wave::EventSearchIndex>(store, Wave::Actor{actorAddress});
+        search = localSearch.get();
+    } else {
+        search = static_cast<Wave::Wire::WebSocketTransport *>(transport.get());
+    }
     Wave::MainWindow window(&source, &writer);
+    window.setSearchSource(search);
     window.setAuthorityStatusSource(&queuedTransport, host.isEmpty()
                                         ? Wave::AuthorityLocation::ThisDevice
                                         : Wave::AuthorityLocation::Server);

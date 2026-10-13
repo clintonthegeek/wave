@@ -2,6 +2,7 @@
 #pragma once
 
 #include "wave/ConversationFilter.h"
+#include "wave/ConversationSearch.h"
 #include "wave/Types.h"
 
 #include <QString>
@@ -11,6 +12,7 @@
 class QLabel;
 class QLineEdit;
 class QListView;
+class QListWidget;
 
 namespace Wave
 {
@@ -52,6 +54,7 @@ public:
     /// Qt widget headers into one another's interfaces.
     QString searchText() const;
     void setSearchText(const QString &text);
+    void setSearchResults(const QList<SearchResult> &results);
 
     /// Focuses the search field, for `KStandardAction::find` and the `/` shortcut.
     void focusSearch();
@@ -63,12 +66,14 @@ Q_SIGNALS:
     /// The search text changed, on every keystroke. The middle pane re-filters;
     /// nothing else, and nothing is written.
     void searchTextChanged(const QString &text);
+    void searchResultActivated(const Wave::ConversationId &conversation, const Wave::Seq &seq);
 
 private:
     void buildUi();
 
     QLineEdit *m_search = nullptr;
     QListView *m_sections = nullptr;
+    QListWidget *m_results = nullptr;
     QLabel *m_searchLabel = nullptr;
     ConversationFilter m_filter = ConversationFilter::AllConversations;
 };

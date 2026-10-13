@@ -3,6 +3,7 @@
 
 #include "wave/Event.h"
 #include "wave/Operation.h"
+#include "wave/ConversationSearch.h"
 #include "wave/Refusal.h"
 #include "wave/Types.h"
 #include "wave/WaveTransport.h"
@@ -62,6 +63,7 @@ enum class FrameType : std::uint8_t {
     WithdrawDraft,
     UploadAttachment,
     DownloadAttachment,
+    Search,
     // Server → client.
     Welcome,
     UnsupportedVersion,
@@ -75,6 +77,7 @@ enum class FrameType : std::uint8_t {
     AttachmentUploadReady,
     AttachmentUploaded,
     AttachmentDownload,
+    SearchResults,
 };
 
 QString frameTypeId(FrameType type);
@@ -179,6 +182,12 @@ struct DownloadAttachment
     QString digest;
 };
 
+struct SearchRequestFrame
+{
+    QString requestId;
+    SearchRequest request;
+};
+
 // ---------------------------------------------------------------------------
 // Server → client
 // ---------------------------------------------------------------------------
@@ -260,16 +269,26 @@ struct AttachmentDownload
     AttachmentReference reference;
 };
 
+enum class SearchStatus : std::uint8_t { Ok, InvalidRequest, StaleCursor, Unavailable };
+
+struct SearchResultsFrame
+{
+    QString requestId;
+    SearchStatus status = SearchStatus::Ok;
+    SearchPage page;
+};
+
 // ---------------------------------------------------------------------------
 
 /// Every frame, and nothing else. A closed `std::variant` rather than a `QJsonObject` with a
 /// type tag: a type tag plus an object bag is an untyped payload, and this codebase has a rule
 /// about those.
 using Frame = std::variant<Hello, Auth, Submit, Request, Subscribe, Unsubscribe, PublishDraft,
-                           WithdrawDraft, UploadAttachment, DownloadAttachment, Welcome,
+                           WithdrawDraft, UploadAttachment, DownloadAttachment, SearchRequestFrame, Welcome,
                            UnsupportedVersionFrame, RefusalFrame, Resolved, Events,
                            HistoryMismatchFrame, Membership, Draft, DraftWithdrawn,
-                           AttachmentUploadReady, AttachmentUploaded, AttachmentDownload>;
+                           AttachmentUploadReady, AttachmentUploaded, AttachmentDownload,
+                           SearchResultsFrame>;
 
 FrameType frameTypeOf(const Frame &frame);
 

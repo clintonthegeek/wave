@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "wave/server/SocketServer.h"
 #include "wave/server/ProviderReplicaSync.h"
+#include "wave/EventSearchIndex.h"
 
 #include "wave/wire/Frames.h"
 
@@ -274,6 +275,8 @@ void SocketServer::onTextMessageReceived(const QString &message)
         handleUploadAttachment(peer, *upload);
     } else if (const auto *download = std::get_if<Wire::DownloadAttachment>(&*decoded)) {
         handleDownloadAttachment(peer, *download);
+    } else if (const auto *search = std::get_if<Wire::SearchRequestFrame>(&*decoded)) {
+        handleSearch(peer, *search);
     } else {
         sendRefusal(peer, QStringLiteral("unhandled client frame %1")
                              .arg(Wire::frameTypeId(type)));
@@ -344,7 +347,7 @@ void SocketServer::onBinaryMessageReceived(const QByteArray &message)
 
 void SocketServer::handleUploadAttachment(Peer &peer, const Wire::UploadAttachment &upload)
 {
-    const bool featureEnabled = peer.protocolVersion == 3 || m_attachmentTestMode;
+    const bool featureEnabled = peer.protocolVersion == 3 || m_stageEightTestMode;
     if (!featureEnabled || m_attachments == nullptr || peer.pendingAttachmentUpload
         || !peer.actor || !m_store.actorMayWrite(upload.conversation, *peer.actor)) {
         sendRefusal(peer, QStringLiteral("attachment upload is unavailable or unauthorized"));
@@ -363,7 +366,7 @@ void SocketServer::handleUploadAttachment(Peer &peer, const Wire::UploadAttachme
 void SocketServer::handleDownloadAttachment(Peer &peer,
                                             const Wire::DownloadAttachment &download)
 {
-    const bool featureEnabled = peer.protocolVersion == 3 || m_attachmentTestMode;
+    const bool featureEnabled = peer.protocolVersion == 3 || m_stageEightTestMode;
     if (!featureEnabled || m_attachments == nullptr || !peer.actor
         || !m_store.actorMayRead(download.conversation, *peer.actor)) {
         sendRefusal(peer, QStringLiteral("attachment download is unavailable or unauthorized"));
@@ -420,6 +423,68 @@ void SocketServer::handleDownloadAttachment(Peer &peer,
     }
     send(peer, Wire::AttachmentDownload{*reference});
     peer.socket->sendBinaryMessage(*bytes);
+}
+
+void SocketServer::handleSearch(Peer &peer, const Wire::SearchRequestFrame &request)
+{
+    Wire::SearchResultsFrame response;
+    response.requestId = request.requestId;
+    const bool featureEnabled = peer.protocolVersion == 3 || m_stageEightTestMode;
+    if (!featureEnabled || !peer.actor) {
+        response.status = Wire::SearchStatus::Unavailable;
+        send(peer, response);
+        return;
+    }
+
+    const Actor actor = *peer.actor;
+    auto &index = m_searchIndexes[actor.address];
+    if (!index)
+        index = std::make_shared<EventSearchIndex>(m_store, actor);
+    const auto fingerprint = index->currentReadableSetFingerprint();
+    if (!fingerprint) {
+        response.status = Wire::SearchStatus::Unavailable;
+        send(peer, response);
+        return;
+    }
+    const QPointer<QWebSocket> socket(peer.socket);
+    index->search(request.request,
+        [this, socket, actor, fingerprint = *fingerprint, index, response = std::move(response)](
+            std::optional<SearchPage> page, QString error) mutable {
+            if (!socket)
+                return;
+            if (!page) {
+                if (error.contains(QStringLiteral("cursor"))
+                    || error.contains(QStringLiteral("visibility changed")))
+                    response.status = Wire::SearchStatus::StaleCursor;
+                else if (error.contains(QStringLiteral("invalid")))
+                    response.status = Wire::SearchStatus::InvalidRequest;
+                else
+                    response.status = Wire::SearchStatus::Unavailable;
+            } else {
+                response.page = std::move(*page);
+            }
+
+            // Queue serialization separately from index evaluation. The ACL is
+            // checked again at this disclosure boundary, so revocation between
+            // searching and sending cannot leak a stale snippet or cursor.
+            QMetaObject::invokeMethod(this,
+                [this, socket, actor, fingerprint, index, response = std::move(response)]() mutable {
+                    Peer *current = nullptr;
+                    for (Peer *candidate : m_peers) {
+                        if (candidate->socket == socket) {
+                            current = candidate;
+                            break;
+                        }
+                    }
+                    if (!current || !current->actor || *current->actor != actor)
+                        return;
+                    if (response.status == Wire::SearchStatus::Ok
+                        && !index->reauthorize(response.page, fingerprint)) {
+                        response.status = Wire::SearchStatus::StaleCursor;
+                    }
+                    send(*current, response);
+                }, Qt::QueuedConnection);
+        });
 }
 
 void SocketServer::handleHello(Peer &peer, const Wire::Hello &hello)

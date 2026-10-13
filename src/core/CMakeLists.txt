@@ -1,8 +1,8 @@
-# wavecore — the five seams, and nothing else
+# wavecore — the six seams, and nothing else
 #
 # This target deliberately contains no conversation model, no event log and no
-# storage. It holds the vocabulary types the protocol spec names, the three
-# interfaces T-003 froze, and one trivial implementation of two of them.
+# storage. It holds the vocabulary types the protocol spec names, the six
+# independent interfaces, and trivial implementations where useful.
 
 set(wavecore_PUBLIC_HEADERS
     include/wave/AttachmentTransfer.h
@@ -16,6 +16,7 @@ set(wavecore_PUBLIC_HEADERS
     include/wave/Document.h
     include/wave/FederationAdapter.h
     include/wave/ConversationSource.h
+    include/wave/ConversationSearch.h
     # Navigation filtering over the read side's summaries. In wavecore rather than
     # in the shell so "which waves are in my inbox" has exactly one
     # implementation and is testable without a widget.
@@ -32,6 +33,7 @@ set(wavecore_PUBLIC_HEADERS
 add_library(wavecore STATIC
     ${wavecore_PUBLIC_HEADERS}
     src/AttachmentTransfer.cpp
+    src/ConversationSearch.cpp
     src/Types.cpp
     src/Position.cpp
     src/Refusal.cpp

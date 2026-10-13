@@ -3286,3 +3286,14 @@ We do not need a speculative rolling-compatibility layer for clients that do
 not exist. Private children retain independent ACLs across search, attachment
 reads, robot scope and semantic playback. ADR 0020 and spec 0005 bind these
 choices; each feature still needs its own end-to-end CTest gate.
+
+## 2026-10-13 — T-802 search is a disposable, actor-bound projection
+
+The store rebuilds current and historical text from accepted events, while the
+shell depends only on `ConversationSearch`. Full Unicode case folding uses ICU
+privately in `Wave::Store`; the core seam stays Qt-Core-only. The socket derives
+the actor from its authenticated session and rechecks the readable-set
+fingerprint immediately before disclosure. Restart, provider-replica catch-up,
+non-member isolation and revocation between evaluation and serialization are
+covered by executable tests. T-803 is next; the coordinated protocol-3 boundary
+still waits for every Stage-8 feature gate.

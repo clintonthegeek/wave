@@ -27,6 +27,8 @@ advice.** If your change contradicts one, stop and follow the
 | [0019](0019-provider-authority-and-xmpp-data-boundary.md) | One home authority; XMPP is control and invalidation | accepted |
 | [0020](0020-stage8-typed-extension-boundaries.md) | Stage 8 adds typed extensions without a second state model | accepted |
 | [0021](0021-attachment-transfer-seam.md) | Attachment bytes use a dedicated transfer seam | accepted |
+| [0022](0022-conversation-search-seam.md) | Search uses a separate actor-scoped read seam | accepted |
+| [0023](0023-full-unicode-search-folding.md) | Search uses ICU full Unicode case-folding in the store | accepted |
 
 ## How to write one
 

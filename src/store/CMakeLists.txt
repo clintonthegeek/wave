@@ -11,6 +11,7 @@
 
 set(wavestore_PUBLIC_HEADERS
     include/wave/AttachmentBlobStore.h
+    include/wave/EventSearchIndex.h
     include/wave/Schema.h
     include/wave/Canonical.h
     include/wave/EventStore.h
@@ -28,6 +29,7 @@ add_library(wavestore STATIC
     ${wavestore_PUBLIC_HEADERS}
     src/OrderKeys.cpp
     src/AttachmentBlobStore.cpp
+    src/EventSearchIndex.cpp
     src/Schema.cpp
     src/Canonical.cpp
     src/EventStore.cpp
@@ -51,6 +53,6 @@ target_include_directories(wavestore
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-target_link_libraries(wavestore PUBLIC Wave::Core Qt6::Sql)
+target_link_libraries(wavestore PUBLIC Wave::Core Qt6::Sql PRIVATE ICU::uc)
 target_compile_features(wavestore PUBLIC cxx_std_20)
 set_target_properties(wavestore PROPERTIES POSITION_INDEPENDENT_CODE ON)

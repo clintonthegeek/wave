@@ -16,6 +16,8 @@
 #include <QStatusBar>
 #include <QInputDialog>
 #include <QLineEdit>
+#include <QTimer>
+#include <QPointer>
 
 namespace Wave
 {
@@ -81,6 +83,14 @@ void MainWindow::setAuthorityStatusSource(WaveTransport *transport, AuthorityLoc
     updateStatus();
 }
 
+void MainWindow::setSearchSource(ConversationSearch *search)
+{
+    m_search = search;
+    if (m_searchTimer)
+        m_searchTimer->stop();
+    submitSearch(m_navigation ? m_navigation->searchText() : QString());
+}
+
 void MainWindow::setRemovableParticipants(const QStringList &addresses)
 {
     m_conversation->setRemovableParticipants(addresses);
@@ -138,6 +148,23 @@ void MainWindow::buildUi()
             m_list->model(), &ConversationListModel::setFilter);
     connect(m_navigation, &NavigationPane::searchTextChanged,
             m_list->model(), &ConversationListModel::setSearchText);
+    connect(m_navigation, &NavigationPane::searchTextChanged,
+            this, [this](const QString &query) {
+                m_pendingSearchQuery = query;
+                if (!m_searchTimer) {
+                    m_searchTimer = new QTimer(this);
+                    m_searchTimer->setSingleShot(true);
+                    m_searchTimer->setInterval(250);
+                    connect(m_searchTimer, &QTimer::timeout, this,
+                            [this] { submitSearch(m_pendingSearchQuery); });
+                }
+                m_searchTimer->start();
+            });
+    connect(m_navigation, &NavigationPane::searchResultActivated, this,
+            [this](const ConversationId &conversation, const Seq &seq) {
+                openConversationIn(conversation);
+                onPlaybackPositionRequested(seq);
+            });
 
     connect(m_list, &ConversationListPane::conversationActivated,
             this, &MainWindow::onConversationActivated);
@@ -186,6 +213,22 @@ void MainWindow::buildUi()
 
     m_list->setSource(m_source);
     onSourceChanged();
+}
+
+void MainWindow::submitSearch(const QString &query)
+{
+    const quint64 generation = ++m_searchGeneration;
+    if (!m_search || query.trimmed().isEmpty()) {
+        m_navigation->setSearchResults({});
+        return;
+    }
+    QPointer<MainWindow> guard(this);
+    m_search->search(SearchRequest{query, SearchScope::Both, 50, {}},
+        [guard, generation](std::optional<SearchPage> page, QString) {
+            if (!guard || generation != guard->m_searchGeneration)
+                return;
+            guard->m_navigation->setSearchResults(page ? page->results : QList<SearchResult>{});
+        });
 }
 
 void MainWindow::onCreateConversationRequested()

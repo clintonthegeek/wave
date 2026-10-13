@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "wave/server/ProviderXmpp.h"
 #include "wave/EventStore.h"
+#include "wave/EventSearchIndex.h"
 #include "wave/LocalTransport.h"
 #include "wave/server/SocketServer.h"
 #include "wave/server/UserStore.h"
@@ -570,7 +571,7 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
     Server::SocketServer betaWaveServer(betaReplica, betaUsers, betaTransport,
                                         QStringLiteral("beta.localhost"));
     betaWaveServer.setAttachmentBlobStore(&betaBlobs);
-    betaWaveServer.enableAttachmentTestMode(true);
+    betaWaveServer.enableStageEightTestMode(true);
     betaWaveServer.setProviderReplicaSync(&replicaSync);
     quint16 betaWsPort = 0;
     const auto betaListenFailure = betaWaveServer.listen(0, &betaWsPort);
@@ -594,6 +595,20 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
     replicaSync.start();
     QTRY_COMPARE_WITH_TIMEOUT(betaReplica.committedSeq(invitation.conversation).value,
                               qint64(4), 10000);
+    EventSearchIndex replicaSearch(betaReplica, bobActor);
+    std::optional<SearchPage> replicatedPage;
+    QString replicaSearchError;
+    replicaSearch.search(SearchRequest{QStringLiteral("beta original"), SearchScope::Current, 10, {}},
+        [&replicatedPage, &replicaSearchError](std::optional<SearchPage> page, QString error) {
+            replicatedPage = std::move(page);
+            replicaSearchError = std::move(error);
+        });
+    QVERIFY2(replicatedPage.has_value(),
+             qPrintable(QStringLiteral("replica search failed after catch-up: %1")
+                            .arg(replicaSearchError)));
+    QCOMPARE(replicatedPage->results.size(), 1);
+    QCOMPARE(replicatedPage->results.first().conversation, invitation.conversation);
+    QCOMPARE(replicatedPage->results.first().block, std::optional<BlockId>{betaBlock.block});
     QVERIFY2(replicaSync.canServeReplica(invitation.conversation),
              "beta did not mark the inventory-authorized replica as servable");
     QVERIFY2(alphaStore.actorMayRead(

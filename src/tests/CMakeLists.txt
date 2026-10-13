@@ -226,3 +226,11 @@ target_link_libraries(tst_attachments PRIVATE
     Wave::Server Wave::Wire Wave::Store Qt6::Test Qt6::WebSockets
 )
 add_test(NAME tst_attachments COMMAND tst_attachments)
+
+# T-802: actor-scoped current/history search over reconstructed accepted state.
+add_executable(tst_search tst_search.cpp)
+target_compile_definitions(tst_search PRIVATE
+    WAVE_STAGE8_FIXTURE_PATH="${CMAKE_SOURCE_DIR}/docs/specs/fixtures/0003-stage8-typed-extensions.json"
+)
+target_link_libraries(tst_search PRIVATE Wave::Store Qt6::Test)
+add_test(NAME tst_search COMMAND tst_search)

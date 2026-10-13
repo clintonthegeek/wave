@@ -114,9 +114,9 @@ Digests live in [`reference-notes/`](reference-notes/); research reports in
 [`reference-notes/reports/`](reference-notes/reports/). You do not need the raw
 specs for most tasks.
 
-## The five seams
+## The six seams
 
-`wavecore` holds five abstractions and links `Qt6::Core` only — no database, no
+`wavecore` holds six abstractions and links `Qt6::Core` only — no database, no
 widgets:
 
 - **`WaveTransport`** — how operations travel. `LocalTransport` (stage 1),
@@ -133,6 +133,8 @@ widgets:
 - **`AttachmentTransfer`** — bounded immutable bytes for typed attachment
   references, under the authenticated conversation ACL. It stays separate from
   `WaveTransport` (ADR 0021).
+- **`ConversationSearch`** — actor-scoped current and historical search results.
+  It stays separate from `ConversationSource` and `WaveTransport` (ADR 0022).
 
 And a fifth target, which is not a seam: **`waveserver`** (`Wave::Server`, `src/server/`)
 holds the stage 2 host's state — users, Argon2id hashes, sessions, a conversation registry with
@@ -348,7 +350,7 @@ fallback or pre-adoption alpha-store migration obligation (ADR 0014).
 
 ```text
 src/
-├── core/          wavecore — the five seams and the vocabulary types
+├── core/          wavecore — the six seams and the vocabulary types
 │   ├── include/wave/   public headers (Types, Position, Operation, Event, …)
 │   └── src/            implementations
 ├── store/         wavestore — the event log, the reducer, LocalTransport

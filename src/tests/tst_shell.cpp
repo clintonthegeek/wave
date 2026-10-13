@@ -46,6 +46,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
+#include <QListWidget>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QTextBrowser>
@@ -463,6 +464,18 @@ private:
     QHash<QString, ConversationView> m_views;
 };
 
+class ScriptedSearch : public ConversationSearch
+{
+public:
+    void search(const SearchRequest &request, Callback callback) override
+    {
+        lastRequest = request;
+        callback(SearchPage{results, std::nullopt}, {});
+    }
+    SearchRequest lastRequest;
+    QList<SearchResult> results;
+};
+
 QString idOf(const ConversationSummary &s) { return s.id.value; }
 
 } // namespace
@@ -567,6 +580,7 @@ private Q_SLOTS:
     void theOmittedChipCountIsShownRatherThanSwallowingParticipants();
     void theDigestDoesNotSurviveAFilterThatDropsIt();
     void searchStillNarrowsByTitleAndNotByDigest();
+    void contentSearchShowsPlainResultsAndOpensTheirSequence();
     void theRowsAreNotAssumedToBeTheSameHeight();
     void theModelCarriesTheDigestThroughFromTheSource();
     void theDigestIsNeverDerivedInTheModel();
@@ -5966,6 +5980,30 @@ void TestShell::searchStillNarrowsByTitleAndNotByDigest()
     QTest::qWait(30);
     QCOMPARE(list->visibleCount(), 2);
     delete window;
+}
+
+void TestShell::contentSearchShowsPlainResultsAndOpensTheirSequence()
+{
+    ScriptedSource source;
+    const ConversationSummary row = summary(QStringLiteral("44"), QStringLiteral("Roadmap"),
+        {QStringLiteral("clinton@waves.local")}, Seq{12}, false);
+    source.setConversations({row});
+    ScriptedSearch search;
+    search.results = {SearchResult{row.id, std::nullopt, Seq{7}, SearchSource::History,
+                                   SearchField::Body, QStringLiteral("Found the release plan")}};
+    MainWindow window(&source);
+    window.setSearchSource(&search);
+    window.resize(900, 700);
+    window.show();
+    window.navigationPane()->setSearchText(QStringLiteral("release plan"));
+    QTRY_VERIFY2(window.findChild<QListWidget *>(QStringLiteral("navigationSearchResults"))->count() == 1,
+                 "the content search result did not appear in the navigation pane");
+    auto *results = window.findChild<QListWidget *>(QStringLiteral("navigationSearchResults"));
+    QCOMPARE(results->item(0)->text(), QStringLiteral("Found the release plan"));
+    QCOMPARE(search.lastRequest.query, QStringLiteral("release plan"));
+
+    Q_EMIT window.navigationPane()->searchResultActivated(row.id, Seq{7});
+    QCOMPARE(window.openConversation(), std::optional<ConversationId>{row.id});
 }
 
 void TestShell::theRowsAreNotAssumedToBeTheSameHeight()

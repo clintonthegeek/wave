@@ -264,7 +264,7 @@ private Q_SLOTS:
         QVERIFY2(waitFor([&] { return !disabledError.isEmpty(); }),
                  "protocol-2 production mode must refuse Stage-8 transfer");
         QVERIFY(!disabledUpload.has_value());
-        server.enableAttachmentTestMode(true);
+        server.enableStageEightTestMode(true);
 
         QList<OperationOutcome> outcomes;
         QObject::connect(ownerClient.get(), &WaveTransport::batchResolved, ownerClient.get(),

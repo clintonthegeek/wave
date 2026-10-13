@@ -2,6 +2,7 @@
 #pragma once
 
 #include "wave/ConversationSource.h"
+#include "wave/ConversationSearch.h"
 
 #include <QMainWindow>
 
@@ -17,6 +18,7 @@
 // library can subclass or reassemble the layout, so a consumer cannot build a
 // two-pane window and call it the shell.
 class QSplitter;
+class QTimer;
 
 namespace Wave
 {
@@ -85,6 +87,10 @@ public:
     /// Shows connection state from the shared transport seam. `location` is
     /// selected by the composition root and is only used to phrase status.
     void setAuthorityStatusSource(WaveTransport *transport, AuthorityLocation location);
+    /// Search capability supplied by the composition root. The shell holds only
+    /// the Core seam; it does not know whether the results came from the local
+    /// store or an authenticated server session.
+    void setSearchSource(ConversationSearch *search);
 
     /// Who this client may offer to remove from a conversation, T-108.
     ///
@@ -136,10 +142,15 @@ private:
     void onSourceChanged();
     void onCreateConversationRequested();
     void updateStatus();
+    void submitSearch(const QString &query);
 
     ConversationSource *m_source = nullptr;
     ConversationWriter *m_writer = nullptr;
     WaveTransport *m_statusTransport = nullptr;
+    ConversationSearch *m_search = nullptr;
+    quint64 m_searchGeneration = 0;
+    QTimer *m_searchTimer = nullptr;
+    QString m_pendingSearchQuery;
     AuthorityLocation m_authorityLocation = AuthorityLocation::ThisDevice;
     Host m_conversationHost;
     std::optional<ConversationId> m_pendingCreatedConversation;

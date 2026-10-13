@@ -20,8 +20,11 @@
 #include <QTimer>
 
 #include <optional>
+#include <memory>
 
 class QWebSocket;
+
+namespace Wave { class EventSearchIndex; }
 
 namespace Wave::Server
 {
@@ -68,10 +71,9 @@ public:
     void setProviderXmppControl(ProviderXmppControl *control);
     void setProviderReplicaSync(ProviderReplicaSync *sync);
     void setAttachmentBlobStore(AttachmentBlobStore *attachments);
-    /// Opts an in-process test server into the Stage-8 path before protocol 3 is
-    /// released. Production servers leave this false; their protocol-2 sessions
-    /// reject every attachment frame.
-    void enableAttachmentTestMode(bool enabled) { m_attachmentTestMode = enabled; }
+    /// Opts an in-process test server into Stage-8 paths before protocol 3 is
+    /// released. Production servers leave this false.
+    void enableStageEightTestMode(bool enabled) { m_stageEightTestMode = enabled; }
 
     /// Stops listening. Connected sockets are **not** closed: a client that is mid-batch gets
     /// to finish it, because a batch that is committed and unanswered is a batch the client
@@ -168,6 +170,7 @@ private:
     void handleWithdrawDraft(Peer &peer, const Wire::WithdrawDraft &withdraw);
     void handleUploadAttachment(Peer &peer, const Wire::UploadAttachment &upload);
     void handleDownloadAttachment(Peer &peer, const Wire::DownloadAttachment &download);
+    void handleSearch(Peer &peer, const Wire::SearchRequestFrame &search);
 
     /// Sends `draft` to the other subscribers who may still read it. Not to
     /// `author`, and not into the log.
@@ -214,7 +217,8 @@ private:
     ProviderXmppControl *m_providerXmpp = nullptr;
     ProviderReplicaSync *m_providerReplicaSync = nullptr;
     AttachmentBlobStore *m_attachments = nullptr;
-    bool m_attachmentTestMode = false;
+    bool m_stageEightTestMode = false;
+    QHash<QString, std::shared_ptr<EventSearchIndex>> m_searchIndexes;
 
     /// Per publisher, per block. A client that ignores its own throttle still
     /// cannot make every keystroke a broadcast.

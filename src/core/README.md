@@ -1,24 +1,25 @@
-# wavecore — the five seams
+# wavecore — the six seams
 
 This directory is the only thing the conversation model is allowed to be built
-against. It contains the protocol's vocabulary, five interfaces, and trivial
+against. It contains the protocol's vocabulary, six interfaces, and trivial
 implementation of each.
 
 ## The rule
 
 > The conversation model may depend on `WaveTransport`, `Document`,
-> `FederationAdapter`, `ConversationSource` and `AttachmentTransfer`, and on nothing else that has a
+> `FederationAdapter`, `ConversationSource`, `AttachmentTransfer` and
+> `ConversationSearch`, and on nothing else that has a
 > behaviour.
 >
 > **If a change requires the conversation model or the GUI to name a transport,
 > an engine or a store, the boundary is wrong. Fix the boundary. Do not work
 > around it.**
 
-That is `AGENTS.md`'s first non-negotiable rule, and the reason these five headers
+That is `AGENTS.md`'s first non-negotiable rule, and the reason these six headers
 exist at all rather than being written when the first real transport arrives. The
 interfaces cost almost nothing now and a rewrite later.
 
-## The five
+## The six
 
 | Header | The seam | Implements now | Next |
 |---|---|---|---|
@@ -27,6 +28,7 @@ interfaces cost almost nothing now and a rewrite later.
 | `wave/FederationAdapter.h` | invalidation notices between providers | `LocalFederationAdapter` | XMPP (T-706) |
 | `wave/ConversationSource.h` | what the GUI reads: the wave list, one open conversation, read state, and change notices (T-101, ADR 0007) | `StoreConversationSource` (Wave::Store) | a snapshot-backed source at stage 5 |
 | `wave/AttachmentTransfer.h` | asynchronous bounded attachment upload/download under the authenticated conversation ACL (T-801, ADR 0021) | `LocalAttachmentTransfer` | `WebSocketTransport` |
+| `wave/ConversationSearch.h` | actor-scoped current and historical search queries (T-802, ADR 0022) | `EventSearchIndex` (Wave::Store) | `WebSocketTransport` |
 
 `ConversationFilter.h` sits beside the read side rather than being a seam: it is
 the navigation filter rule, it takes and returns `ConversationSummary`, and it

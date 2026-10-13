@@ -3,6 +3,7 @@
 
 #include "wave/DraftCoalescer.h"
 #include "wave/AttachmentTransfer.h"
+#include "wave/ConversationSearch.h"
 #include "wave/WaveTransport.h"
 #include "wave/wire/Frames.h"
 
@@ -41,7 +42,7 @@ namespace Wave::Wire
 ///
 /// `isOffline()` reads `connectionState()` and nothing else, so the two cannot disagree — a
 /// transport reporting `Online` while refusing submissions is broken, and the interface says so.
-class WebSocketTransport : public WaveTransport, public AttachmentTransfer
+class WebSocketTransport : public WaveTransport, public AttachmentTransfer, public ConversationSearch
 {
     Q_OBJECT
 
@@ -92,6 +93,7 @@ public:
                           UploadCallback callback) override;
     void downloadAttachment(const ConversationId &conversation, const QString &digest,
                             DownloadCallback callback) override;
+    void search(const SearchRequest &request, ConversationSearch::Callback callback) override;
     ConnectionState connectionState() const override { return m_state; }
     bool isOffline() const override { return m_state != ConnectionState::Online; }
     QString describe() const override { return QStringLiteral("websocket %1").arg(m_url.toString()); }
@@ -149,6 +151,7 @@ private:
     std::optional<AttachmentReference> m_downloadReference;
     QString m_requestedDownloadDigest;
     QByteArray m_uploadBytes;
+    QHash<QString, ConversationSearch::Callback> m_searchCallbacks;
 };
 
 } // namespace Wave::Wire

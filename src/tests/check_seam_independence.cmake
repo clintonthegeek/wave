@@ -2,8 +2,8 @@
 #
 # Structural guard for the seam rules in src/core/README.md.
 #
-# Five seams: the three T-003 froze, plus `ConversationSource` (T-101, ADR 0007)
-# and `AttachmentTransfer` (T-801, ADR 0021).
+# Six seams: the three T-003 froze, plus `ConversationSource` (T-101, ADR 0007),
+# `AttachmentTransfer` (T-801, ADR 0021), and `ConversationSearch` (T-802, ADR 0022).
 # They must not include each other, and none of them may reach for a Qt module,
 # an engine header, a transport header, a storage header or a widget.
 #
@@ -28,6 +28,7 @@ set(_seam_headers
     FederationAdapter.h
     ConversationSource.h
     AttachmentTransfer.h
+    ConversationSearch.h
 )
 
 # The headers that sit beside a seam rather than being one: its trivial
@@ -99,7 +100,7 @@ foreach(_header IN LISTS _seam_headers _vocabulary_headers _companion_headers)
     foreach(_line IN LISTS _lines)
         if(_line MATCHES "^[ \t]*#[ \t]*include[ \t]*[<\"]([^>\"]+)[>\"]")
             set(_included "${CMAKE_MATCH_1}")
-            if(_included MATCHES "^wave/(WaveTransport|Document|FederationAdapter|ConversationSource|AttachmentTransfer)\\.h$")
+            if(_included MATCHES "^wave/(WaveTransport|Document|FederationAdapter|ConversationSource|AttachmentTransfer|ConversationSearch)\\.h$")
                 if(NOT _included STREQUAL "wave/${_header}"
                    AND NOT _included STREQUAL "wave/${_own_interface}")
                     list(APPEND _violations "${_header} includes ${_included}")

@@ -10,6 +10,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
+#include <QListWidget>
 #include <QVBoxLayout>
 
 namespace Wave
@@ -70,13 +71,31 @@ void NavigationPane::buildUi()
     m_sections->setIconSize(QSize(16, 16));
     m_sections->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
+    m_results = new QListWidget(this);
+    m_results->setObjectName(QStringLiteral("navigationSearchResults"));
+    m_results->setFrameShape(QFrame::NoFrame);
+    m_results->hide();
+
     layout->addWidget(m_searchLabel);
     layout->addWidget(m_search);
     layout->addSpacing(4);
     layout->addWidget(m_sections, 1);
+    layout->addWidget(m_results, 1);
 
     connect(m_search, &QLineEdit::textChanged,
-            this, &NavigationPane::searchTextChanged);
+            this, [this](const QString &text) {
+                m_results->clear();
+                m_results->setVisible(!text.trimmed().isEmpty());
+                m_sections->setVisible(text.trimmed().isEmpty());
+                Q_EMIT searchTextChanged(text);
+            });
+    connect(m_results, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
+        if (!item)
+            return;
+        const QVariant data = item->data(Qt::UserRole);
+        Q_EMIT searchResultActivated(ConversationId{data.toString()},
+                                     Seq{item->data(Qt::UserRole + 1).toLongLong()});
+    });
 
     // The selection follows the model, and the model is the source of truth for
     // what a row *is*. Reading the row back through FilterRole rather than
@@ -144,6 +163,17 @@ QString NavigationPane::searchText() const
 void NavigationPane::setSearchText(const QString &text)
 {
     m_search->setText(text);
+}
+
+void NavigationPane::setSearchResults(const QList<SearchResult> &results)
+{
+    m_results->clear();
+    for (const SearchResult &result : results) {
+        auto *item = new QListWidgetItem(result.snippet, m_results);
+        item->setData(Qt::UserRole, result.conversation.value);
+        item->setData(Qt::UserRole + 1, QVariant::fromValue<qlonglong>(result.seq.value));
+        item->setToolTip(result.snippet);
+    }
 }
 
 void NavigationPane::focusSearch()

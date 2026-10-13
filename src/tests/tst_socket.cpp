@@ -79,6 +79,7 @@ private Q_SLOTS:
     void aDepartingEditorWithdrawsThePreview();
     void aDraftFromSomeoneWhoMayNotReadIsRefused();
     void privateMembershipStaysScopedAcrossReconnectAndParentHistory();
+    void authenticatedSearchReturnsOnlyReadableConversationContent();
 
 private:
     /// Spins the event loop until `predicate` holds or the deadline passes.
@@ -159,6 +160,7 @@ void TestSocket::initTestCase()
                 .has_value());
 
     m_server = new Server::SocketServer(*m_store, *m_users, *m_transport);
+    m_server->enableStageEightTestMode(true);
     m_providerXmpp = new Server::ProviderXmppControl(
         Host{QStringLiteral("waves.local")}, QUrl(QStringLiteral("https://provider.example/wave")),
         QStringLiteral("test-only-secret"));
@@ -260,6 +262,7 @@ void TestSocket::aConnectedClientReconnectsAfterTheHostRestarts()
              "destroying the host did not interrupt the established session");
 
     auto *replacement = new Server::SocketServer(*m_store, *m_users, *m_transport);
+    replacement->enableStageEightTestMode(true);
     replacement->setProviderXmppControl(m_providerXmpp);
     quint16 replacementPort = 0;
     const auto failure = replacement->listen(m_port, &replacementPort);
@@ -1725,6 +1728,52 @@ void TestSocket::privateMembershipStaysScopedAcrossReconnectAndParentHistory()
                  "the parent anchor content was disclosed to the child-only member");
     }
     bobSocket.close();
+}
+
+void TestSocket::authenticatedSearchReturnsOnlyReadableConversationContent()
+{
+    const Actor owner{QStringLiteral("clinton@waves.local")};
+    ConversationWriter *writer = writerFor(owner);
+    const auto conversation = writer->createConversation(Host{QStringLiteral("waves.local")},
+                                                         QStringLiteral("Searchable title"));
+    QVERIFY2(conversation.has_value(), "could not create a conversation for the search request");
+    const auto block = writer->appendToRoot(*conversation, QStringLiteral("quartz lantern"));
+    QVERIFY2(block.has_value(), "could not append searchable body text");
+
+    Wire::WebSocketTransport *client = loggedIn(owner, QStringLiteral("clinton-password"));
+    QVERIFY2(waitFor([&] { return client->connectionState() == ConnectionState::Online; }),
+             "the authenticated search client did not establish its session");
+    std::optional<SearchPage> page;
+    QString error;
+    client->search(SearchRequest{QStringLiteral("quartz lantern"), SearchScope::Current, 10, {}},
+        [&page, &error](std::optional<SearchPage> result, QString reason) {
+            page = std::move(result);
+            error = std::move(reason);
+        });
+    QVERIFY2(waitFor([&] { return page.has_value() || !error.isEmpty(); }),
+             "the search request did not receive a correlated response");
+    QVERIFY2(page.has_value(), qPrintable(QStringLiteral("search failed: %1").arg(error)));
+    QCOMPARE(page->results.size(), 1);
+    QCOMPARE(page->results.first().conversation, *conversation);
+    QCOMPARE(page->results.first().block, block);
+    QCOMPARE(page->results.first().snippet, QStringLiteral("quartz lantern"));
+
+    const Actor outsider{QStringLiteral("sam@waves.local")};
+    Wire::WebSocketTransport *reader = loggedIn(outsider, QStringLiteral("sam-password"));
+    QVERIFY2(waitFor([&] { return reader->connectionState() == ConnectionState::Online; }),
+             "the non-member search client did not authenticate");
+    std::optional<SearchPage> hiddenPage;
+    QString hiddenError;
+    reader->search(SearchRequest{QStringLiteral("quartz lantern"), SearchScope::Both, 10, {}},
+        [&hiddenPage, &hiddenError](std::optional<SearchPage> result, QString reason) {
+            hiddenPage = std::move(result);
+            hiddenError = std::move(reason);
+        });
+    QVERIFY2(waitFor([&] { return hiddenPage.has_value() || !hiddenError.isEmpty(); }),
+             "the non-member search request did not receive a response");
+    QVERIFY2(hiddenPage.has_value(), qPrintable(QStringLiteral("search failed: %1").arg(hiddenError)));
+    QVERIFY2(hiddenPage->results.isEmpty() && !hiddenPage->nextCursor,
+             "a non-member search leaked a result or a continuation cursor");
 }
 
 QTEST_MAIN(TestSocket)

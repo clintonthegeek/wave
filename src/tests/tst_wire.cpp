@@ -117,11 +117,13 @@ void TestWire::everyFrameTypeRoundTrips_data()
     QTest::newRow("withdraw-draft") << Wire::FrameType::WithdrawDraft;
     QTest::newRow("attachment-upload") << Wire::FrameType::UploadAttachment;
     QTest::newRow("attachment-download-request") << Wire::FrameType::DownloadAttachment;
+    QTest::newRow("search") << Wire::FrameType::Search;
     QTest::newRow("draft") << Wire::FrameType::Draft;
     QTest::newRow("draft-withdrawn") << Wire::FrameType::DraftWithdrawn;
     QTest::newRow("attachment-upload-ready") << Wire::FrameType::AttachmentUploadReady;
     QTest::newRow("attachment-uploaded") << Wire::FrameType::AttachmentUploaded;
     QTest::newRow("attachment-download") << Wire::FrameType::AttachmentDownload;
+    QTest::newRow("search-results") << Wire::FrameType::SearchResults;
 }
 
 void TestWire::everyFrameTypeRoundTrips()
@@ -217,6 +219,11 @@ void TestWire::everyFrameTypeRoundTrips()
         frame = Wire::DownloadAttachment{conversation(),
             QStringLiteral("sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")};
         break;
+    case Wire::FrameType::Search:
+        frame = Wire::SearchRequestFrame{
+            QStringLiteral("00000000-0000-4000-8000-000000000001"),
+            SearchRequest{QStringLiteral("needle"), SearchScope::Both, 5, {}}};
+        break;
     case Wire::FrameType::Draft: {
         DraftPreview preview;
         preview.conversation = conversation();
@@ -243,6 +250,17 @@ void TestWire::everyFrameTypeRoundTrips()
             QByteArray("wire bytes"));
         QVERIFY(reference.has_value());
         frame = Wire::AttachmentDownload{*reference};
+        break;
+    }
+    case Wire::FrameType::SearchResults: {
+        Wire::SearchResultsFrame response;
+        response.requestId = QStringLiteral("00000000-0000-4000-8000-000000000001");
+        response.page.results.append(SearchResult{
+            conversation(), BlockId{QStringLiteral("00000000-0000-4000-8000-0000000000e1")},
+            Seq{4}, SearchSource::History, SearchField::Body,
+            QStringLiteral("some needle in this historical snippet")});
+        response.page.nextCursor = QStringLiteral("00000000-0000-4000-8000-000000000002");
+        frame = response;
         break;
     }
     case Wire::FrameType::Refused:

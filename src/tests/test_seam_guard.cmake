@@ -11,7 +11,7 @@
 
 file(REMOVE_RECURSE "${FIXTURE_DIR}")
 file(MAKE_DIRECTORY "${FIXTURE_DIR}")
-foreach(_case RANGE 1 6)
+foreach(_case RANGE 1 7)
     file(COPY "${SOURCE_HEADERS}/wave" DESTINATION "${FIXTURE_DIR}")
     if(_case EQUAL 1)
         file(APPEND "${FIXTURE_DIR}/wave/Document.h" "\n#include <QtSql/QSqlDatabase>\n")
@@ -27,10 +27,14 @@ foreach(_case RANGE 1 6)
         # Two seams merging. ConversationSource cannot reach Document.
         file(APPEND "${FIXTURE_DIR}/wave/ConversationSource.h"
              "\n#include \"wave/Document.h\"\n")
-    else()
+    elseif(_case EQUAL 6)
         # An implementation reaching for a seam that is not its own.
         file(APPEND "${FIXTURE_DIR}/wave/EmptyConversationSource.h"
              "\n#include \"wave/WaveTransport.h\"\n")
+    else()
+        # Search is independent of conversation rendering and operation transport.
+        file(APPEND "${FIXTURE_DIR}/wave/ConversationSearch.h"
+             "\n#include \"wave/ConversationSource.h\"\n")
     endif()
     execute_process(COMMAND "${CMAKE_COMMAND}" "-DWAVE_CORE_INCLUDE_DIR=${FIXTURE_DIR}"
         -P "${GUARD_SCRIPT}" RESULT_VARIABLE _result OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
