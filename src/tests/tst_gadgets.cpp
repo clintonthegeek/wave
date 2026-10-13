@@ -219,7 +219,6 @@ private Q_SLOTS:
                "Bob must be admitted before either client subscribes");
 
       Server::SocketServer server(store, users, local);
-      server.enableStageEightTestMode(true);
       quint16 port = 0;
       QVERIFY2(!server.listen(0, &port), "the host must listen on loopback");
       const QUrl url(QStringLiteral("ws://127.0.0.1:%1").arg(port));

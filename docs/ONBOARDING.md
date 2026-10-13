@@ -39,7 +39,7 @@ The three things a newcomer most often gets wrong:
 
 Stages 0–6 passed. T-403 through T-410, T-500 through T-505, and T-600 through
 T-603 are complete.
-The app/server require protocol 2 and the pinned CollabText-backed `Document`.
+The app/server require protocol 3 and the pinned CollabText-backed `Document`.
 T-600 binds private-object lifecycle, T-601 passes the child ACL wire gate,
 T-602 renders links only where both independent ACLs authorize the actor, and
 T-603 proves participant-set divergence across reconnect and playback. Stage 6

@@ -31,9 +31,10 @@ carrying mixed-version or alpha-data compatibility paths.
   additional operation necessary, its task must amend protocol 0001 and add
   replay, ACL and inversion vectors before code.
 - The first executable Stage-8 release is protocol 3 and is enabled only after
-  all five task gates pass. Clients and providers upgrade together. A
-  version-2-only client is refused before membership or content; a provider
-  below the Stage-8 boundary cannot replicate Stage-8 conversations. There is
+  all five feature gates and the shared Stage-8 demo pass (T-806). Clients and
+  providers upgrade together. A version-2-only client is refused before
+  membership or content; provider-service requests require the version-3
+  marker. There is
   no rolling mixed-version promise, event rewrite or migration for unused data.
 - Attachments are immutable content-addressed bytes referenced by typed nodes;
   committed bytes remain available for historical replay. Search and semantic

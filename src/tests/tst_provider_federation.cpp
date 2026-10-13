@@ -343,7 +343,6 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
         alphaStore, alphaTransport, Host{QStringLiteral("alpha.localhost")},
         alphaProvider.trustPolicy(), QStringLiteral("/wave"));
     alphaService.setAttachmentBlobStore(&alphaBlobs);
-    alphaService.enableAttachmentTestMode(true);
     const auto alphaServiceFailure = alphaService.listen(
         alphaServicePort, alphaAuthorities.first(), alphaPrivateKey,
         {betaAuthorities.first(), gammaAuthorities.first()},
@@ -571,7 +570,6 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
     Server::SocketServer betaWaveServer(betaReplica, betaUsers, betaTransport,
                                         QStringLiteral("beta.localhost"));
     betaWaveServer.setAttachmentBlobStore(&betaBlobs);
-    betaWaveServer.enableStageEightTestMode(true);
     betaWaveServer.setProviderReplicaSync(&replicaSync);
     quint16 betaWsPort = 0;
     const auto betaListenFailure = betaWaveServer.listen(0, &betaWsPort);

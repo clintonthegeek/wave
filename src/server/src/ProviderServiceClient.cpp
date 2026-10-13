@@ -192,6 +192,7 @@ void ProviderServiceClient::post(const QString &path, QByteArray body,
   QNetworkRequest request(route(path));
   request.setHeader(QNetworkRequest::ContentTypeHeader,
                     QStringLiteral("application/json"));
+  request.setRawHeader(QByteArrayLiteral("X-Wave-Protocol"), QByteArrayLiteral("3"));
   request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                        QNetworkRequest::ManualRedirectPolicy);
   request.setTransferTimeout(15000);
@@ -265,6 +266,7 @@ void ProviderServiceClient::postRaw(const QString &path, QByteArray body,
   }
   QNetworkRequest request(route(path));
   request.setHeader(QNetworkRequest::ContentTypeHeader, QString::fromLatin1(contentType));
+  request.setRawHeader(QByteArrayLiteral("X-Wave-Protocol"), QByteArrayLiteral("3"));
   request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                        QNetworkRequest::ManualRedirectPolicy);
   request.setTransferTimeout(15000);

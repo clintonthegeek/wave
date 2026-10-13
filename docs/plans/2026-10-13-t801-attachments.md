@@ -33,9 +33,8 @@ collected after the specified grace period.
    conversation entitlement and exact accepted attachment reference. A remote
    replica uploads bytes to the home before forwarding a referencing batch and
    fetches bytes from the home on an authorized read; it never invents a reference.
-6. Keep Stage-8 payload and transport entry points disabled in normal protocol-2
-   sessions until the coordinated protocol-3 portfolio release. Tests explicitly
-   opt into the feature path; existing consumers remain unaffected.
+6. Gate attachment transfer on the coordinated protocol-3 user session and
+   provider-service marker. There is no mixed-version fallback.
 7. Add `tst_attachments` to CTest and exercise real user WebSocket requests,
    provider mTLS transfer, event replay, restart, ACL denial, malformed requests,
    and orphan collection.

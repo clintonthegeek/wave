@@ -45,6 +45,7 @@ QByteArray httpResponse(int status, const QByteArray &body) {
                             : status == 403 ? "Forbidden"
                             : status == 404 ? "Not Found"
                             : status == 413 ? "Payload Too Large"
+                            : status == 426 ? "Upgrade Required"
                             : status == 503 ? "Service Unavailable"
                                             : "Method Not Allowed";
   return "HTTP/1.1 " + QByteArray::number(status) + " " + reason +
@@ -229,6 +230,9 @@ void ProviderServiceServer::onReadyRead() {
   bool hasContentLength = false;
   bool hasContentType = false;
   bool hasHost = false;
+  bool hasWaveProtocol = false;
+  bool duplicateWaveProtocol = false;
+  QByteArray waveProtocol;
   QByteArray requestContentType;
   for (qsizetype i = 1; i < lines.size(); ++i) {
     const QByteArray line = lines.at(i).trimmed();
@@ -261,6 +265,13 @@ void ProviderServiceServer::onReadyRead() {
         break;
       }
       hasHost = true;
+    } else if (key == "x-wave-protocol") {
+      if (hasWaveProtocol) {
+        duplicateWaveProtocol = true;
+        continue;
+      }
+      hasWaveProtocol = true;
+      waveProtocol = value;
     } else if (key == "transfer-encoding" || key == "content-encoding") {
       bad = true;
       break;
@@ -269,6 +280,11 @@ void ProviderServiceServer::onReadyRead() {
   if (bad || contentLength < 0 || !hasContentLength || !hasContentType ||
       !hasHost) {
     respond(socket, 400, "{}");
+    return;
+  }
+  if (duplicateWaveProtocol || !hasWaveProtocol
+      || waveProtocol != QByteArrayLiteral("3")) {
+    respond(socket, 426, QByteArrayLiteral("{\"error\":\"unsupported protocol\"}"));
     return;
   }
   const qint64 bodyLimit = requestContentType == "application/octet-stream"
@@ -329,7 +345,7 @@ void ProviderServiceServer::process(QSslSocket *socket,
                                       values.value(QStringLiteral("name")))
         : std::nullopt;
     const ConversationId conversation{values.value(QStringLiteral("conversation"))};
-    if (!m_attachmentTestMode || m_attachments == nullptr || !reference
+    if (m_attachments == nullptr || !reference
         || !conversation.value.endsWith(QStringLiteral("@") + m_home.domain)
         || !m_store.providerMayWrite(conversation, Host{*domain})) {
       respond(socket, 200, encodedFrame(Wire::RefusalFrame{}));
@@ -359,7 +375,7 @@ void ProviderServiceServer::process(QSslSocket *socket,
     const QSet<QString> expected{QStringLiteral("conversation"), QStringLiteral("digest")};
     const ConversationId conversation{values.value(QStringLiteral("conversation"))};
     const QString digest = values.value(QStringLiteral("digest"));
-    if (!m_attachmentTestMode || m_attachments == nullptr || keys != expected
+    if (m_attachments == nullptr || keys != expected
         || !conversation.value.endsWith(QStringLiteral("@") + m_home.domain)
         || !m_store.providerMayRead(conversation, Host{*domain})) {
       respond(socket, 200, encodedFrame(Wire::RefusalFrame{}));

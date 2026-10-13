@@ -3344,3 +3344,23 @@ renderer. Parent and private-child histories are queried independently, and
 revocation prevents even the head from being returned. The store-backed gate
 also drives all three playback controls. All 25 dev CTest targets and the
 release build passed; the coordinated Stage-8 demo gate remains.
+
+## 2026-10-13 — T-806 releases the Stage-8 portfolio on protocol 3
+
+The default socket client and server now negotiate protocol 3, and the provider
+service requires one `X-Wave-Protocol: 3` marker before serving any route. This
+is a coordinated cutover: a protocol-2-only client receives no membership, and
+an unmarked or version-2 provider receives HTTP 426. With no installed users,
+providers or retained data, a mixed-version fallback would preserve no useful
+deployment and would leave the selected typed payloads unavailable to normal
+consumers.
+
+Stage-8 features now run on the production path without test-mode switches. A
+live two-client shared-conversation workflow covers attachment upload, download
+and history replay; current and historical search; a revision-checked checklist
+update; a scoped robot contribution; semantic playback; and parent-only search
+isolation for an anchored private child. The durable attachment test closes and
+reopens the event and blob stores to confirm replay. The full dev suite passes
+25/25 and the release build passes. T-707 was cancelled because its stated
+strategy-shift condition has not occurred; a future shift should open a new ADR
+and task instead of leaving a dormant queue entry.

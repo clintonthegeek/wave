@@ -55,7 +55,7 @@ private Q_SLOTS:
 
     void aClientThatLogsInComesOnline();
     void aConnectedClientReconnectsAfterTheHostRestarts();
-    void protocolNegotiationSelectsV2AndRejectsIncompleteOffers();
+    void protocolNegotiationSelectsV3AndRejectsV2OnlyOffers();
     void aWrongPasswordIsRefusedWithNothingToGoOn();
     void aFrameBeforeALoginIsRefused();
     void aSubscriptionToSomethingThisServerDoesNotHoldIsRefused();
@@ -160,7 +160,6 @@ void TestSocket::initTestCase()
                 .has_value());
 
     m_server = new Server::SocketServer(*m_store, *m_users, *m_transport);
-    m_server->enableStageEightTestMode(true);
     m_providerXmpp = new Server::ProviderXmppControl(
         Host{QStringLiteral("waves.local")}, QUrl(QStringLiteral("https://provider.example/wave")),
         QStringLiteral("test-only-secret"));
@@ -224,7 +223,7 @@ void TestSocket::aClientThatLogsInComesOnline()
     QVERIFY(!transport->isOffline());
     QVERIFY2(transport->negotiatedProtocolVersion().has_value(),
              "the current client must send an explicit protocol offer");
-    QCOMPARE(*transport->negotiatedProtocolVersion(), 2);
+    QCOMPARE(*transport->negotiatedProtocolVersion(), 3);
     QVERIFY2(!transport->token().isEmpty(),
              "the client is Online holding no token, so every reconnect would have to send the "
              "password again");
@@ -262,7 +261,6 @@ void TestSocket::aConnectedClientReconnectsAfterTheHostRestarts()
              "destroying the host did not interrupt the established session");
 
     auto *replacement = new Server::SocketServer(*m_store, *m_users, *m_transport);
-    replacement->enableStageEightTestMode(true);
     replacement->setProviderXmppControl(m_providerXmpp);
     quint16 replacementPort = 0;
     const auto failure = replacement->listen(m_port, &replacementPort);
@@ -280,9 +278,9 @@ void TestSocket::aConnectedClientReconnectsAfterTheHostRestarts()
              "the automatically restored session did not retain a usable token");
 }
 
-void TestSocket::protocolNegotiationSelectsV2AndRejectsIncompleteOffers()
+void TestSocket::protocolNegotiationSelectsV3AndRejectsV2OnlyOffers()
 {
-    const Wire::Hello::Offer compatible{true, {1, 2},
+    const Wire::Hello::Offer compatible{true, {3},
                                         {QStringLiteral("wdlt1"), QStringLiteral("wpos2")}};
     QWebSocket socket;
     QList<Wire::Frame> frames;
@@ -313,7 +311,7 @@ void TestSocket::protocolNegotiationSelectsV2AndRejectsIncompleteOffers()
     const auto &welcome = std::get<Wire::Welcome>(*welcomeIt);
     QVERIFY2(welcome.protocolVersion.has_value(),
              "an offered handshake must report its selected protocol version");
-    QCOMPARE(*welcome.protocolVersion, 2);
+    QCOMPARE(*welcome.protocolVersion, 3);
     QCOMPARE(welcome.documentAdapter, std::optional<QString>(QStringLiteral("wdlt1")));
     const QByteArray token = welcome.token;
     socket.close();
@@ -333,7 +331,8 @@ void TestSocket::protocolNegotiationSelectsV2AndRejectsIncompleteOffers()
              "the incompatible-offer socket never connected");
     const Wire::Hello unsupported{Actor{QStringLiteral("clinton@waves.local")},
                                   QStringLiteral("clinton-password"),
-                                  Wire::Hello::Offer{true, {2}, {QStringLiteral("wdlt1")}}};
+                                  Wire::Hello::Offer{true, {2},
+                                                     {QStringLiteral("wdlt1"), QStringLiteral("wpos2")}}};
     const auto unsupportedBytes = Wire::encode(Wire::Frame{unsupported});
     QVERIFY2(unsupportedBytes.has_value(), "a well-formed v2-only offer did not encode");
     retrySocket.sendTextMessage(QString::fromUtf8(*unsupportedBytes));
@@ -342,17 +341,21 @@ void TestSocket::protocolNegotiationSelectsV2AndRejectsIncompleteOffers()
                      return std::holds_alternative<Wire::UnsupportedVersionFrame>(frame);
                  });
              }),
-             "the server accepted an offer missing the positioned-thread reader");
+             "the server accepted a version-2-only offer");
     const auto unsupportedIt = std::find_if(retryFrames.cbegin(), retryFrames.cend(),
                                             [](const Wire::Frame &frame) {
         return std::holds_alternative<Wire::UnsupportedVersionFrame>(frame);
     });
     QCOMPARE(std::get<Wire::UnsupportedVersionFrame>(*unsupportedIt).supportedProtocols,
-             QList<int>({2}));
+             QList<int>({3}));
     QVERIFY2(std::none_of(retryFrames.cbegin(), retryFrames.cend(), [](const Wire::Frame &frame) {
                  return std::holds_alternative<Wire::Membership>(frame);
              }),
              "an incompatible handshake disclosed account membership");
+    QVERIFY2(std::none_of(retryFrames.cbegin(), retryFrames.cend(), [](const Wire::Frame &frame) {
+                 return std::holds_alternative<Wire::Events>(frame);
+             }),
+             "an incompatible handshake disclosed conversation content");
 
     retrySocket.close();
     QVERIFY2(waitFor([&] { return retrySocket.state() == QAbstractSocket::UnconnectedState; }),
@@ -385,7 +388,7 @@ void TestSocket::protocolNegotiationSelectsV2AndRejectsIncompleteOffers()
     });
     QVERIFY2(std::get<Wire::Welcome>(*authWelcome).protocolVersion.has_value(),
              "reconnected offered session must report the selected protocol");
-    QCOMPARE(*std::get<Wire::Welcome>(*authWelcome).protocolVersion, 2);
+    QCOMPARE(*std::get<Wire::Welcome>(*authWelcome).protocolVersion, 3);
     QCOMPARE(std::get<Wire::Welcome>(*authWelcome).documentAdapter,
              std::optional<QString>(QStringLiteral("wdlt1")));
     authSocket.close();
@@ -1508,7 +1511,7 @@ void TestSocket::privateMembershipStaysScopedAcrossReconnectAndParentHistory()
 
     // Authenticate a raw Carol socket so the assertion inspects the actual
     // server frames, including membership and constant refusals.
-    const Wire::Hello::Offer offer{true, {1, 2},
+    const Wire::Hello::Offer offer{true, {3},
                                    {QStringLiteral("wdlt1"), QStringLiteral("wpos2")}};
     QWebSocket carolSocket;
     QStringList receivedBytes;

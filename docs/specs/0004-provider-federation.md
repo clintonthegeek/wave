@@ -1,6 +1,6 @@
 # Provider federation contract
 
-**Status:** binding · **Version:** 1 · **Date:** 2026-10-13 · **Task:** T-700
+**Status:** binding · **Version:** 2 · **Date:** 2026-10-13 · **Task:** T-806
 **Amends:** stage-7 path in `docs/specs/0003-wave-0.1-evolution-path.md`;
 ADR 0002 is clarified by ADR 0019. The operation and event formats in
 `0001-wave-0.1-protocol.md` remain canonical.
@@ -102,6 +102,13 @@ and response bodies to 16 MiB. History pages contain at most eight events.
 The home requires a valid client certificate whose DNS
 subjectAltName is exactly the canonical provider domain and whose domain is in
 local default-deny trust policy. A body field never overrides that identity.
+
+Every request MUST include exactly one `X-Wave-Protocol: 3` header. A missing,
+duplicated, malformed, or non-3 value receives HTTP 426 before the service
+reads the route body or discloses membership, history, or batch outcomes.
+Provider clients send this marker on every request. There is no protocol-2
+fallback or mixed-version provider session; providers upgrade together with
+Wave's protocol-3 consumer release (ADR 0026).
 
 The membership request has an empty JSON object as its body and returns the
 existing `Wire::Membership` JSON frame. History requests and responses are

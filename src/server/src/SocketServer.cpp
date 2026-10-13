@@ -16,15 +16,15 @@ namespace Wave::Server
 namespace
 {
 constexpr std::chrono::seconds kSessionLifetime{std::chrono::hours(24)};
-const QList<int> kSupportedProtocols{2};
+const QList<int> kSupportedProtocols{3};
 
 std::optional<int> selectProtocol(const Wire::Hello::Offer &offer)
 {
-    if (!offer.present || !offer.supportedProtocols.contains(2)
+    if (!offer.present || !offer.supportedProtocols.contains(3)
         || !offer.documentAdapters.contains(QStringLiteral("wdlt1"))
         || !offer.documentAdapters.contains(QStringLiteral("wpos2")))
         return std::nullopt;
-    return 2;
+    return 3;
 }
 }
 
@@ -351,7 +351,7 @@ void SocketServer::onBinaryMessageReceived(const QByteArray &message)
 
 void SocketServer::handleUploadAttachment(Peer &peer, const Wire::UploadAttachment &upload)
 {
-    const bool featureEnabled = peer.protocolVersion == 3 || m_stageEightTestMode;
+    const bool featureEnabled = peer.protocolVersion == 3;
     if (!featureEnabled || m_attachments == nullptr || peer.pendingAttachmentUpload
         || !peer.actor || !m_store.actorMayWrite(upload.conversation, *peer.actor)) {
         sendRefusal(peer, QStringLiteral("attachment upload is unavailable or unauthorized"));
@@ -370,7 +370,7 @@ void SocketServer::handleUploadAttachment(Peer &peer, const Wire::UploadAttachme
 void SocketServer::handleDownloadAttachment(Peer &peer,
                                             const Wire::DownloadAttachment &download)
 {
-    const bool featureEnabled = peer.protocolVersion == 3 || m_stageEightTestMode;
+    const bool featureEnabled = peer.protocolVersion == 3;
     if (!featureEnabled || m_attachments == nullptr || !peer.actor
         || !m_store.actorMayRead(download.conversation, *peer.actor)) {
         sendRefusal(peer, QStringLiteral("attachment download is unavailable or unauthorized"));
@@ -433,7 +433,7 @@ void SocketServer::handleSearch(Peer &peer, const Wire::SearchRequestFrame &requ
 {
     Wire::SearchResultsFrame response;
     response.requestId = request.requestId;
-    const bool featureEnabled = peer.protocolVersion == 3 || m_stageEightTestMode;
+    const bool featureEnabled = peer.protocolVersion == 3;
     if (!featureEnabled || !peer.actor) {
         response.status = Wire::SearchStatus::Unavailable;
         send(peer, response);
@@ -543,20 +543,14 @@ void SocketServer::handleAuth(Peer &peer, const Wire::Auth &auth)
 
 void SocketServer::handleRobotHello(Peer &peer, const Wire::RobotHello &hello)
 {
-    // Stage 8 is not released in production until all five gates pass. Test
-    // servers can exercise the exact service path behind the existing switch.
-    if (!m_stageEightTestMode) {
-        sendRefusal(peer, QStringLiteral("robot authentication is not enabled"));
+    const auto selected = selectProtocol(hello.offer);
+    if (!selected) {
+        send(peer, Wire::UnsupportedVersionFrame{kSupportedProtocols});
         return;
     }
     const auto robot = m_users.authenticateRobot(hello.credentialId, hello.secret);
     if (!robot || !isLocalActor(robot->actor)) {
         sendRefusal(peer, QStringLiteral("robot credential was rejected"));
-        return;
-    }
-    const auto selected = selectProtocol(hello.offer);
-    if (!selected) {
-        send(peer, Wire::UnsupportedVersionFrame{kSupportedProtocols});
         return;
     }
     peer.actor = robot->actor;

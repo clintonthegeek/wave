@@ -69,7 +69,7 @@ bool makeIdentity(const QString &dir, const QString &name,
 
 QByteArray tlsPost(quint16 port, const QByteArray &path, const QByteArray &body,
                    const QSslCertificate &ca, const QSslCertificate &clientCert,
-                   const QSslKey &clientKey) {
+                   const QSslKey &clientKey, QByteArray protocol = QByteArrayLiteral("3")) {
   QSslSocket client;
   QSslConfiguration config = QSslConfiguration::defaultConfiguration();
   config.setCaCertificates({ca});
@@ -83,12 +83,14 @@ QByteArray tlsPost(quint16 port, const QByteArray &path, const QByteArray &body,
   timeout.setSingleShot(true);
   QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
   QObject::connect(&client, &QSslSocket::encrypted, &client,
-                   [&client, path, body] {
-                     const QByteArray request =
-                         "POST " + path +
+                   [&client, path, body, protocol] {
+                     QByteArray request = "POST " + path +
                          " HTTP/1.1\r\nHost: alpha.example\r\nContent-Type: "
-                         "application/json\r\nContent-Length: " +
-                         QByteArray::number(body.size()) + "\r\n\r\n" + body;
+                         "application/json\r\n";
+                     if (!protocol.isNull())
+                       request += "X-Wave-Protocol: " + protocol + "\r\n";
+                     request += "Content-Length: " + QByteArray::number(body.size()) +
+                         "\r\n\r\n" + body;
                      client.write(request);
                    });
   QObject::connect(&client, &QSslSocket::readyRead, &loop,
@@ -230,7 +232,6 @@ void TestProviderService::
                                         Host{QStringLiteral("alpha.example")},
                                         trust, QStringLiteral("/service"));
   service.setAttachmentBlobStore(&blobs);
-  service.enableAttachmentTestMode(true);
   quint16 port = 0;
   const auto listenFailure = service.listen(0, serverCert.first(), serverKey,
                                             ca, &port, QHostAddress::LocalHost);
@@ -257,6 +258,17 @@ void TestProviderService::
            "membership response was not the existing Wire::Membership frame");
   QCOMPARE(std::get<Wire::Membership>(*frame).conversations,
            QList<ConversationId>{conversation});
+
+  const QByteArray missingVersion = tlsPost(
+      port, "/service/v1/membership", "{}", ca.first(), clientCert.first(),
+      clientKey, QByteArray{});
+  QVERIFY2(missingVersion.startsWith("HTTP/1.1 426 "),
+           "an mTLS provider without the protocol-3 marker must be refused");
+  const QByteArray oldVersion = tlsPost(
+      port, "/service/v1/membership", "{}", ca.first(), clientCert.first(),
+      clientKey, QByteArrayLiteral("2"));
+  QVERIFY2(oldVersion.startsWith("HTTP/1.1 426 "),
+           "an old provider protocol must not receive membership");
 
   const HistoryHash genesis{QByteArray(HistoryHash::ByteLength, '\0')};
   const Wire::Request request{conversation, NoSeq,

@@ -18,7 +18,7 @@ namespace
 {
 Hello::Offer currentOffer()
 {
-    return Hello::Offer{true, {2}, {QStringLiteral("wdlt1"), QStringLiteral("wpos2")}};
+    return Hello::Offer{true, {3}, {QStringLiteral("wdlt1"), QStringLiteral("wpos2")}};
 }
 }
 
@@ -246,7 +246,7 @@ void WebSocketTransport::uploadAttachment(const ConversationId &conversation,
         callback(std::nullopt, QStringLiteral("another attachment transfer is in flight"));
         return;
     }
-    if (isOffline() || (m_negotiatedProtocolVersion != 2 && m_negotiatedProtocolVersion != 3)) {
+    if (isOffline() || m_negotiatedProtocolVersion != 3) {
         callback(std::nullopt, QStringLiteral("attachment transfer is unavailable in this session"));
         return;
     }
@@ -270,7 +270,7 @@ void WebSocketTransport::downloadAttachment(const ConversationId &conversation,
         callback(std::nullopt, QStringLiteral("another attachment transfer is in flight"));
         return;
     }
-    if (isOffline() || (m_negotiatedProtocolVersion != 2 && m_negotiatedProtocolVersion != 3)) {
+    if (isOffline() || m_negotiatedProtocolVersion != 3) {
         callback(std::nullopt, QStringLiteral("attachment transfer is unavailable in this session"));
         return;
     }
@@ -290,7 +290,7 @@ void WebSocketTransport::search(const SearchRequest &request,
 {
     if (!callback)
         return;
-    if (isOffline() || (m_negotiatedProtocolVersion != 2 && m_negotiatedProtocolVersion != 3)) {
+    if (isOffline() || m_negotiatedProtocolVersion != 3) {
         callback(std::nullopt, QStringLiteral("search is unavailable in this session"));
         return;
     }
@@ -351,7 +351,7 @@ void WebSocketTransport::onTextMessageReceived(const QString &message)
     }
 
     if (const auto *welcome = std::get_if<Welcome>(&*decoded)) {
-        if (welcome->protocolVersion != 2 || welcome->documentAdapter != QStringLiteral("wdlt1")) {
+        if (welcome->protocolVersion != 3 || welcome->documentAdapter != QStringLiteral("wdlt1")) {
             m_connectionDesired = false;
             setState(ConnectionState::Offline);
             m_socket->close();

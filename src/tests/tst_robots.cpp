@@ -79,7 +79,6 @@ private Q_SLOTS:
                      "the one-time secret must carry 256 random bits as lowercase hex");
 
             Server::SocketServer server(store, users, local);
-            server.enableStageEightTestMode(true);
             quint16 port = 0;
             QVERIFY2(!server.listen(0, &port), "robot test server must listen on loopback");
             const QUrl url(QStringLiteral("ws://127.0.0.1:%1").arg(port));

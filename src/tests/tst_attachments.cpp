@@ -4,6 +4,9 @@
 #include "wave/Document.h"
 #include "wave/EventStore.h"
 #include "wave/LocalTransport.h"
+#include "wave/LogCache.h"
+#include "wave/StoreConversationSource.h"
+#include "wave/LocalStore.h"
 #include "wave/StoreConversationSource.h"
 #include "wave/server/SocketServer.h"
 #include "wave/server/UserStore.h"
@@ -197,7 +200,7 @@ private Q_SLOTS:
         QObject::disconnect(capture);
     }
 
-    void authenticatedSocketUploadCommitAndAuthorizedDownload()
+    void protocolThreeStageEightSharedConsumerWorkflow()
     {
         QTemporaryDir temporary;
         QVERIFY2(temporary.isValid(), "temporary attachment directory must be available");
@@ -223,6 +226,7 @@ private Q_SLOTS:
         quint16 port = 0;
         QVERIFY2(!server.listen(0, &port), "test WebSocket server must bind an ephemeral port");
         QVERIFY(port != 0);
+        const QUrl url(QStringLiteral("ws://127.0.0.1:%1").arg(port));
 
         const auto waitFor = [](const std::function<bool()> &predicate) {
             QElapsedTimer timer;
@@ -234,9 +238,8 @@ private Q_SLOTS:
             }
             return true;
         };
-        const auto login = [port, &waitFor](const Actor &actor, const QString &password) {
-            auto *client = new Wire::WebSocketTransport(
-                QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(port)));
+        const auto login = [url, &waitFor](const Actor &actor, const QString &password) {
+            auto *client = new Wire::WebSocketTransport(url);
             client->setCredentials(actor, password);
             client->connectToHost();
             if (!waitFor([client] { return client->connectionState() == ConnectionState::Online; })) {
@@ -253,19 +256,6 @@ private Q_SLOTS:
 
         const QByteArray bytes("payload from authenticated client\0with binary",
                                sizeof("payload from authenticated client\0with binary") - 1);
-        std::optional<AttachmentReference> disabledUpload;
-        QString disabledError;
-        ownerClient->uploadAttachment(conversation, QStringLiteral("application/octet-stream"),
-            QStringLiteral("payload.bin"), bytes,
-            [&disabledUpload, &disabledError](std::optional<AttachmentReference> reference, QString error) {
-                disabledUpload = std::move(reference);
-                disabledError = std::move(error);
-            });
-        QVERIFY2(waitFor([&] { return !disabledError.isEmpty(); }),
-                 "protocol-2 production mode must refuse Stage-8 transfer");
-        QVERIFY(!disabledUpload.has_value());
-        server.enableStageEightTestMode(true);
-
         QList<OperationOutcome> outcomes;
         QObject::connect(ownerClient.get(), &WaveTransport::batchResolved, ownerClient.get(),
             [&outcomes](const ConversationId &, const QString &,
@@ -331,6 +321,9 @@ private Q_SLOTS:
         std::unique_ptr<Wire::WebSocketTransport> memberClient(
             login(member, QStringLiteral("member-pass")));
         QVERIFY2(memberClient, "granted member must authenticate");
+        QObject::connect(memberClient.get(), &WaveTransport::batchResolved, memberClient.get(),
+            [&outcomes](const ConversationId &, const QString &,
+                        const QList<OperationOutcome> &resolved) { outcomes = resolved; });
         std::optional<QByteArray> downloaded;
         QString downloadError;
         memberClient->downloadAttachment(conversation, uploaded->digest(),
@@ -342,6 +335,147 @@ private Q_SLOTS:
                  "authorized download must receive a terminal result");
         QVERIFY2(downloaded.has_value(), qPrintable(downloadError));
         QCOMPARE(*downloaded, bytes);
+
+        // Keep the remaining Stage-8 features in this same live conversation:
+        // the release gate must exercise the consumer boundary as a whole.
+        const BlockId historyBlock{QStringLiteral("00000000-0000-4000-8000-000000000002")};
+        InsertBlock historical;
+        historical.block = historyBlock;
+        historical.parentThread = ThreadId{QStringLiteral("root")};
+        historical.positionIntent = InsertIntent::end();
+        historical.body = QStringLiteral("stageeighthistoricalneedle");
+        outcomes.clear();
+        ownerClient->submit(OperationBatch::create(conversation, {Operation{historical}}));
+        QVERIFY2(waitFor([&] { return outcomes.size() == 1; }), "historical search seed must resolve");
+        QVERIFY2(std::holds_alternative<Applied>(outcomes.first()), "search seed must be accepted");
+        ReplaceBody edit{historyBlock, FirstRevision, QStringLiteral("stageeightcurrentneedle")};
+        outcomes.clear();
+        ownerClient->submit(OperationBatch::create(conversation, {Operation{edit}}));
+        QVERIFY2(waitFor([&] { return outcomes.size() == 1; }), "search edit must resolve");
+        QVERIFY2(std::holds_alternative<Applied>(outcomes.first()), "search edit must be accepted");
+        auto remoteSearch = [&](Wire::WebSocketTransport &client, const QString &query,
+                                SearchScope scope) {
+            std::optional<SearchPage> page;
+            QString error;
+            client.search(SearchRequest{query, scope, 10, {}},
+                [&page, &error](std::optional<SearchPage> result, QString failure) {
+                    page = std::move(result);
+                    error = std::move(failure);
+                });
+            if (!waitFor([&] { return page.has_value() || !error.isEmpty(); }))
+                return QList<SearchResult>{};
+            return page ? page->results : QList<SearchResult>{};
+        };
+        QVERIFY2(!remoteSearch(*memberClient, QStringLiteral("stageeightcurrentneedle"),
+                               SearchScope::Current).isEmpty(),
+                 "an authenticated consumer must search current content");
+        QVERIFY2(!remoteSearch(*memberClient, QStringLiteral("stageeighthistoricalneedle"),
+                               SearchScope::History).isEmpty(),
+                 "an authenticated consumer must search prior revisions");
+
+        const BlockId checklistBlock{QStringLiteral("00000000-0000-4000-8000-000000000003")};
+        InsertBlock checklist;
+        checklist.block = checklistBlock;
+        checklist.parentThread = ThreadId{QStringLiteral("root")};
+        checklist.positionIntent = InsertIntent::end();
+        checklist.bodyFormat = BodyFormat::waveBlocksJson();
+        checklist.body = QStringLiteral("[{\"type\":\"gadget\",\"version\":1,\"app\":\"checklist/v1\",\"label\":\"Release\",\"items\":[{\"id\":\"11111111111111111111111111111111\",\"text\":\"Ship\",\"checked\":false}]}]");
+        outcomes.clear();
+        ownerClient->submit(OperationBatch::create(conversation, {Operation{checklist}}));
+        QVERIFY2(waitFor([&] { return outcomes.size() == 1; }), "typed checklist must resolve");
+        QVERIFY2(std::holds_alternative<Applied>(outcomes.first()), "typed checklist must be accepted");
+        ReplaceBody checked{checklistBlock, FirstRevision,
+            QStringLiteral("[{\"type\":\"gadget\",\"version\":1,\"app\":\"checklist/v1\",\"label\":\"Release\",\"items\":[{\"id\":\"11111111111111111111111111111111\",\"text\":\"Ship\",\"checked\":true}]}]"),
+            BodyFormat::waveBlocksJson()};
+        outcomes.clear();
+        memberClient->submit(OperationBatch::create(conversation, {Operation{checked}}));
+        QVERIFY2(waitFor([&] { return outcomes.size() == 1; }), "member checklist update must resolve");
+        QVERIFY2(std::holds_alternative<Applied>(outcomes.first()), "member checklist update must be accepted");
+
+        const Actor robot{QStringLiteral("robot@waves.local")};
+        outcomes.clear();
+        ownerClient->submit(OperationBatch::create(conversation,
+            {Operation{AddParticipant{robot, Role::Participant}}}));
+        QVERIFY2(waitFor([&] { return outcomes.size() == 1; }), "robot membership event must resolve");
+        const auto credential = users.issueRobotCredential(
+            robot, {conversation}, {OperationType::InsertBlock});
+        QVERIFY2(credential.has_value(), qPrintable(users.lastError()));
+        Wire::WebSocketTransport robotClient(url);
+        robotClient.setRobotCredentials(credential->id, credential->secret);
+        robotClient.connectToHost();
+        QVERIFY2(waitFor([&] { return robotClient.connectionState() == ConnectionState::Online; }),
+                 "production protocol-3 robot authentication must succeed");
+        QObject::connect(&robotClient, &WaveTransport::batchResolved, &robotClient,
+            [&outcomes](const ConversationId &, const QString &,
+                        const QList<OperationOutcome> &resolved) { outcomes = resolved; });
+        InsertBlock contribution;
+        contribution.block = BlockId{QStringLiteral("00000000-0000-4000-8000-000000000004")};
+        contribution.parentThread = ThreadId{QStringLiteral("root")};
+        contribution.positionIntent = InsertIntent::end();
+        contribution.body = QStringLiteral("robot contribution");
+        outcomes.clear();
+        robotClient.submit(OperationBatch::create(conversation, {Operation{contribution}}));
+        QVERIFY2(waitFor([&] { return outcomes.size() == 1; }), "scoped robot contribution must resolve");
+        QVERIFY2(std::holds_alternative<Applied>(outcomes.first()), "scoped robot contribution must be accepted");
+
+        const Actor carol{QStringLiteral("carol@waves.local")};
+        QVERIFY(users.createUser(carol, QStringLiteral("Carol"), QStringLiteral("carol-pass")));
+        outcomes.clear();
+        ownerClient->submit(OperationBatch::create(conversation,
+            {Operation{AddParticipant{carol, Role::Participant}}}));
+        QVERIFY2(waitFor([&] { return outcomes.size() == 1; }), "parent-only reader membership must resolve");
+        const ConversationId child{QStringLiteral("11111111111111111111111111111111@waves.local")};
+        CreateConversation privateChild{child, Host{QStringLiteral("waves.local")},
+            QStringLiteral("Private"), ConversationAnchor{conversation, Anchor{historyBlock, Position::null()}}};
+        outcomes.clear();
+        ownerClient->submit(OperationBatch::create(child,
+            {Operation{privateChild}, Operation{AddParticipant{member, Role::Participant}}}));
+        QVERIFY2(waitFor([&] { return outcomes.size() == 2; }), "private child invitation must resolve");
+        QVERIFY(std::holds_alternative<Applied>(outcomes.at(0)));
+        QVERIFY(std::holds_alternative<Applied>(outcomes.at(1)));
+        InsertBlock secret;
+        secret.block = BlockId{QStringLiteral("00000000-0000-4000-8000-000000000005")};
+        secret.parentThread = ThreadId{QStringLiteral("root")};
+        secret.positionIntent = InsertIntent::end();
+        secret.body = QStringLiteral("stageeightprivatechildneedle");
+        outcomes.clear();
+        memberClient->submit(OperationBatch::create(child, {Operation{secret}}));
+        QVERIFY2(waitFor([&] { return outcomes.size() == 1; }), "private child content must resolve");
+        QVERIFY(std::holds_alternative<Applied>(outcomes.first()));
+        Wire::WebSocketTransport carolClient(url);
+        carolClient.setCredentials(carol, QStringLiteral("carol-pass"));
+        carolClient.connectToHost();
+        QVERIFY2(waitFor([&] { return carolClient.connectionState() == ConnectionState::Online; }),
+                 "parent-only consumer must authenticate");
+        QVERIFY2(remoteSearch(carolClient, QStringLiteral("stageeightprivatechildneedle"),
+                              SearchScope::Both).isEmpty(),
+                 "parent-only consumer must not search private-child content");
+
+        LocalStore local(temporary.path());
+        QVERIFY2(!local.open(), "semantic playback local state must open");
+        LogCache cache(events);
+        StoreConversationSource source(events, &cache, memberClient.get(), local);
+        source.setActor(member);
+        QVERIFY2(source.nextSemanticEvent(conversation, NoSeq, SemanticEventKind::Edit).has_value(),
+                 "consumer semantic navigation must find the shared edit");
+
+        QList<Event> replayed;
+        QObject::connect(memberClient.get(), &WaveTransport::operationsDelivered,
+                         memberClient.get(),
+            [&replayed](const ConversationId &, Seq, Seq, const QList<Event> &batch) {
+                replayed.append(batch);
+            });
+        memberClient->requestOperations(conversation, NoSeq);
+        QVERIFY2(waitFor([&] { return !replayed.isEmpty(); }),
+                 "a second consumer must replay the shared conversation history");
+        bool replayContainsAttachment = false;
+        for (const Event &event : replayed) {
+            if (const auto *inserted = std::get_if<InsertBlock>(&event.operation);
+                inserted && inserted->block == insert.block)
+                replayContainsAttachment = inserted->body.contains(uploaded->digest());
+        }
+        QVERIFY2(replayContainsAttachment,
+                 "history replay must retain the typed attachment reference");
 
         outcomes.clear();
         ownerClient->submit(OperationBatch::create(conversation,

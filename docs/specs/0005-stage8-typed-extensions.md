@@ -1,12 +1,14 @@
 # Stage 8 typed extensions
 
-**Status:** binding · **Version:** 2 · **Date:** 2026-10-13 · **Task:** T-803
+**Status:** binding · **Version:** 3 · **Date:** 2026-10-13 · **Task:** T-806
 **Decision:** [ADR 0020](../adr/0020-stage8-typed-extension-boundaries.md)
 **Attachment transfer:** [ADR 0021](../adr/0021-attachment-transfer-seam.md)
 **Amends:** version 1; extension points and stage-8 statements in
 [`0001-wave-0.1-protocol.md`](0001-wave-0.1-protocol.md), especially §§4.5,
 4.5.3, 7 and 12. [ADR 0024](../adr/0024-robot-credential-sessions.md) binds
-the service-authentication seam. **Supersedes:** version 1 of this spec.
+the service-authentication seam. [ADR 0026](../adr/0026-provider-service-requires-protocol-3.md)
+binds the provider service release boundary. **Supersedes:** versions 1 and 2
+of this spec.
 
 This specification selects all five Stage-8 tasks and fixes their order,
 protocol boundaries and acceptance gates. It does not authorize implementation
@@ -41,6 +43,9 @@ Implement one extension at a time in this order:
 
 The order preserves the roadmap's value order. Each task has a separate gate;
 passing one does not pass the Stage-8 portfolio gate.
+
+T-806 runs the selected features together under the production protocol-3
+boundary. Stage 8 is complete only after that shared-document demo passes.
 
 ## 2. Shared rules
 
@@ -85,15 +90,14 @@ extension may provide a more informative denial.
 
 Typed identifiers and payload schemas are versioned independently of the
 transport. Version 1 readers reject malformed known payloads and never discard
-unknown fields silently. The Stage-8 release establishes Wave protocol version
-3 as a coordinated upgrade boundary after all five task gates pass. Until that
-release, intermediate work remains disabled and the shipped protocol stays at
-version 2. Before enabling any Stage-8 payload or service route, every client
-and provider in the deployment must run a version-3 reader and writer. The
-authentication handshake refuses a version-2-only client before returning
-membership or content; the provider service refuses replication from a peer
-that has not completed the same upgrade. There is no mixed-version fallback
-and no conversion of accepted event bytes.
+unknown fields silently. The T-806 Stage-8 release established Wave protocol
+version 3 as a coordinated upgrade boundary after all five feature gates and
+the shared demo passed. Every client and provider must run a version-3 reader
+and writer before using a Stage-8 payload or service route. The authentication
+handshake refuses a version-2-only client before returning membership or
+content; the provider service refuses replication from a peer that has not
+completed the same upgrade. There is no mixed-version fallback and no
+conversion of accepted event bytes.
 
 Wave has no installed client/provider population and no retained user data that
 requires mixed-version compatibility. Version 3 is therefore a documented

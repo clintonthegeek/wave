@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–7 passed; T-704/T-706 and T-801–T-805 are complete. Stage 8 now needs its coordinated demo gate before the protocol-3 release; T-707 remains dormant unless strategy changes.
+Stages 0–8 passed. T-806 completed the coordinated protocol-3 consumer/provider cutover and shared Stage-8 demo; there are no actionable tasks in the current queue.
 
 ## Boundaries that govern the next work
 

@@ -71,10 +71,6 @@ public:
     void setProviderXmppControl(ProviderXmppControl *control);
     void setProviderReplicaSync(ProviderReplicaSync *sync);
     void setAttachmentBlobStore(AttachmentBlobStore *attachments);
-    /// Opts an in-process test server into Stage-8 paths before protocol 3 is
-    /// released. Production servers leave this false.
-    void enableStageEightTestMode(bool enabled) { m_stageEightTestMode = enabled; }
-
     /// Stops listening. Connected sockets are **not** closed: a client that is mid-batch gets
     /// to finish it, because a batch that is committed and unanswered is a batch the client
     /// will retry, and a batch that is abandoned halfway is one it cannot know about.
@@ -219,7 +215,6 @@ private:
     ProviderXmppControl *m_providerXmpp = nullptr;
     ProviderReplicaSync *m_providerReplicaSync = nullptr;
     AttachmentBlobStore *m_attachments = nullptr;
-    bool m_stageEightTestMode = false;
     QHash<QString, std::shared_ptr<EventSearchIndex>> m_searchIndexes;
 
     /// Per publisher, per block. A client that ignores its own throttle still

@@ -866,9 +866,9 @@ reclamation or offline outgoing queue is claimed by this gate.
   and a third unauthorized provider gets no history or write path. The full
   consumer, ACL and restart evidence is recorded in the
   [T-706 plan](docs/plans/2026-10-13-t706-cross-provider-replication.md).
-- [ ] **T-707 — Revisit Matrix.**
-  Only if project philosophy shifts toward shortest-path-to-federated-deployment.
-  Requires a new ADR superseding 0002. Do not do this casually.
+- [-] **T-707 — Revisit Matrix.** Cancelled 2026-10-13: the project strategy
+  has not shifted toward shortest-path-to-federated-deployment. If that premise
+  changes, create a new ADR and task rather than keeping this dormant queue item.
 
 ## Stage 8 — The extravagant things
 
@@ -921,6 +921,23 @@ reclamation or offline outgoing queue is claimed by this gate.
   revocation and control signals. See [ADR 0025](docs/adr/0025-semantic-playback-read-seam.md)
   and the [T-805 plan](docs/plans/2026-10-13-t805-semantic-playback.md).
   Evidence: all 25 dev CTest targets and the release build pass.
+- [x] **T-806 — Coordinate the Stage-8 protocol-3 release and demo.**
+  **Done 2026-10-13.** Ship protocol 3 as the coordinated client/provider
+  boundary, then prove the selected extensions together in one shared
+  conversation. Protocol-2-only peers are refused before membership or content.
+  See the
+  [T-806 plan](docs/plans/2026-10-13-t806-stage8-release-demo.md).
+  *Done when:* a protocol-3 two-client demo exercises attachment transfer and
+  replay, current/history search, scoped robot contribution, checklist update,
+  and semantic navigation in the same shared conversation; private-child data
+  stays hidden from the parent-only reader; the restart replay gate preserves
+  the accepted document; protocol-2-only auth receives no membership; dev and
+  release gates pass. Evidence: `protocolThreeStageEightSharedConsumerWorkflow`
+  covers the live two-client path, robot, checklist, semantic navigation,
+  current/history search, attachment transfer/replay and private-child search
+  isolation; the attachment restart test verifies durable replay; socket and
+  provider-service tests verify early protocol-2 refusal. Full dev CTest 25/25
+  and release configure/build pass.
 
 ---
 

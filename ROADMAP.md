@@ -263,6 +263,9 @@ Each extension gets its own typed contract and gate in the
 T-800 binds the selected order, payload boundaries, authorization, replay,
 inversion and version boundary in [spec 0005](docs/specs/0005-stage8-typed-extensions.md);
 the implementation tasks add their executable end-to-end gates one at a time.
+Stage 8 closes only after T-806 releases the complete reader set together on
+protocol 3 and passes its shared-conversation consumer demo; individual feature
+tests alone do not pass this gate.
 
 ---
 

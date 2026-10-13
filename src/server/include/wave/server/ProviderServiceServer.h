@@ -36,8 +36,6 @@ public:
          const QHostAddress &address = QHostAddress::AnyIPv4);
   void stopListening();
   void setAttachmentBlobStore(AttachmentBlobStore *attachments) { m_attachments = attachments; }
-  /// Test-only feature opt-in before protocol-3 coordinated release.
-  void enableAttachmentTestMode(bool enabled) { m_attachmentTestMode = enabled; }
   quint16 port() const { return m_port; }
 
 private:
@@ -56,7 +54,6 @@ private:
   Host m_home;
   ProviderTrustPolicy &m_trust;
   AttachmentBlobStore *m_attachments = nullptr;
-  bool m_attachmentTestMode = false;
   QString m_basePath;
   QTcpServer *m_server = nullptr;
   quint16 m_port = 0;

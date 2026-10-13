@@ -33,9 +33,9 @@ blob authority.
   authenticated provider service. The home checks current provider entitlement
   and the exact conversation/digest reference for each request. A replica cannot
   mint or rewrite an attachment reference.
-- No attachment frame is accepted by the shipped protocol-2 session. Stage-8
-  tests can opt into the capability; production enablement remains at the
-  coordinated version-3 Stage-8 release under ADR 0020.
+- Attachment frames are accepted only in the coordinated protocol-3 session.
+  Provider attachment routes also require their version-3 marker; there is no
+  mixed-version production path.
 
 ## Consequences
 
