@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a bounded two-session WSS capacity probe against disposable local state."""
+"""Run an authenticated multi-session WSS capacity probe against disposable local state."""
 
 import argparse
 import json
@@ -143,7 +143,7 @@ def main():
                         help="parent directory for a private disposable run tree")
     parser.add_argument("--conversations", type=int, default=2)
     parser.add_argument("--users", type=int, default=2,
-                        help="participants per conversation (only Alice and Bob have sessions)")
+                        help="authenticated users and participants per conversation (2-25)")
     parser.add_argument("--events", type=int, default=20)
     parser.add_argument("--body-bytes", type=int, default=128)
     parser.add_argument("--attachments", type=int, default=2)
@@ -151,12 +151,12 @@ def main():
     parser.add_argument("--keep", action="store_true", help="retain the service data, CA and log")
     options = parser.parse_args()
 
-    if not (1 <= options.users <= 100 and 1 <= options.conversations <= 100 and 1 <= options.events <= 5000
-            and 1 <= options.body_bytes <= 1024 * 1024 and 0 <= options.attachments <= 100
-            and 0 <= options.attachment_bytes <= 25 * 1024 * 1024
+    if not (2 <= options.users <= 25 and 1 <= options.conversations <= 1000 and 1 <= options.events <= 1000
+            and 1 <= options.body_bytes <= 1024 * 1024 and 0 <= options.attachments <= 1000
+            and 0 <= options.attachment_bytes <= 10 * 1024 * 1024
             and (options.attachments == 0 or options.attachment_bytes > 0)
-            and options.conversations * (options.events + options.users) <= 50000
-            and options.attachments * options.attachment_bytes <= 512 * 1024 * 1024):
+            and options.conversations * (options.events + options.users) <= 1_050_000
+            and options.attachments * options.attachment_bytes <= 10 * 1024 * 1024 * 1024):
         raise RuntimeError("requested synthetic workload exceeds the bounded probe limits")
 
     build_dir = (ROOT / options.build_dir / "bin").resolve()
@@ -167,7 +167,10 @@ def main():
 
     parent = options.work_dir.resolve() if options.work_dir else build_dir
     parent.mkdir(parents=True, exist_ok=True)
-    estimated = (options.conversations * options.events * (options.body_bytes + 8192)
+    generated_events = (options.conversations * (options.users + options.events)
+                        + options.attachments + 40)
+    estimated = (options.conversations * options.events * options.body_bytes
+                 + generated_events * 8192
                  + options.attachments * options.attachment_bytes + 256 * 1024 * 1024)
     if shutil.disk_usage(parent).free < estimated:
         raise RuntimeError("estimated workload plus 256 MiB reserve exceeds available space")
@@ -180,14 +183,16 @@ def main():
     cert, key = make_certificate(run_root)
     owner = f"alice@{DOMAIN}"
     peer = f"bob@{DOMAIN}"
-    owner_password = secrets.token_urlsafe(24)
-    peer_password = secrets.token_urlsafe(24)
+    clients = [(owner, "Alice", secrets.token_urlsafe(24)),
+               (peer, "Bob", secrets.token_urlsafe(24))]
+    for index in range(2, options.users):
+        clients.append((f"user-{index + 1}@{DOMAIN}", f"Load Tester {index + 1}",
+                        secrets.token_urlsafe(24)))
     base_env = clean_wave_environment()
     base_env.update(WAVE_SERVER_DATA=str(data_dir), WAVE_HOST=DOMAIN)
     process = output = None
     try:
-        for address, name, password in ((owner, "Alice", owner_password),
-                                         (peer, "Bob", peer_password)):
+        for address, name, password in clients:
             env = base_env.copy()
             env["WAVE_ADMIN_PASSWORD"] = password
             run([str(server), "create-user", address, name], env=env,
@@ -195,12 +200,12 @@ def main():
 
         process, output, port = start_server(server, data_dir, cert, key, log_path)
         env = clean_wave_environment()
-        env.update(WAVE_CAPACITY_OWNER_PASSWORD=owner_password,
-                   WAVE_CAPACITY_PEER_PASSWORD=peer_password)
+        env["WAVE_CAPACITY_CLIENT_CREDENTIALS"] = json.dumps(
+            [{"actor": address, "password": password} for address, _, password in clients])
         result = run([str(client), f"wss://127.0.0.1:{port}", owner, peer, DOMAIN,
                       str(options.users), str(options.conversations), str(options.events), str(options.body_bytes),
                       str(options.attachments), str(options.attachment_bytes), str(cert)],
-                     env=env, label="authenticated two-session capacity workload", timeout=600)
+                     env=env, label="authenticated multi-session capacity workload", timeout=6 * 60 * 60)
         report = json.loads(result)
         server_peak_rss = process_peak_rss_kib(process.pid)
         stop_server(process, output)

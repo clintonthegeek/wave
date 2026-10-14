@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Separate authenticated-session capacity probe for T-1105. Alice and Bob use
-// independent WebSocketTransport instances; this process does not share a cache.
+// Authenticated multi-session capacity probe for T-1105. Every test account uses
+// an independent WebSocketTransport; sessions do not share a client cache.
 
 #include "wave/Document.h"
 #include "wave/Operation.h"
@@ -11,9 +11,11 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QList>
+#include <QSet>
 #include <QTimer>
 #include <QSslCertificate>
 #include <QSslConfiguration>
@@ -25,7 +27,9 @@
 #include <functional>
 #include <iterator>
 #include <optional>
+#include <memory>
 #include <sys/resource.h>
+#include <vector>
 
 using namespace Wave;
 
@@ -273,15 +277,15 @@ int main(int argc, char **argv)
     const qint64 attachmentCount = args.at(9).toLongLong(&ok[4]);
     const qint64 attachmentSize = args.at(10).toLongLong(&ok[5]);
     if (!std::all_of(std::begin(ok), std::end(ok), [](bool value) { return value; })
-        || userCount < 2 || userCount > 100
-        || conversationsN < 1 || conversationsN > 100
-        || eventsPerConversation < 1 || eventsPerConversation > 5000
+        || userCount < 2 || userCount > 25
+        || conversationsN < 1 || conversationsN > 1000
+        || eventsPerConversation < 1 || eventsPerConversation > 1000
         || bodyBytes < 1 || bodyBytes > 1024 * 1024
-        || attachmentCount < 0 || attachmentCount > 100
-        || attachmentSize < 0 || attachmentSize > 25LL * 1024 * 1024
+        || attachmentCount < 0 || attachmentCount > 1000
+        || attachmentSize < 0 || attachmentSize > 10LL * 1024 * 1024
         || (attachmentCount > 0 && attachmentSize == 0)
-        || conversationsN * (eventsPerConversation + userCount) > 50000
-        || attachmentCount * attachmentSize > 512LL * 1024 * 1024) {
+        || conversationsN * (eventsPerConversation + userCount) > 1050000
+        || attachmentCount * attachmentSize > 10LL * 1024 * 1024 * 1024) {
         fail(QStringLiteral("workload is outside the safe argument bounds"));
         return 2;
     }
@@ -289,25 +293,39 @@ int main(int argc, char **argv)
     const Actor owner{args.at(2)};
     const Actor peerActor{args.at(3)};
     const Host host{args.at(4)};
-    const QString ownerPassword = qEnvironmentVariable("WAVE_CAPACITY_OWNER_PASSWORD");
-    const QString peerPassword = qEnvironmentVariable("WAVE_CAPACITY_PEER_PASSWORD");
+    const QJsonArray credentialRows = QJsonDocument::fromJson(
+        qgetenv("WAVE_CAPACITY_CLIENT_CREDENTIALS")).array();
     if (url.scheme() != QStringLiteral("wss") || owner.isNull() || peerActor.isNull()
-        || host.isNull() || ownerPassword.isEmpty() || peerPassword.isEmpty()
+        || host.isNull() || credentialRows.size() != userCount
         || !configureCa(args.at(11))) {
         fail(QStringLiteral("WSS endpoint, provisioned users, password environment or CA is invalid"));
         return 2;
     }
 
-    Wire::WebSocketTransport ownerTransport(url);
-    Wire::WebSocketTransport peerTransport(url);
-    ownerTransport.setCredentials(owner, ownerPassword);
-    peerTransport.setCredentials(peerActor, peerPassword);
+    std::vector<std::unique_ptr<Wire::WebSocketTransport>> userTransports;
+    QList<Actor> userActors;
     QElapsedTimer connectTimer;
     connectTimer.start();
-    if (!waitOnline(ownerTransport) || !waitOnline(peerTransport)) {
-        fail(QStringLiteral("one or both authenticated service sessions could not connect"));
-        return 3;
+    for (qsizetype index = 0; index < credentialRows.size(); ++index) {
+        const QJsonObject row = credentialRows.at(index).toObject();
+        const Actor actor{row.value(QStringLiteral("actor")).toString()};
+        const QString password = row.value(QStringLiteral("password")).toString();
+        if (actor.isNull() || password.isEmpty()
+            || (index == 0 && actor != owner) || (index == 1 && actor != peerActor)) {
+            fail(QStringLiteral("authenticated client credential list is invalid"));
+            return 2;
+        }
+        auto transport = std::make_unique<Wire::WebSocketTransport>(url);
+        transport->setCredentials(actor, password);
+        if (!waitOnline(*transport)) {
+            fail(QStringLiteral("an authenticated service session could not connect"));
+            return 3;
+        }
+        userActors.append(actor);
+        userTransports.push_back(std::move(transport));
     }
+    auto &ownerTransport = *userTransports.at(0);
+    auto &peerTransport = *userTransports.at(1);
     const qint64 connectMs = connectTimer.elapsed();
 
     QList<ConversationId> conversations;
@@ -340,15 +358,14 @@ int main(int argc, char **argv)
         qint64 frontier = created->value;
 
         for (qint64 user = 1; user < userCount; ++user) {
-            const Actor participant = user == 1 ? peerActor
-                : Actor{QStringLiteral("user-%1@%2").arg(user + 1).arg(host.domain)};
+            const Actor participant = userActors.at(static_cast<qsizetype>(user));
             const AddParticipant add{participant, Role::Participant};
             elapsedUs = 0;
             const auto admitted = acceptedSequence(submitAndWait(ownerTransport,
                 OperationBatch::create(conversation, {Operation{add}}), &elapsedUs));
             membershipSamples.append(elapsedUs);
             if (!admitted) {
-                fail(QStringLiteral("service did not accept synthetic participant membership"));
+                fail(QStringLiteral("service did not accept authenticated participant membership"));
                 return 4;
             }
             ++eventCount;
@@ -449,6 +466,22 @@ int main(int argc, char **argv)
         return 6;
     }
 
+    qint64 additionalCatchupUs = 0;
+    qint64 additionalCatchupEvents = 0;
+    for (size_t index = 2; index < userTransports.size(); ++index) {
+        qint64 elapsedUs = 0;
+        qint64 received = 0;
+        QString diagnosis;
+        if (!waitForCatchup({conversations.first()}, frontiers, *userTransports.at(index),
+                            elapsedUs, received, diagnosis)) {
+            fail(QStringLiteral("authenticated peer could not catch up before fanout: %1")
+                     .arg(diagnosis));
+            return 6;
+        }
+        additionalCatchupUs += elapsedUs;
+        additionalCatchupEvents += received;
+    }
+
     QList<qint64> liveSamples;
     const ConversationId liveConversation = conversations.first();
     qint64 liveExpectedSeq = frontiers.value(liveConversation.value) + 1;
@@ -464,34 +497,40 @@ int main(int argc, char **argv)
         const qint64 expectedSeq = liveExpectedSeq++;
         QElapsedTimer timer;
         timer.start();
-        bool delivered = false;
+        QSet<qsizetype> deliveredUsers;
         QEventLoop loop;
         QTimer timeout;
         timeout.setSingleShot(true);
-        const auto deliveredConnection = QObject::connect(
-            &peerTransport, &WaveTransport::operationsDelivered, &loop,
-            [&](const ConversationId &conversation, Seq, Seq toSeq,
-                const QList<Event> &, const HistoryHash &) {
-                if (conversation == liveConversation && toSeq.value >= expectedSeq) {
-                    delivered = true;
-                    loop.quit();
-                }
-            });
+        QList<QMetaObject::Connection> deliveredConnections;
+        for (size_t userIndex = 1; userIndex < userTransports.size(); ++userIndex) {
+            deliveredConnections.append(QObject::connect(
+                userTransports.at(userIndex).get(), &WaveTransport::operationsDelivered, &loop,
+                [&, userIndex](const ConversationId &conversation, Seq, Seq toSeq,
+                               const QList<Event> &, const HistoryHash &) {
+                    if (conversation == liveConversation && toSeq.value >= expectedSeq) {
+                        deliveredUsers.insert(static_cast<qsizetype>(userIndex));
+                        if (deliveredUsers.size() == static_cast<qsizetype>(userTransports.size() - 1))
+                            loop.quit();
+                    }
+                }));
+        }
         QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
         timeout.start(30000);
         qint64 writeUs = 0;
         const auto applied = acceptedSequence(submitAndWait(ownerTransport,
             OperationBatch::create(liveConversation, {Operation{insert}}), &writeUs));
         if (!applied) {
-            QObject::disconnect(deliveredConnection);
+            for (const auto &connection : deliveredConnections)
+                QObject::disconnect(connection);
             fail(QStringLiteral("service refused a live-update timing contribution"));
             return 7;
         }
-        if (!delivered)
+        if (deliveredUsers.size() != static_cast<qsizetype>(userTransports.size() - 1))
             loop.exec();
-        QObject::disconnect(deliveredConnection);
-        if (!delivered) {
-            fail(QStringLiteral("peer did not receive a live update"));
+        for (const auto &connection : deliveredConnections)
+            QObject::disconnect(connection);
+        if (deliveredUsers.size() != static_cast<qsizetype>(userTransports.size() - 1)) {
+            fail(QStringLiteral("not all authenticated peers received a live update"));
             return 7;
         }
         liveSamples.append(timer.nsecsElapsed() / 1000);
@@ -501,12 +540,13 @@ int main(int argc, char **argv)
     getrusage(RUSAGE_SELF, &usage);
     const qint64 expectedHistory = eventCount;
     const QJsonObject result{
-        {QStringLiteral("mode"), QStringLiteral("authenticated WSS service; two independent sessions in one process")},
+        {QStringLiteral("mode"), QStringLiteral("authenticated WSS service; independent sessions in one process")},
         {QStringLiteral("build_id"), QStringLiteral(WAVE_T1105_BUILD_ID)},
         {QStringLiteral("compiler"), QStringLiteral(WAVE_T1105_COMPILER)},
         {QStringLiteral("dataset"), QJsonObject{
             {QStringLiteral("conversations"), conversations.size()},
             {QStringLiteral("participants_per_conversation"), userCount},
+            {QStringLiteral("authenticated_sessions"), static_cast<qint64>(userTransports.size())},
             {QStringLiteral("text_events_per_conversation"), eventsPerConversation},
             {QStringLiteral("body_bytes_requested"), bodyBytes},
             {QStringLiteral("typed_attachments"), attachmentCount},
@@ -515,7 +555,8 @@ int main(int argc, char **argv)
             {QStringLiteral("canonical_event_count_before_live_samples"), eventCount},
             {QStringLiteral("history_page_events_received_by_peer"), catchupEvents}}},
         {QStringLiteral("timings"), QJsonObject{
-            {QStringLiteral("two_authenticated_sessions_connect_ms"), connectMs},
+            {QStringLiteral("authenticated_sessions_connect_ms"), connectMs},
+            {QStringLiteral("authenticated_sessions_connected"), static_cast<qint64>(userTransports.size())},
             {QStringLiteral("seed_total_ms"), seedMs},
             {QStringLiteral("conversation_create_ack_us"), distribution(createSamples)},
             {QStringLiteral("membership_add_ack_us"), distribution(membershipSamples)},
@@ -524,6 +565,8 @@ int main(int argc, char **argv)
             {QStringLiteral("contribution_append_us"), distribution(contributionSamples)},
             {QStringLiteral("attachment_upload_us"), distribution(uploadSamples)},
             {QStringLiteral("cold_peer_catchup_us"), catchupUs},
+            {QStringLiteral("additional_users_first_conversation_catchup_total_us"), additionalCatchupUs},
+            {QStringLiteral("additional_users_first_conversation_events_received"), additionalCatchupEvents},
             {QStringLiteral("cold_peer_events_per_second"), catchupUs > 0
                  ? (catchupEvents * 1000000 / catchupUs) : 0},
             {QStringLiteral("peer_live_update_us"), distribution(liveSamples)}}},
@@ -531,14 +574,15 @@ int main(int argc, char **argv)
         {QStringLiteral("correctness"), QJsonObject{
             {QStringLiteral("seeded_canonical_events"), expectedHistory},
             {QStringLiteral("peer_received_at_least_all_seeded_events"), catchupEvents >= expectedHistory},
-            {QStringLiteral("live_samples_received"), liveSamples.size()}}},
+            {QStringLiteral("live_samples_received_by_every_peer"), liveSamples.size()},
+            {QStringLiteral("authenticated_peer_count"), static_cast<qint64>(userTransports.size() - 1)}}},
         {QStringLiteral("limitations"), QStringLiteral(
-            "The two authenticated clients are separate sessions in one process; "
+            "Authenticated clients are separate sessions in one process; "
             "the service and data root are real separate processes. This is not a "
             "fresh-operator deployment or user-approved capacity envelope.")}
     };
     out << QJsonDocument(result).toJson(QJsonDocument::Indented);
-    ownerTransport.disconnectFromHost();
-    peerTransport.disconnectFromHost();
+    for (const auto &transport : userTransports)
+        transport->disconnectFromHost();
     return 0;
 }
