@@ -172,6 +172,24 @@ binary version, source path, canonical `WAVE_HOST`, backup time and operator.
 Back up config/credentials separately under the approved secret policy. Keep
 the source unchanged until the restore has passed.
 
+For the local sandbox, after stopping the foreground server, the following
+creates a mode-restricted archive outside the state directory. The archive is
+not encrypted by this command and must remain local test material:
+
+```bash
+backup_root="$PILOT_ROOT/backups"
+mkdir -m 0700 "$backup_root"
+tar --numeric-owner --acls --xattrs -cpf "$backup_root/provider.tar" \
+  -C "$PILOT_ROOT" server
+sha256sum "$backup_root/provider.tar" > "$backup_root/provider.tar.sha256"
+git rev-parse --short HEAD > "$backup_root/source-commit.txt"
+```
+
+The current binary has no `--version` option; `0.1.0` is the CMake project
+version and the source commit identifies a source build. T-1101 should add an
+installed build/version manifest before operators are asked to inventory a
+packaged binary.
+
 **Restore test.** Extract into a new, owner-only directory; never overwrite the
 source. Restore the same three database/blob components and preserve ownership.
 Do not run the restored copy concurrently as a writable instance of the same
@@ -183,6 +201,33 @@ authorized disposable clients and compare conversation IDs, accepted
 frontiers/history hashes, attachment digests and private membership behavior.
 T-1102 owns executable exact-history/blob/receipt restore proof; this draft does
 not claim that gate has passed.
+
+For the local sandbox, restore into a fresh subdirectory and first verify the
+archive checksum. Run status only against this restored copy:
+
+```bash
+sha256sum -c "$backup_root/provider.tar.sha256"
+restore_root="$PILOT_ROOT/restore"
+mkdir -m 0700 "$restore_root"
+tar --numeric-owner --same-owner --acls --xattrs -xpf \
+  "$backup_root/provider.tar" -C "$restore_root"
+WAVE_SERVER_DATA="$restore_root/server" WAVE_HOST=pilot.invalid \
+  ./build-release/bin/wave-server status
+```
+
+The restored service must use a different local WebSocket port (for example
+`8081`) and must never run beside the original as a writable copy of the same
+provider identity. Start it in a dedicated terminal with:
+
+```bash
+restore_root="$PILOT_ROOT/restore"
+WAVE_SERVER_DATA="$restore_root/server" WAVE_HOST=pilot.invalid \
+  ./build-release/bin/wave-server listen 8081
+```
+
+Connect only isolated disposable clients to `ws://127.0.0.1:8081`. Remove only
+the isolated restore/test tree after recording the test; do not remove the
+original state or the only backup.
 
 **Outage recovery.** Restart the original service with the exact same data root
 and domain. Clients reconnect and fetch accepted history; each device's pending

@@ -3788,3 +3788,13 @@ installation; T-1101 owns package/supervision and secure routing. Temporary
 The user has been asked for target machine, domain, audience and retention
 expectations; T-1100 remains open until those are supplied or sandbox-only work
 is explicitly chosen.
+
+## 2026-10-14 — T-1100 follow-up: exercise the stopped-state archive recipe
+
+The draft's prose backup/restore instructions were not concrete enough for an
+operator to reproduce. Added exact Linux `tar`, SHA-256 verification, isolated
+extraction and status commands. Exercised them against a disposable state tree
+with one disposable account: the checksum passed and the extracted server
+opened successfully. This checks the mechanics and file set, not history,
+receipt, private ACL or attachment fidelity; T-1102 still owns that stronger
+gate. No pilot policy choices or real service use were inferred from the test.

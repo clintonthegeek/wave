@@ -1374,10 +1374,12 @@ boundaries.
   a report is not permission to reset data or change canonical history.
   *Plan:* [`docs/plans/2026-10-14-t1100-pilot-data-contract.md`](docs/plans/2026-10-14-t1100-pilot-data-contract.md).
   *Draft runbook:* [`docs/PILOT-RUNBOOK.md`](docs/PILOT-RUNBOOK.md). Local paths,
-  stores, current listener limits and safe stopped-service backup/restore are
-  inventoried. Pilot machine/domain/audience/retention choices are requested;
-  do not use real services or call the runbook a supported remote install until
-  those choices and T-1101's secure routing gate are resolved.
+  stores, current listener limits and stopped-service backup/restore commands
+  are inventoried. Disposable account creation, status, tar/checksum and isolated
+  extraction/status smoke checks passed. Exact history/blob/receipt restoration
+  is explicitly left for T-1102. Pilot machine/domain/audience/retention choices
+  are requested; do not use real services or call the runbook a supported remote
+  install until those choices and T-1101's secure routing gate are resolved.
 
 - [ ] **T-1101 — Package a secure, reproducible single-provider service.**
   *Requires:* T-1100. Add the documented supported launch/configuration path,

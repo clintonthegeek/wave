@@ -118,5 +118,9 @@ the line between that procedure and future secure deployment work.
   `wave-server --help`, `create-user` with `WAVE_ADMIN_PASSWORD`, and `status`
   opened the expected empty stores. That temporary state was removed. No retained
   user data, real host or public service was touched.
+- The documented `tar`/SHA-256 backup and isolated extraction/status sequence was
+  exercised on a second temporary server tree containing a disposable account;
+  archive checksum and restored-store open passed. This does not prove exact
+  history, receipt, private-ACL or attachment restoration; T-1102 owns that gate.
 - `git diff --check` passes and local Markdown targets resolve. This is not the
   operator deployment/restore gate; T-1102 and T-1106 own those runtime proofs.

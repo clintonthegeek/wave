@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–9 passed; the user retested and accepted the T-1010/T-1011 repairs at 1080×1920. T-1100 is in progress: the persistent-state inventory and local sandbox runbook are drafted, while pilot host/domain/audience/retention choices are pending before any real service is used. T-1101 follows only after this data contract is accepted.
+Stages 0–9 passed; the user retested and accepted the T-1010/T-1011 repairs at 1080×1920. T-1100 is in progress: the persistent-state inventory and local sandbox runbook are drafted, and disposable tar/checksum/restore smoke checks pass; pilot host/domain/audience/retention choices are pending before any real service is used. T-1101 follows only after this data contract is accepted.
 
 
 ## Boundaries that govern the next work
