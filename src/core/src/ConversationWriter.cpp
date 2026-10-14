@@ -50,6 +50,11 @@ ConversationWriter::ConversationWriter(WaveTransport *transport, QObject *parent
     // nothing now.
     if (m_transport) {
         connect(m_transport, &WaveTransport::batchResolved, this, &ConversationWriter::onBatchResolved);
+        connect(m_transport, &WaveTransport::recoveryReplacementStored, this,
+                [this](const OperationBatch &replacement) {
+                    if (m_pending.contains(replacement.batchId))
+                        Q_EMIT recoveryBatchStored(replacement);
+                });
         connect(m_transport, &WaveTransport::draftPreviewed, this, &ConversationWriter::draftPreviewed);
         connect(m_transport, &WaveTransport::draftWithdrawn, this, &ConversationWriter::draftWithdrawn);
         connect(m_transport, &WaveTransport::connectionStateChanged, this,

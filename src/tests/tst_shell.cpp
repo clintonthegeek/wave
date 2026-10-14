@@ -22,6 +22,13 @@
 #include "wave/shell/ShellWindow.h"
 
 #include "wave/ConversationWriter.h"
+#include "wave/EventStore.h"
+#include "wave/LocalStore.h"
+#include "wave/LocalTransport.h"
+#include "wave/LogCache.h"
+#include "wave/QueuedWaveTransport.h"
+#include "wave/StoreConversationRecovery.h"
+#include "wave/StoreConversationSource.h"
 
 #include "ConversationBody.h"
 #include "ConversationComposer.h"
@@ -49,6 +56,8 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTimer>
+#include <QTemporaryDir>
+#include <QDir>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -67,6 +76,7 @@
 #include <QTimer>
 
 #include <type_traits>
+#include <algorithm>
 #include <QVBoxLayout>
 
 using namespace Wave;
@@ -520,6 +530,7 @@ private Q_SLOTS:
     void panesSurviveANullSource();
     void authorityStatusTracksLocalAndServerConnectionStates();
     void localRecoveryDialogShowsSavedContributionText();
+    void reopenedStoreRecoveryWorksThroughTheRealWindow();
 
     // --- the wiring, through a synthetic source ---
     void conversationsAppearWhenTheSourceChanges();
@@ -947,6 +958,251 @@ void TestShell::localRecoveryDialogShowsSavedContributionText()
     action->trigger();
     QVERIFY2(showedSavedText,
              "the recovery dialog restores the saved contribution body for inspection and editing");
+}
+
+void TestShell::reopenedStoreRecoveryWorksThroughTheRealWindow()
+{
+    QTemporaryDir directory;
+    QVERIFY2(directory.isValid(), "could not create a real-store recovery fixture directory");
+    const Actor actor{QStringLiteral("alice@example.net")};
+    EventStore eventStore(QDir(directory.path()).filePath(QStringLiteral("wave.db")));
+    const auto eventStoreFailure = eventStore.open();
+    QVERIFY2(!eventStoreFailure, eventStoreFailure ? qPrintable(eventStoreFailure->reason)
+                                                    : "canonical event store must open");
+    LogCache cache(eventStore);
+    const QString recoveryRootA = QStringLiteral("00000000-0000-4000-8000-0000000000a1");
+    const QString recoveryReplyA = QStringLiteral("00000000-0000-4000-8000-0000000000a2");
+    const QString recoveryRootB = QStringLiteral("00000000-0000-4000-8000-0000000000b1");
+    const QString recoveryReplyB = QStringLiteral("00000000-0000-4000-8000-0000000000b2");
+    std::optional<ConversationId> conversationA;
+    std::optional<ConversationId> conversationB;
+    QString rejectedBatchA;
+
+    {
+        LocalStore local(directory.path());
+        const auto localFailure = local.open();
+        QVERIFY2(!localFailure, localFailure ? qPrintable(localFailure->reason)
+                                              : "initial local store must open");
+        LocalTransport host(eventStore, &cache);
+        host.setActor(actor);
+        ConversationWriter initialWriter(&host);
+        initialWriter.setActor(actor);
+        conversationA = initialWriter.createConversation(Host{QStringLiteral("example.net")},
+                                                          QStringLiteral("Replacement case"));
+        QVERIFY2(conversationA, qPrintable(initialWriter.lastError()));
+        const auto acceptedAnchorA = initialWriter.appendToRoot(*conversationA, QStringLiteral("accepted A"));
+        QVERIFY2(acceptedAnchorA, qPrintable(initialWriter.lastError()));
+        conversationB = initialWriter.createConversation(Host{QStringLiteral("example.net")},
+                                                          QStringLiteral("Discard case"));
+        QVERIFY2(conversationB, qPrintable(initialWriter.lastError()));
+        const auto acceptedAnchorB = initialWriter.appendToRoot(*conversationB, QStringLiteral("accepted B"));
+        QVERIFY2(acceptedAnchorB, qPrintable(initialWriter.lastError()));
+
+        const auto enqueueRejectedRoot = [&](const ConversationId &conversation, const QString &blockId,
+                                             const QString &body, QString *sourceBatchId = nullptr) {
+            InsertBlock insert;
+            insert.block = BlockId{blockId};
+            insert.parentThread = ThreadId{QStringLiteral("root")};
+            insert.anchorBlock = std::nullopt;
+            insert.positionIntent = std::nullopt;
+            insert.body = body;
+            insert.bodyFormat = BodyFormat::textPlain();
+            const OperationBatch batch = OperationBatch::create(conversation, {Operation{insert}});
+            if (sourceBatchId)
+                *sourceBatchId = batch.batchId;
+            if (const auto failure = local.enqueueOutgoingBatch(actor, batch))
+                return false;
+            const QList<OperationOutcome> rejection{Rejected{Rejected::Reason::StaleRevision,
+                                                               QStringLiteral("private host detail")}};
+            return !local.resolveOutgoingBatch(actor, batch.batchId, rejection).has_value();
+        };
+        const auto enqueueDependentReply = [&](const ConversationId &conversation, const QString &blockId,
+                                              const QString &anchorId, const QString &body) {
+            InsertBlock insert;
+            insert.block = BlockId{blockId};
+            insert.parentThread = std::nullopt;
+            insert.anchorBlock = BlockId{anchorId};
+            insert.positionIntent = std::nullopt;
+            insert.body = body;
+            insert.bodyFormat = BodyFormat::textPlain();
+            const OperationBatch batch = OperationBatch::create(conversation, {Operation{insert}});
+            return !local.enqueueOutgoingBatch(actor, batch).has_value();
+        };
+        QVERIFY2(enqueueRejectedRoot(*conversationA, recoveryRootA, QStringLiteral("rejected root A"),
+                                     &rejectedBatchA),
+                 "first terminal contribution must be durably saved");
+        QVERIFY2(enqueueDependentReply(*conversationA, recoveryReplyA, recoveryRootA,
+                                        QStringLiteral("dependent reply A")),
+                 "first dependent reply must be durably saved");
+        QVERIFY2(enqueueRejectedRoot(*conversationB, recoveryRootB, QStringLiteral("rejected root B")),
+                 "second terminal contribution must be durably saved");
+        QVERIFY2(enqueueDependentReply(*conversationB, recoveryReplyB, recoveryRootB,
+                                        QStringLiteral("dependent reply B")),
+                 "second dependent reply must be durably saved");
+    }
+
+    // Closing and reopening LocalStore models an application restart. The recovery
+    // window below is wired to that reopened database and the real local host.
+    LocalStore reopenedLocal(directory.path());
+    const auto reopenFailure = reopenedLocal.open();
+    QVERIFY2(!reopenFailure, reopenFailure ? qPrintable(reopenFailure->reason)
+                                           : "local recovery state must survive reopening");
+    LocalTransport host(eventStore, &cache);
+    host.setActor(actor);
+    QueuedWaveTransport queued(host, reopenedLocal, actor);
+    ConversationWriter writer(&queued);
+    writer.setActor(actor);
+    StoreConversationSource source(eventStore, &cache, &queued, reopenedLocal);
+    source.setActor(actor);
+    StoreConversationRecovery recovery(reopenedLocal, &queued);
+    MainWindow window(&source, &writer);
+    window.setLocalActor(actor);
+    window.setRecoverySource(&recovery);
+    window.show();
+    QVERIFY2(QTest::qWaitForWindowExposed(&window), "real recovery window must be exposed");
+    window.openConversationIn(*conversationA);
+
+    QAction *action = window.findChild<QAction *>(QStringLiteral("recoverLocalWorkAction"));
+    QVERIFY2(action, "real shell must expose local recovery");
+    bool optimisticAtDurableBoundary = false;
+    connect(&queued, &WaveTransport::recoveryReplacementStored, &window,
+            [&](const OperationBatch &replacement) {
+                if (replacement.conversation != *conversationA)
+                    return;
+                const QList<RenderedBlock> visible = window.conversationPane()->body()->rendered();
+                optimisticAtDurableBoundary = window.conversationPane()->pendingCount() > 0
+                    && std::any_of(visible.cbegin(), visible.cend(), [](const RenderedBlock &block) {
+                           return block.body == QStringLiteral("recovered root A");
+                       });
+            });
+    bool replacedAfterRestart = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        auto *list = dialog->findChild<QListWidget *>();
+        auto *editor = dialog->findChild<QPlainTextEdit *>();
+        if (!list || !editor)
+            return;
+        int rowToReplace = -1;
+        for (int row = 0; row < list->count(); ++row) {
+            if (list->item(row)->text().contains(QStringLiteral("rejected root A"))) {
+                rowToReplace = row;
+                break;
+            }
+        }
+        if (rowToReplace < 0 || list->count() != 4)
+            return;
+        list->setCurrentRow(rowToReplace);
+        if (editor->toPlainText() != QStringLiteral("rejected root A")
+            || list->item(rowToReplace)->text().contains(QStringLiteral("private host detail")))
+            return;
+        editor->setPlainText(QStringLiteral("recovered root A"));
+        for (QPushButton *button : dialog->findChildren<QPushButton *>()) {
+            if (button->text() == QStringLiteral("Retry edited work")) {
+                button->click();
+                replacedAfterRestart = true;
+                return;
+            }
+        }
+    });
+    action->trigger();
+    QVERIFY2(replacedAfterRestart, "window did not recover the reopened contribution through a fresh batch");
+    QVERIFY2(optimisticAtDurableBoundary,
+             "the recovered contribution was not rendered after local persistence and before host submission");
+
+    const auto itemsAfterReplacement = std::get<QList<ConversationRecoveryItem>>(
+        reopenedLocal.conversationRecoveryItems(actor));
+    QVERIFY2(std::none_of(itemsAfterReplacement.cbegin(), itemsAfterReplacement.cend(),
+                          [](const ConversationRecoveryItem &item) {
+                              const auto *insert = item.batch.operations.isEmpty()
+                                  ? nullptr : std::get_if<InsertBlock>(&item.batch.operations.first());
+                              return insert && insert->body == QStringLiteral("rejected root A");
+                          }), "the rejected source should be resolved after its replacement is committed");
+    const OutgoingBatchList durableRows = reopenedLocal.outgoingBatches(actor);
+    QVERIFY2(std::holds_alternative<QList<StoredOutgoingBatch>>(durableRows),
+             "local recovery rows must remain readable after the window action");
+    const auto &storedRows = std::get<QList<StoredOutgoingBatch>>(durableRows);
+    const auto rejectedSource = std::find_if(storedRows.cbegin(), storedRows.cend(),
+        [&rejectedBatchA](const StoredOutgoingBatch &row) { return row.batch.batchId == rejectedBatchA; });
+    QVERIFY2(rejectedSource != storedRows.cend(), "the immutable terminal source remains as local audit data");
+    QCOMPARE(rejectedSource->recoveryDisposition,
+             std::optional<OutgoingRecoveryDisposition>{OutgoingRecoveryDisposition::Replaced});
+    QVERIFY2(rejectedSource->replacementBatchId != rejectedBatchA,
+             "edited recovery must use a fresh batch identity");
+    const auto replacementRow = std::find_if(storedRows.cbegin(), storedRows.cend(),
+        [&rejectedSource](const StoredOutgoingBatch &row) {
+            return row.batch.batchId == rejectedSource->replacementBatchId;
+        });
+    QVERIFY2(replacementRow != storedRows.cend(), "replacement must be stored at its source queue position");
+    QCOMPARE(replacementRow->state, OutgoingBatchState::Applied);
+    const QList<Event> historyA = eventStore.eventsAfter(*conversationA, NoSeq);
+    QVERIFY2(std::any_of(historyA.cbegin(), historyA.cend(), [&](const Event &event) {
+                 const auto *insert = std::get_if<InsertBlock>(&event.operation);
+                 return insert && insert->body == QStringLiteral("recovered root A")
+                     && insert->block.value == recoveryRootA;
+             }), "edited replacement should be accepted into the canonical event log");
+    QVERIFY2(std::any_of(historyA.cbegin(), historyA.cend(), [&](const Event &event) {
+                 const auto *insert = std::get_if<InsertBlock>(&event.operation);
+                 return insert && insert->body == QStringLiteral("dependent reply A")
+                     && insert->anchorBlock == std::optional<BlockId>{BlockId{recoveryRootA}};
+             }), "an accepted replacement should release and preserve its valid dependent reply");
+    QVERIFY2(std::none_of(historyA.cbegin(), historyA.cend(), [](const Event &event) {
+                 const auto *insert = std::get_if<InsertBlock>(&event.operation);
+                 return insert && insert->body == QStringLiteral("rejected root A");
+             }), "the rejected source batch itself must never enter host history");
+
+    bool discardedAfterRestart = false;
+    bool dependentStayedVisible = false;
+    bool dependentBecameActionable = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        auto *list = dialog->findChild<QListWidget *>();
+        if (!list)
+            return;
+        int rowToDiscard = -1;
+        for (int row = 0; row < list->count(); ++row) {
+            if (list->item(row)->text().contains(QStringLiteral("rejected root B"))) {
+                rowToDiscard = row;
+                break;
+            }
+        }
+        if (rowToDiscard < 0)
+            return;
+        list->setCurrentRow(rowToDiscard);
+        for (QPushButton *button : dialog->findChildren<QPushButton *>()) {
+            if (button->text() == QStringLiteral("Discard this item")) {
+                button->click();
+                discardedAfterRestart = true;
+                break;
+            }
+        }
+        for (int row = 0; row < list->count(); ++row) {
+            if (list->item(row)->text().contains(QStringLiteral("dependent reply B"))) {
+                dependentStayedVisible = true;
+                list->setCurrentRow(row);
+                for (QPushButton *button : dialog->findChildren<QPushButton *>()) {
+                    if (button->text() == QStringLiteral("Retry edited work"))
+                        dependentBecameActionable = button->isEnabled();
+                }
+                break;
+            }
+        }
+        dialog->accept();
+    });
+    action->trigger();
+    QVERIFY2(discardedAfterRestart, "window did not persist the explicit discard decision");
+    QVERIFY2(dependentStayedVisible, "discard must leave the dependent reply in local recovery");
+    QVERIFY2(dependentBecameActionable,
+             "discarding its predecessor must advance the first dependent item for explicit recovery");
+    const QList<Event> historyB = eventStore.eventsAfter(*conversationB, NoSeq);
+    QVERIFY2(std::none_of(historyB.cbegin(), historyB.cend(), [](const Event &event) {
+                 const auto *insert = std::get_if<InsertBlock>(&event.operation);
+                 return insert && (insert->body == QStringLiteral("rejected root B")
+                                   || insert->body == QStringLiteral("dependent reply B"));
+             }), "discarded contribution and dependent reply must remain outside accepted history");
 }
 
 // ---------------------------------------------------------------------------

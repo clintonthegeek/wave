@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. T-1001 implements explicit restart-safe recovery, new-id replacement at the failed batch's logical position, and a hard recoverable dependency suffix after discard; [ADR 0027](adr/0027-rejected-batch-recovery-and-dependency-barriers.md) and protocol §7.5 bind the behavior. Version-6 migration, queue recovery, asynchronous shell settlement and the recovery dialog tests pass; the full CTest run is still constrained by loopback socket denial in this environment.
+Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. T-1001 is complete: [ADR 0027](adr/0027-rejected-batch-recovery-and-dependency-barriers.md) binds restart-safe replacement and recoverable dependency barriers after discard. Version-6 migration, transaction rollback/restart, real-store window recovery, optimistic rendering and the full socket-enabled 25/25 CTest gate pass; T-1002 is the next open task.
 
 
 ## Boundaries that govern the next work

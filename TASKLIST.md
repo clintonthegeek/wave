@@ -1099,7 +1099,7 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   *Escalate:* only if click-versus-selection needs a product choice; prepare two
   working gesture examples and state the conflict before asking the user.
 
-- [~] **T-1001 — Recover rejected and unsaved contributions.**
+- [x] **T-1001 — Recover rejected and unsaved contributions.**
   *Requires:* T-1000. *Read:* ADR 0016, `ConversationPane::onSubmissionFailed`,
   queue settlement and reply/edit recovery.
   Drive an asynchronous rejected/refused root contribution, queue-persistence
@@ -1117,13 +1117,14 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   §7.5 now bind replacement, discard and dependent-suffix behavior; schema v7 is
   the additive local migration. No further model choice is open.
   *Plan:* [rejected contribution recovery](docs/plans/2026-10-13-t1001-rejected-contribution-recovery.md).
-  *Evidence:* schema-v7 and version-6 migration, durable replacement/discard,
-  dependency barriers/orphan prevention, recovery dialog display and out-of-order
-  root settlement regressions pass; the shell suite passes 190/190 and the
-  non-loopback CTest set passes 17/17. Full CTest has eight loopback-bind failures
-  in this restricted environment. Still required: drive replacement/discard and
-  restart recovery through a window backed by the real local store; do not mark
-  complete based on the scripted dialog test alone.
+  *Evidence:* v6-to-v7 migration preserves cursors, reservations, receipts and
+  operation bytes; SQLite trigger failures prove replacement/discard transactions
+  roll back and remain recoverable after reopen. A real MainWindow backed by the
+  reopened LocalStore drives replacement and discard: replacement uses a fresh id,
+  renders optimistically after durable linkage, preserves the block identity and
+  accepts its dependent reply; discard keeps the dependent reply actionable and
+  out of host history. Out-of-order root settlement and orphan-prevention tests
+  pass. Dev/release builds and the full socket-enabled CTest suite pass 25/25.
 
 - [ ] **T-1002 — Prove typed content survives ordinary editing.**
   *Requires:* T-1001. *Read:* Stage-4 formatting plan, Document/BlockBody,

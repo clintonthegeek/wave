@@ -309,6 +309,7 @@ Q_SIGNALS:
     void batchSettled(const Wave::ConversationId &conversation, const QString &batchId,
                       Submission verdict, const QString &reason);
     void optimisticBatchStarted(const Wave::ConversationId &conversation, const QString &batchId, bool isReply);
+    void recoveryBatchStored(const Wave::OperationBatch &replacement);
 
     /// A text-edit answer (ReplaceBody or ApplyDelta), including synchronous
     /// LocalTransport answers.

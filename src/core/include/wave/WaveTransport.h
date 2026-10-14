@@ -209,6 +209,10 @@ Q_SIGNALS:
     /// content; readers use it to refresh pending-work status.
     void pendingWorkChanged();
 
+    /// The durable queue committed a user-edited recovery replacement and is
+    /// about to send it. The shell may now render its optimistic contribution.
+    void recoveryReplacementStored(const Wave::OperationBatch &replacement);
+
     /// Events after `fromSeq` through `toSeq`, plus the hash at `toSeq` so the
     /// caller can quote it on its next request (§9.1).
     void operationsDelivered(const ConversationId &conversation,

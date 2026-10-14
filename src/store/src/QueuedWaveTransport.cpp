@@ -91,6 +91,7 @@ std::optional<Failed> QueuedWaveTransport::replaceRecovery(const QString &source
     if (const auto failure = m_local.replaceOutgoingRecovery(m_actor, sourceBatchId, replacement))
         return failure;
     Q_EMIT pendingWorkChanged();
+    Q_EMIT recoveryReplacementStored(replacement);
     if (!m_cache)
         submitStored(replacement);
     else if (!m_inner.isOffline() && m_membershipKnown
@@ -214,9 +215,13 @@ void QueuedWaveTransport::onOperationsDelivered(const ConversationId &conversati
 void QueuedWaveTransport::pump(const ConversationId &conversation)
 {
     const QString key = conversation.value;
-    if (!m_cache || m_inner.isOffline() || !m_membershipKnown
-        || !m_authorized.contains(key) || !m_caughtUp.contains(key)
-        || m_blocked.contains(key) || m_sending.contains(key))
+    if (m_inner.isOffline() || m_blocked.contains(key) || m_sending.contains(key))
+        return;
+    // Local mode uses the canonical EventStore directly and does not need the
+    // remote cache's membership/catch-up barrier. It still observes the same
+    // ordered queue and terminal dependency barriers below.
+    if (m_cache && (!m_membershipKnown || !m_authorized.contains(key)
+                    || !m_caughtUp.contains(key)))
         return;
 
     const OutgoingBatchList result = m_local.outgoingBatches(m_actor);

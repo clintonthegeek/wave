@@ -40,7 +40,9 @@ add_executable(tst_shell tst_shell.cpp)
 target_link_libraries(tst_shell PRIVATE
     Wave::Shell
     Wave::Core
+    Wave::Store
     Qt6::Widgets
+    Qt6::Sql
     Qt6::Test
     KF6::I18n
 )

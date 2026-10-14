@@ -305,6 +305,7 @@ private Q_SLOTS:
     void outgoingBatchSurvivesRestartAndTerminalReceiptsAreIdempotent();
     void rejectedQueueWorkCanBeReplacedOrDiscardedWithoutDroppingDependants();
     void discardedPredecessorNeverUploadsAnOrphanedReply();
+    void recoveryDispositionTransactionsRollBackAndSurviveRestart();
     void queuedTransportPersistsBeforeSendAndDuplicateAckDoesNotAppendAgain();
     void doneFilesAWaveAwayAndAdvancesTheCursor();
     void aFiledWaveIsStillUnreadWhenSomebodyEditsIt();
@@ -2368,6 +2369,119 @@ void tst_store_source::discardedPredecessorNeverUploadsAnOrphanedReply()
     }
     QVERIFY2(sawRebasedRoot, "the edited reply content is accepted only after explicit root rebase");
     QVERIFY2(!sawOrphanReply, "the discarded root never appears as an accepted event");
+}
+
+void tst_store_source::recoveryDispositionTransactionsRollBackAndSurviveRestart()
+{
+    QTemporaryDir directory;
+    QVERIFY2(directory.isValid(), "could not create a recovery transaction fixture");
+    const Actor actor = actorFor(QStringLiteral("recovery-atomic"));
+    const ConversationId conversation = conversationId(QStringLiteral("recovery-atomic"));
+    const BlockId root = blockId(QStringLiteral("recovery-atomic-root"));
+    const OperationBatch rejected = OperationBatch::create(
+        conversation, {Operation{insertPayload(root, std::nullopt, QStringLiteral("terminal root"))}});
+    const OperationBatch dependent = OperationBatch::create(
+        conversation, {Operation{insertPayload(blockId(QStringLiteral("recovery-atomic-reply")), root,
+                                               QStringLiteral("dependent reply"))}});
+    const QString triggerName = QStringLiteral("t1001-recovery-atomic-trigger");
+
+    {
+        LocalStore local(directory.path());
+        const auto openFailure = local.open();
+        QVERIFY2(!openFailure, openFailure ? qPrintable(openFailure->reason)
+                                           : "initial recovery store must open");
+        QVERIFY2(!local.enqueueOutgoingBatch(actor, rejected), "terminal source bytes must persist");
+        const QList<OperationOutcome> rejection{Rejected{Rejected::Reason::StaleRevision,
+                                                          QStringLiteral("private conflict")}};
+        QVERIFY2(!local.resolveOutgoingBatch(actor, rejected.batchId, rejection),
+                 "source receipt must persist before simulating failure");
+        QVERIFY2(!local.enqueueOutgoingBatch(actor, dependent), "dependent bytes must persist");
+
+        {
+            QSqlDatabase triggerDb = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), triggerName);
+            triggerDb.setDatabaseName(local.path());
+            QVERIFY2(triggerDb.open(), qPrintable(triggerDb.lastError().text()));
+            QSqlQuery trigger(triggerDb);
+            QVERIFY2(trigger.exec(QStringLiteral(
+                         "CREATE TRIGGER fail_recovery_link BEFORE INSERT ON outgoing_recovery_resolution "
+                         "BEGIN SELECT RAISE(ABORT, 'injected recovery link failure'); END")),
+                     qPrintable(trigger.lastError().text()));
+            const OperationBatch replacement = OperationBatch::create(
+                conversation, {Operation{insertPayload(root, std::nullopt,
+                                                       QStringLiteral("replacement root"))}});
+            const auto replaceFailure = local.replaceOutgoingRecovery(actor, rejected.batchId, replacement);
+            QVERIFY2(replaceFailure.has_value(), "failure between replacement insert and link must roll back");
+            const OutgoingBatchList afterReplaceFailure = local.outgoingBatches(actor);
+            QVERIFY(std::holds_alternative<QList<StoredOutgoingBatch>>(afterReplaceFailure));
+            QCOMPARE(std::get<QList<StoredOutgoingBatch>>(afterReplaceFailure).size(), 2);
+            const auto recoveries = local.conversationRecoveryItems(actor);
+            QVERIFY(std::holds_alternative<QList<ConversationRecoveryItem>>(recoveries));
+            const auto &items = std::get<QList<ConversationRecoveryItem>>(recoveries);
+            QCOMPARE(items.size(), 2);
+            QCOMPARE(items.first().batch.batchId, rejected.batchId);
+            QCOMPARE(items.first().state, RecoveryItemState::ActionRequired);
+            trigger.finish();
+            QVERIFY2(trigger.exec(QStringLiteral("DROP TRIGGER fail_recovery_link")),
+                     qPrintable(trigger.lastError().text()));
+            triggerDb.close();
+            trigger = QSqlQuery{};
+            triggerDb = QSqlDatabase{};
+        }
+        QSqlDatabase::removeDatabase(triggerName);
+    }
+
+    // Reopening after the injected mid-transaction failure proves the rejected source
+    // and its dependent operation remain the durable recoverable state.
+    {
+        LocalStore reopened(directory.path());
+        const auto openFailure = reopened.open();
+        QVERIFY2(!openFailure, openFailure ? qPrintable(openFailure->reason)
+                                           : "recovery store must reopen after rolled-back replacement");
+        const auto recoveries = reopened.conversationRecoveryItems(actor);
+        QVERIFY(std::holds_alternative<QList<ConversationRecoveryItem>>(recoveries));
+        const auto &items = std::get<QList<ConversationRecoveryItem>>(recoveries);
+        QCOMPARE(items.size(), 2);
+        QCOMPARE(items.first().batch.batchId, rejected.batchId);
+        QCOMPARE(items.first().state, RecoveryItemState::ActionRequired);
+
+        {
+            QSqlDatabase triggerDb = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), triggerName);
+            triggerDb.setDatabaseName(reopened.path());
+            QVERIFY2(triggerDb.open(), qPrintable(triggerDb.lastError().text()));
+            QSqlQuery trigger(triggerDb);
+            QVERIFY2(trigger.exec(QStringLiteral(
+                         "CREATE TRIGGER fail_discard_link BEFORE INSERT ON outgoing_recovery_resolution "
+                         "BEGIN SELECT RAISE(ABORT, 'injected discard link failure'); END")),
+                     qPrintable(trigger.lastError().text()));
+            const auto discardFailure = reopened.discardOutgoingRecovery(actor, rejected.batchId);
+            QVERIFY2(discardFailure.has_value(), "failed discard metadata insert must leave source open");
+            const OutgoingBatchList afterDiscardFailure = reopened.outgoingBatches(actor);
+            QVERIFY(std::holds_alternative<QList<StoredOutgoingBatch>>(afterDiscardFailure));
+            QCOMPARE(std::get<QList<StoredOutgoingBatch>>(afterDiscardFailure).size(), 2);
+            trigger.finish();
+            QVERIFY2(trigger.exec(QStringLiteral("DROP TRIGGER fail_discard_link")),
+                     qPrintable(trigger.lastError().text()));
+            triggerDb.close();
+            trigger = QSqlQuery{};
+            triggerDb = QSqlDatabase{};
+        }
+        QSqlDatabase::removeDatabase(triggerName);
+        QVERIFY2(!reopened.discardOutgoingRecovery(actor, rejected.batchId),
+                 "user discard should succeed when the local transaction can commit");
+    }
+
+    LocalStore afterRestart(directory.path());
+    const auto openFailure = afterRestart.open();
+    QVERIFY2(!openFailure, openFailure ? qPrintable(openFailure->reason)
+                                       : "discarded recovery state must survive another reopen");
+    const auto recoveries = afterRestart.conversationRecoveryItems(actor);
+    QVERIFY(std::holds_alternative<QList<ConversationRecoveryItem>>(recoveries));
+    const auto &items = std::get<QList<ConversationRecoveryItem>>(recoveries);
+    QCOMPARE(items.size(), 1);
+    QCOMPARE(items.first().batch.batchId, dependent.batchId);
+    QCOMPARE(items.first().state, RecoveryItemState::ActionRequired);
+    QVERIFY2(items.first().outcomes.isEmpty(),
+             "a blocked dependent without a host receipt must not inherit the predecessor's rejection");
 }
 
 void tst_store_source::queuedTransportPersistsBeforeSendAndDuplicateAckDoesNotAppendAgain()

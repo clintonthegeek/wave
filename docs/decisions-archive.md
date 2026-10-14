@@ -3574,3 +3574,17 @@ bindings. T-1001 remains open until a real-window recovery/restart flow is drive
 the current shell dialog test verifies its real window against a scripted
 recovery source, while durable recovery and restart migration are covered in
 separate store tests.
+
+## 2026-10-13 — T-1001: verify real-store recovery and close the task
+
+The recovery window now runs against a reopened `LocalStore`, `StoreConversationRecovery`,
+`StoreConversationSource`, `QueuedWaveTransport` and the canonical event store.
+An edited replacement commits locally before its optimistic block is rendered;
+the test observes that boundary before host submission. The local host accepts the
+fresh replacement at the original block identity and then its dependent reply.
+A separate explicit discard leaves its dependent reply actionable in local state
+and absent from accepted history. SQLite triggers fail between replacement and
+discard metadata writes; after rollback and reopen, the source and dependency are
+still available, and an explicit discard survives another reopen. Both build
+presets pass and the full loopback-enabled CTest suite passes 25/25. T-1001 is
+complete; T-1002 is next.

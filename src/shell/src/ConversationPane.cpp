@@ -439,6 +439,27 @@ void ConversationPane::setWriter(ConversationWriter *writer)
                             pending->batchId = batchId;
                     }
                 });
+        connect(m_writer, &ConversationWriter::recoveryBatchStored, this,
+                [this](const OperationBatch &batch) {
+                    if (batch.operations.isEmpty())
+                        return;
+                    const auto *insert = std::get_if<InsertBlock>(&batch.operations.first());
+                    if (!insert)
+                        return; // Body-edit recovery has no optimistic block overlay.
+                    if (insert->anchorBlock) {
+                        m_pendingReplies[batch.conversation.value].append(
+                            PendingReply{*insert->anchorBlock, insert->body, batch.batchId});
+                    } else {
+                        PendingContribution pending;
+                        pending.body = insert->body;
+                        if (insert->positionIntent && insert->positionIntent->namesNeighbour())
+                            pending.after = insert->positionIntent->neighbour();
+                        pending.batchId = batch.batchId;
+                        pendingFor(batch.conversation).append(pending);
+                    }
+                    if (m_view && m_view->id == batch.conversation)
+                        renderBody();
+                });
         connect(m_writer, &ConversationWriter::draftPreviewed, this,
                 &ConversationPane::onRemoteDraft);
         connect(m_writer, &ConversationWriter::draftWithdrawn, this,

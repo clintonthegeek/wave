@@ -1,6 +1,6 @@
 # T-1001 — Rejected contribution recovery
 
-Date: 2026-10-13. Status: implementation in progress under [ADR 0027](../adr/0027-rejected-batch-recovery-and-dependency-barriers.md).
+Date: 2026-10-13. Status: complete under [ADR 0027](../adr/0027-rejected-batch-recovery-and-dependency-barriers.md).
 
 ## Accepted behavior
 
@@ -32,13 +32,16 @@ the local implementation sits behind these seams. The shell never names
    inspect, edit/rebase and submit into a new batch, or discard explicitly.
    Recovered work never appears in accepted conversation history. Refusal uses
    the constant refusal label.
-5. **Partially covered.** Add restart and host-history tests for root rejection plus dependent reply,
+5. **Complete.** Add restart and host-history tests for root rejection plus dependent reply,
    replacement acceptance, predecessor discard and successive dependent
-   recoveries. Interrupt between every queue/disposition transaction and
-   restart. Confirm accepted history contains one valid chain or no orphan.
-6. **Partially covered.** Run focused Qt tests, the full required CTest suite, dev/release builds and
-   a driven real-window recovery flow. Preserve the existing queue-commit
-   failure test.
+   recoveries. SQLite triggers inject failures between replacement/discard
+   transaction steps; reopening proves source/dependent preservation and the
+   subsequent committed resolution.
+6. **Complete.** Focused Qt tests, dev/release builds, full socket-enabled CTest,
+   and a real-window flow backed by reopened `LocalStore` pass. The flow checks
+   durable-before-optimistic rendering, a fresh replacement id, accepted root
+   plus dependent reply, and discard with the dependent still withheld. The
+   existing queue-commit failure test remains in the suite.
 
 ## Existing evidence retained
 
@@ -49,9 +52,7 @@ the local implementation sits behind these seams. The shell never names
 - Terminal rejection/refusal integration tests prove later same-conversation
   batches do not reach the host.
 
-The queue migration, typed projection, replacement/discard barriers and orphan
-prevention tests pass. The shell suite passes 190/190 and all 17 CTest targets
-that do not require loopback listeners pass. The unrestricted run fails eight
-loopback-listener tests because the current environment refuses ephemeral socket
-binds. T-1001 remains open until a real-window recovery/restart flow is exercised
-against the real local store and the host-history/restart matrix is complete.
+The queue migration, typed projection, atomic replacement/discard barriers,
+orphan prevention, optimistic overlay, and host-history/restart tests pass. The
+full socket-enabled CTest suite passes 25/25; both dev and release builds pass.
+T-1001 is complete; the next task is T-1002.
