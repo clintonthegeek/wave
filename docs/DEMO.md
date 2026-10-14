@@ -59,14 +59,16 @@ prefix the build command with `CCACHE_DIR=/tmp/wave-ccache`.
 ## Ten-minute walkthrough
 
 1. **Edit the object.** In Alice's window, click the picnic paragraph and change
-   “Sunday” to “Monday”. Pause typing: edits autosave after about 750 ms; Enter
+   “Sunday” to “Monday”. Pause typing: edits to an existing paragraph autosave after about 750 ms; Enter
    also commits, Escape closes the editor. Watch Bob's same paragraph change.
    Try editing in Bob's window too. His submission travels through Beta to Alpha, where the
    canonical history is committed, then returns to the replicas.
 2. **Reply where the subject is.** Hover a paragraph or Tab to it to reveal **Reply**,
    **Insert below**, and **Delete** in a separate row below the text, keeping its
    reading width unchanged. Press Enter on a focused paragraph to edit it, or Tab
-   through its actions without using the mouse. Reply and press Enter. The contribution
+   through its actions without using the mouse. Reply and press Enter; typed reply
+   text stays in its editor until submitted and is not autosaved. New paragraphs
+   are submitted from the composer and are not autosaved either. The contribution
    appears beneath that paragraph in both windows. Insert a paragraph above it
    elsewhere; the reply remains attached to its block. Delete the anchor:
    it becomes a tombstone and keeps the reply. Restore brings it back.

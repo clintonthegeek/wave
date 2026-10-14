@@ -1816,13 +1816,14 @@ void tst_optimistic::privateChildLinksRequireBothMembershipsAndOpenTheChild()
     QVERIFY2(childOnly.comeOnline(), "Bob's child-only client did not connect");
     QVERIFY2(parentOnly.comeOnline(), "Carol's client did not connect");
     alice.window.openConversationIn(parent);
+    alice.window.conversationPane()->body()->revealChrome(*anchor);
     QVERIFY2(waitFor([&] { return alice.window.conversationPane()->hasConversation()
                                   && alice.window.conversationPane()->body()->
-                                         findChild<QToolButton *>(QStringLiteral("createPrivateReplyButton"))
+                                         findChild<QPushButton *>(QStringLiteral("createPrivateReplyButton"))
                                          != nullptr; }),
              "Alice did not see the private-reply action on the anchored paragraph");
     auto *createPrivateReply = alice.window.conversationPane()->body()->
-        findChild<QToolButton *>(QStringLiteral("createPrivateReplyButton"));
+        findChild<QPushButton *>(QStringLiteral("createPrivateReplyButton"));
     QVERIFY2(createPrivateReply && createPrivateReply->isVisible(),
              "the anchored paragraph's private-reply action was not visible");
     QTimer::singleShot(0, [&] {
@@ -1890,7 +1891,7 @@ void tst_optimistic::privateChildLinksRequireBothMembershipsAndOpenTheChild()
     childOnly.window.openConversationIn(child);
     QVERIFY2(childOnly.window.conversationPane()->hasConversation(),
              "Bob could not open the private child to which he was invited");
-    QVERIFY2(!childOnly.window.conversationPane()->body()->findChild<QToolButton *>(
+    QVERIFY2(!childOnly.window.conversationPane()->body()->findChild<QPushButton *>(
                  QStringLiteral("createPrivateReplyButton")),
              "a child conversation exposed the forbidden nested private-reply action");
     QVERIFY2(!hostWriter()->removeParticipant(child, kClinton),
@@ -2527,6 +2528,7 @@ void tst_optimistic::demoTextClicksHoverAndRemoteReplyDeletion()
     QTest::mouseClick(aliceText, Qt::LeftButton);
     auto *editor = alice.window.conversationPane()->body()->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
     QVERIFY2(editor && editor->isVisible(), "Alice's real text click must open an editor");
+    editor->selectAll(); // This integration flow intentionally replaces the complete paragraph.
     QTest::keyClicks(editor, QStringLiteral("The picnic is on Monday. Edit this paragraph in either window."));
     QTest::keyClick(editor, Qt::Key_Return);
     QVERIFY2(waitFor([&] { return alice.shownBodies().contains(QStringLiteral("The picnic is on Monday. Edit this paragraph in either window."))
@@ -2539,6 +2541,7 @@ void tst_optimistic::demoTextClicksHoverAndRemoteReplyDeletion()
     QTest::mouseClick(bobPicnic, Qt::LeftButton);
     auto *bobEditor = bob.window.conversationPane()->body()->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
     QVERIFY2(bobEditor && bobEditor->isVisible(), "Bob's real text click must open his editor");
+    bobEditor->selectAll(); // Preserve the test's explicit full-paragraph replacement intent.
     QTest::keyClicks(bobEditor, QStringLiteral("The picnic is on Tuesday. Edited through Bob's provider."));
     QTest::keyClick(bobEditor, Qt::Key_Return);
     QVERIFY2(waitFor([&] { return alice.shownBodies().contains(QStringLiteral("The picnic is on Tuesday. Edited through Bob's provider."))

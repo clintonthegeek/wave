@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. T-1008 is complete with keyboard paragraph actions, focus restoration, responsive layout and inspected native narrow/wide plus 1.5× captures. T-1009's empty-account runner and desktop script are ready; dev/release builds and loopback-enabled CTest 26/26 pass, and the user's hands-on acceptance is pending.
+Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. The user completed the Stage-9 walkthrough and T-1010/T-1011 now address caret retention, narrow layout, private-reply discovery and rejected-queue recovery visibility. Automated verification is in progress; Stage 9 remains open for the user's focused retest of those repaired flows.
 
 
 ## Boundaries that govern the next work

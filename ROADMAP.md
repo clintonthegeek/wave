@@ -277,7 +277,8 @@ formatted paragraph gestures, rejected-text recovery and typed-content preservat
 come first; then accurate save/pending/cancel state, attachments, checklist
 creation, private-reply creation, account connection and keyboard/layout access.
 
-**Order:** T-1000–T-1009, with explicit dependencies in TASKLIST. Read the
+**Order:** T-1000–T-1009, then any user-session repairs in T-1010 onward,
+with explicit dependencies in TASKLIST. Read the
 [execution plan](docs/plans/2026-10-13-product-completion.md) before implementation.
 Use existing schemas, operations and security policy. Do not smuggle in generic
 undo, nested children, arbitrary gadgets or a new formatting engine.
@@ -288,7 +289,8 @@ existence remains hidden from a parent-only reader. Network interruption and a
 rejected contribution preserve recoverable work; keyboard/narrow-window use stays
 usable. Agent-driven real-window evidence comes first, then the user runs the
 prepared script and confirms it works without developer intervention (T-1009).
-No user response means the gate remains open.
+When that session discovers a blocker, add a repair task and require a focused
+user retest before T-1009 closes. No user response means the gate remains open.
 
 ## Stage 10 — A supportable single-provider pilot
 

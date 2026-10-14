@@ -3738,3 +3738,23 @@ links immediately; a membership change refreshes an open pane. The integration
 tests cover invitation, replica forwarding, parent/child isolation, child-only
 nesting refusal, last-owner refusal, removal and reconnect. Dev/release builds
 and full socket-enabled CTest 25/25 pass. T-1007 is next.
+
+## 2026-10-14 — T-1010/T-1011: repair Stage-9 editing and discovery findings
+
+The first user run supplied the missing product-level evidence for Stage 9.
+Accepted autosave refreshes must preserve the active editor's caret and focus;
+starting an edit must not implicitly select its whole paragraph. Keep actions in
+a distinct row, retain them while the pointer crosses the gap, and measure the
+wrapped status label below the edit surface. Private replies use the existing
+audience dialog and get an explicit label. Rejected-batch dependants remain
+behind ADR 0027's barrier; expose the existing recovery path rather than
+weakening queue semantics. The user also found checklist creation difficult to
+discover and bottom-only; inline widgets, richer authoring and edit attribution
+remain future planning topics because no authoring grammar was accepted here.
+
+The retained session data was inspected read-only: both Alice and Bob caches had
+the server's 21-event history, while Bob's local queue had a rejected batch and
+four dependent pending batches. This distinguished blocked local work from
+missing canonical events. Shell and multi-client tests cover the repairs; dev
+CTest 26/26 and release configure/build pass. Both tasks and the Stage-9 gate
+remain open for the user's focused native retest.

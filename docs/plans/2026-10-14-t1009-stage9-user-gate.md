@@ -67,12 +67,55 @@ through visible UI gestures; do not pre-seed those workflows through a test API.
   history request receives only the constant refusal. The user reports what the
   actual client windows show, without inspecting protocol dumps.
 
-User evidence remains pending. Do not mark complete before the user reports the
-desktop walkthrough result and any blocking repair is retested.
+## User evidence — 2026-10-14
+
+The user ran the desktop walkthrough at **1080×1920**. OS and scaling mode were
+not reported. Preserve this evidence separately from agent tests:
+
+- Remote deletion of a paragraph Bob was editing passed without a crash.
+- Editing an existing paragraph autosaves after a pause and streams accepted
+  changes to the other client. New paragraphs/replies require explicit Enter;
+  they are submitted as operations, not autosaved as editor updates.
+- Autosave's source refresh drops focus from the paragraph text editor. The user
+  also finds the initial select-all behavior unsafe, because one typed character
+  can replace the whole paragraph. At a narrow window size, the edit-status label
+  overlaps the text editor.
+- Hover actions disappear as the pointer crosses the gap between a paragraph and
+  its separate action row. Keyboard traversal works, but paragraph selection has
+  no clear visual treatment.
+- The checklist creator exists at the bottom of the conversation, but was hard
+  to discover; Markdown `[ ]` is not parsed as a checklist. The current checklist
+  is a typed block, not inline paragraph syntax.
+- The private-reply/recipient workflow was not discoverable, so the private
+  privacy step was not completed. Do not infer a privacy failure from a workflow
+  the user could not launch.
+- On server interruption, Alice and Bob experienced asymmetric submission and
+  apparent recovery problems. Read-only inspection of retained data found 21
+  canonical events, all present in both Alice and Bob's local caches; Alice had
+  12 applied outgoing batches. Bob had one rejected batch followed by four
+  pending batches. ADR 0027's dependency barrier explains why those later Bob
+  batches were safely withheld; the **Local → Recover saved work…** entry exists
+  but is too difficult to discover. The runner log showed a server restart, and
+  no application crash text. The available shell could not attach to the user's
+  still-open windows/processes.
+- The attachment is present in the retained server store. The user did not report
+  a digest comparison, so exact-byte retrieval remains unverified. Checklist
+  mutation/toggle, full private ACL workflow and successful recovery of Bob's
+  blocked queue also remain unverified.
+- The user asked that the larger canvas be reconsidered after the demo validates
+  the engine. Keep this as later brainstorming, alongside insertion of checklists
+  among paragraphs and possible lightweight inline widgets. Lack of authorship
+  indication during live edits is explicitly an open product question, not yet a
+  bug report.
+
+T-1010 and T-1011 capture the actionable defects. Keep T-1009 open until those
+repairs are tested and the user completes focused retests of editing, private
+reply creation and Bob's recovery path. Do not reset or modify the retained
+`/tmp/wave-stage9-rkad0c01` run; it is the user's review evidence.
 
 ## Escalation boundary
 
-Do not close T-1009 on test counts, captures, or an absent response. Ask the user
-to run the prepared desktop walkthrough and report the feedback form. If they
-find a blocking defect, add a linked repair task and keep T-1009 open until the
-repair is retested and the user completes the remaining check.
+Do not close T-1009 on test counts or captures alone. Preserve the session data;
+do not modify the user's local queue while investigating. If a blocker appears,
+add a linked repair task and keep T-1009 open until the repair is retested and
+the user completes the remaining check.

@@ -26,7 +26,6 @@
 #include <QPlainTextEdit>
 #include <QTextCursor>
 #include <QPushButton>
-#include <QToolButton>
 #include <QIcon>
 #include <QResizeEvent>
 #include <QSignalBlocker>
@@ -84,7 +83,10 @@ QString ConversationBody::emptyText() const
 void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
 {
     QString restoreFocusBlock;
+    bool restoreEditorFocus = false;
     if (QWidget *focused = QApplication::focusWidget()) {
+        restoreEditorFocus = m_editor
+            && (focused == m_editor || m_editor->isAncestorOf(focused));
         QWidget *identityOwner = focused;
         while (identityOwner && identityOwner != this
                && !identityOwner->property("blockId").isValid())
@@ -112,6 +114,7 @@ void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
     m_actionRows.clear();
     m_draftLabels.clear();
     m_replyButtons.clear();
+    m_privateReplyButtons.clear();
     m_insertButtons.clear();
     m_deleteButtons.clear();
     m_restoreButtons.clear();
@@ -271,7 +274,7 @@ void ConversationBody::renderThreads(const QList<ThreadSummary> &threads)
         }
     }
     relayoutRows();
-    if (!restoreFocusBlock.isEmpty()) {
+    if (!restoreEditorFocus && !restoreFocusBlock.isEmpty()) {
         QTimer::singleShot(0, this, [this, restoreFocusBlock] {
             QWidget *row = rowFor(BlockId{restoreFocusBlock});
             if (!row)
@@ -321,11 +324,12 @@ void ConversationBody::relayoutRows()
         grid->getContentsMargins(&left, &top, &right, &bottom);
         Q_UNUSED(top)
         Q_UNUSED(bottom)
-        const QList<QWidget *> buttons = {
-            m_deleteButtons.value(it.key(), m_restoreButtons.value(it.key(), nullptr)),
-            m_replyButtons.value(it.key(), nullptr),
-            m_insertButtons.value(it.key(), nullptr),
-        };
+        QList<QWidget *> buttons;
+        if (QPushButton *privateReply = m_privateReplyButtons.value(it.key(), nullptr))
+            buttons.append(privateReply);
+        buttons.append(m_deleteButtons.value(it.key(), m_restoreButtons.value(it.key(), nullptr)));
+        buttons.append(m_replyButtons.value(it.key(), nullptr));
+        buttons.append(m_insertButtons.value(it.key(), nullptr));
         int totalWidth = 0;
         int widest = 0;
         for (QWidget *button : buttons) {
@@ -337,12 +341,12 @@ void ConversationBody::relayoutRows()
         }
         const int available = std::max(0, actions->width() - left - right);
         const int spacing = std::max(0, grid->horizontalSpacing());
-        const int columns = available >= totalWidth + spacing * 2
-            ? 3 : available >= widest * 2 + spacing ? 2 : 1;
+        const int columns = available >= totalWidth + spacing * (buttons.size() - 1)
+            ? buttons.size() : available >= widest * 2 + spacing ? 2 : 1;
         if (actions->property("actionColumns").toInt() == columns)
             continue;
         actions->setProperty("actionColumns", columns);
-        for (int column = 0; column <= 3; ++column)
+        for (int column = 0; column <= 4; ++column)
             grid->setColumnStretch(column, column == columns ? 1 : 0);
         for (int index = 0; index < buttons.size(); ++index) {
             QWidget *button = buttons.at(index);
@@ -434,6 +438,7 @@ void ConversationBody::relayoutRows()
             return button && !button->isHidden() ? button->sizeHint().height() : 0;
         };
         const int buttonHeight = std::max({visibleButtonHeight(QStringLiteral("blockReplyButton")),
+                                            visibleButtonHeight(QStringLiteral("createPrivateReplyButton")),
                                             visibleButtonHeight(QStringLiteral("blockInsertButton")),
                                             visibleButtonHeight(QStringLiteral("blockDeleteButton")),
                                             visibleButtonHeight(QStringLiteral("blockRestoreButton")),
@@ -459,7 +464,11 @@ void ConversationBody::relayoutRows()
                 + static_cast<int>(2 * m_editor->document()->documentMargin())
                 + 2 * m_editor->frameWidth() + 6);
             m_editor->setFixedHeight(editorHeight);
-            const int statusHeight = m_editorStatus ? m_editorStatus->sizeHint().height() : 0;
+            const int statusHeight = m_editorStatus
+                ? (m_editorStatus->hasHeightForWidth()
+                       ? m_editorStatus->heightForWidth(m_editorStatus->width())
+                       : m_editorStatus->sizeHint().height())
+                : 0;
             content = std::max(content, editorHeight + statusHeight
                 + (m_editorContainer && m_editorContainer->layout()
                        ? m_editorContainer->layout()->spacing() : 0));
@@ -529,6 +538,9 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
                                ? i18n("Paragraph by %1", participantLocalPart(block.author.address))
                                : i18n("Paragraph by %1: %2", participantLocalPart(block.author.address), block.body));
     row->setAccessibleDescription(i18n("Press Enter to edit. Tab to paragraph actions. Drag across the text to select and copy."));
+    row->setStyleSheet(QStringLiteral(
+        "QWidget#blockRow:focus { background: palette(alternate-base); "
+        "border-left: 3px solid palette(highlight); }"));
     row->setProperty("rowDepth", depth);
     row->setAttribute(Qt::WA_Hover);
     // Live rows are activatable; a tombstone is not, because §4.6 refuses an edit to it
@@ -646,19 +658,8 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     else
         rowLayout->addWidget(body, 1);
 
-    QToolButton *privateReply = nullptr;
-    if (depth == 0 && !block.deleted && !m_readOnly && m_canWrite
-        && m_canCreatePrivateReply) {
-        privateReply = new QToolButton(row);
-        privateReply->setObjectName(QStringLiteral("createPrivateReplyButton"));
-        privateReply->setIcon(QIcon::fromTheme(QStringLiteral("mail-message-new")));
-        privateReply->setToolTip(i18n("Create a private reply anchored to this paragraph…"));
-        privateReply->setAccessibleName(i18n("Create a private reply anchored to this paragraph"));
-        connect(privateReply, &QToolButton::clicked, this, [this, blockId = block.id] {
-            Q_EMIT privateReplyRequested(blockId);
-        });
-        rowLayout->addWidget(privateReply, 0, Qt::AlignTop);
-    }
+    const bool canCreatePrivateReply = depth == 0 && !block.deleted && !m_readOnly && m_canWrite
+        && m_canCreatePrivateReply;
 
     if (block.checklist && block.unsupportedBody.isEmpty() && !block.deleted) {
         if (block.body.isEmpty())
@@ -794,6 +795,22 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     m_actionRows.insert(block.id.value, actions);
     actions->hide();
 
+    QPushButton *privateReply = nullptr;
+    if (canCreatePrivateReply) {
+        privateReply = new QPushButton(i18n("Private reply…"), actions);
+        privateReply->setObjectName(QStringLiteral("createPrivateReplyButton"));
+        privateReply->setToolTip(i18n("Create a private reply and choose who can see it."));
+        privateReply->setAccessibleName(i18n("Create a private reply and choose its participants"));
+        privateReply->setCursor(Qt::PointingHandCursor);
+        connect(privateReply, &QPushButton::clicked, this, [this, blockId = block.id] {
+            Q_EMIT privateReplyRequested(blockId);
+        });
+        privateReply->installEventFilter(this);
+        m_privateReplyButtons.insert(block.id.value, privateReply);
+        actionLayout->addWidget(privateReply, 0, 0, Qt::AlignLeft | Qt::AlignTop);
+        privateReply->hide();
+    }
+
     // Delete and reply, in that order: the destructive one is not the first thing your
     // eye lands on, and it is not adjacent to the body text it applies to.
     auto *remove = new QPushButton(actions);
@@ -815,7 +832,7 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
         m_deleteButtons.insert(block.id.value, remove);
     }
     remove->installEventFilter(this);
-    actionLayout->addWidget(remove, 0, 0, Qt::AlignLeft | Qt::AlignTop);
+    actionLayout->addWidget(remove, 0, canCreatePrivateReply ? 1 : 0, Qt::AlignLeft | Qt::AlignTop);
     // Explicitly hidden. A button that is merely not-yet-shown becomes visible
     // when the window is shown, because `show()` on a parent reveals every child
     // that was not hidden on purpose. `revealChrome` is what shows this one.
@@ -837,7 +854,7 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     connect(reply, &QPushButton::clicked, this, [this, id = block.id] { Q_EMIT replyRequested(id); });
     reply->installEventFilter(this);
     m_replyButtons.insert(block.id.value, reply);
-    actionLayout->addWidget(reply, 0, 1, Qt::AlignLeft | Qt::AlignTop);
+    actionLayout->addWidget(reply, 0, canCreatePrivateReply ? 2 : 1, Qt::AlignLeft | Qt::AlignTop);
     reply->hide();
 
     auto *insert = new QPushButton(actions);
@@ -853,7 +870,7 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     connect(insert, &QPushButton::clicked, this, [this, id = block.id] { Q_EMIT insertBelowRequested(id); });
     insert->installEventFilter(this);
     m_insertButtons.insert(block.id.value, insert);
-    actionLayout->addWidget(insert, 0, 2, Qt::AlignLeft | Qt::AlignTop);
+    actionLayout->addWidget(insert, 0, canCreatePrivateReply ? 3 : 2, Qt::AlignLeft | Qt::AlignTop);
     insert->hide();
 
     QWidget *nextTabStop = row;
@@ -959,6 +976,11 @@ QPushButton *ConversationBody::replyButtonFor(const BlockId &block) const
     return m_replyButtons.value(block.value, nullptr);
 }
 
+QPushButton *ConversationBody::privateReplyButtonFor(const BlockId &block) const
+{
+    return m_privateReplyButtons.value(block.value, nullptr);
+}
+
 QPushButton *ConversationBody::insertButtonFor(const BlockId &block) const
 {
     return m_insertButtons.value(block.value, nullptr);
@@ -1000,6 +1022,7 @@ void ConversationBody::revealChrome(const BlockId &block)
         }
     };
     showOne(m_replyButtons, block.value);
+    showOne(m_privateReplyButtons, block.value);
     showOne(m_insertButtons, block.value);
     showOne(m_deleteButtons, block.value);
     showOne(m_restoreButtons, block.value);
@@ -1191,7 +1214,7 @@ bool ConversationBody::startEditing(const BlockId &block)
     rowLayout->insertWidget(index, m_editorContainer);
     m_editorContainer->show();
     m_editor->setFocus();
-    m_editor->selectAll();
+    m_editor->moveCursor(QTextCursor::End);
 
     m_editorReplaced = label;
     m_editorRow = row;
@@ -1461,7 +1484,7 @@ bool ConversationBody::eventFilter(QObject *watched, QEvent *event)
             // Leave fires as the pointer moves from the text onto a button in the
             // same row. Hiding then would flicker the controls off under the cursor.
             const bool leaving = event->type() == QEvent::HoverLeave;
-            QTimer::singleShot(0, this, [this, block, leaving] {
+            QTimer::singleShot(leaving ? 180 : 0, this, [this, block, leaving] {
                 QWidget *paragraph = rowFor(block);
                 QWidget *actions = m_actionRows.value(block.value, nullptr);
                 if (!paragraph)

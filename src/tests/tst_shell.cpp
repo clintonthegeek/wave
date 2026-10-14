@@ -715,6 +715,7 @@ private Q_SLOTS:
     void anIndentedRowIsNotTallerThanItsText();
     void rowChromeStaysHiddenUntilTheRowIsRevealed();
     void paragraphActionsAreKeyboardReachableAndRestoreFocusByIdentity();
+    void narrowEditStatusRemainsBelowTheTypingSurface();
     void consecutiveParagraphsByTheSameAuthorShareOneGutter();
     void aReplyBetweenParagraphsNamesTheAuthorAgain();
     void insertBelowPlacesTheParagraphAfterThatBlock();
@@ -995,6 +996,13 @@ void TestShell::localRecoveryDialogShowsSavedContributionText()
     window.setLocalActor(actor);
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *recoveryButton = window.findChild<QPushButton *>(
+        QStringLiteral("recoverSavedWorkStatusButton"));
+    QVERIFY2(recoveryButton && recoveryButton->isVisible(),
+             "actionable local work must be visible as a direct status-bar action");
+    QVERIFY2(recoveryButton->text().contains(QStringLiteral("1"))
+                 && !recoveryButton->accessibleName().isEmpty(),
+             "the recovery action must show its count and have a spoken name");
     bool showedSavedText = false;
     QTimer::singleShot(0, &window, [&] {
         auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
@@ -1007,9 +1015,7 @@ void TestShell::localRecoveryDialogShowsSavedContributionText()
             && list->item(0)->text().contains(QStringLiteral("saved after restart"));
         dialog->accept();
     });
-    QAction *action = window.findChild<QAction *>(QStringLiteral("recoverLocalWorkAction"));
-    QVERIFY2(action, "the Local menu exposes saved work recovery");
-    action->trigger();
+    recoveryButton->click();
     QVERIFY2(showedSavedText,
              "the recovery dialog restores the saved contribution body for inspection and editing");
 }
@@ -1116,8 +1122,11 @@ void TestShell::reopenedStoreRecoveryWorksThroughTheRealWindow()
     QVERIFY2(QTest::qWaitForWindowExposed(&window), "real recovery window must be exposed");
     window.openConversationIn(*conversationA);
 
-    QAction *action = window.findChild<QAction *>(QStringLiteral("recoverLocalWorkAction"));
-    QVERIFY2(action, "real shell must expose local recovery");
+    auto *recoveryButton = window.findChild<QPushButton *>(
+        QStringLiteral("recoverSavedWorkStatusButton"));
+    QVERIFY2(recoveryButton && recoveryButton->isVisible()
+                 && recoveryButton->text().contains(QStringLiteral("4")),
+             "a real reopened queue must surface its rejected item and dependent suffix");
     bool optimisticAtDurableBoundary = false;
     connect(&queued, &WaveTransport::recoveryReplacementStored, &window,
             [&](const OperationBatch &replacement) {
@@ -1160,7 +1169,7 @@ void TestShell::reopenedStoreRecoveryWorksThroughTheRealWindow()
             }
         }
     });
-    action->trigger();
+    recoveryButton->click();
     QVERIFY2(replacedAfterRestart, "window did not recover the reopened contribution through a fresh batch");
     QVERIFY2(optimisticAtDurableBoundary,
              "the recovered contribution was not rendered after local persistence and before host submission");
@@ -1246,7 +1255,7 @@ void TestShell::reopenedStoreRecoveryWorksThroughTheRealWindow()
         }
         dialog->accept();
     });
-    action->trigger();
+    recoveryButton->click();
     QVERIFY2(discardedAfterRestart, "window did not persist the explicit discard decision");
     QVERIFY2(dependentStayedVisible, "discard must leave the dependent reply in local recovery");
     QVERIFY2(dependentBecameActionable,
@@ -2369,6 +2378,7 @@ void TestShell::clickingABlockOpensAnEditorOnIt()
              "the edit gesture help must explain commit, line break and cancel at the point of use");
     QVERIFY2(body->editingStatusText().contains(QStringLiteral("pause")),
              "the editor must explain its pause-save behavior before the user types");
+    editor->selectAll();
     QTest::keyClicks(editor, QStringLiteral("edited via the real text label"));
     QCOMPARE(editor->toPlainText(), QStringLiteral("edited via the real text label"));
     QTest::keyClick(editor, Qt::Key_Escape);
@@ -2667,6 +2677,7 @@ void TestShell::localEditorPublishesAndWithdrawsAProvisionalDraft()
     auto *editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(
         QStringLiteral("blockEditor"));
     QVERIFY2(editor != nullptr, "the block editor was not in the visible widget tree");
+    editor->selectAll();
     QTest::keyClicks(editor, QStringLiteral("typed"));
     QVERIFY2(editor->toPlainText() == QStringLiteral("typed"),
              qPrintable(QStringLiteral("key clicks left editor showing '%1'").arg(editor->toPlainText())));
@@ -2686,6 +2697,9 @@ void TestShell::localEditorPublishesAndWithdrawsAProvisionalDraft()
 
     editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
     QVERIFY2(editor != nullptr, "refresh lost the local editor");
+    QCoreApplication::processEvents();
+    QVERIFY2(editor->hasFocus(),
+             "the row's deferred focus restoration stole typing focus from the rebuilt editor");
     QTest::keyClick(editor, Qt::Key_Escape);
     QVERIFY2(shell.transport.withdrawnDrafts.size() == 1,
              "Escape did not withdraw the provisional draft");
@@ -2784,6 +2798,7 @@ void TestShell::aPauseCommitsOnceAndEnterDoesNotDuplicateIt()
     QVERIFY2(editor->toolTip().contains(QStringLiteral("Escape"))
                  && editor->toolTip().contains(QStringLiteral("Shift+Enter")),
              "the editing surface must document all three keyboard choices");
+    editor->selectAll();
     QTest::keyClicks(editor, QStringLiteral("after"));
     QVERIFY2(window->conversationPane()->body()->editingStatusText().contains(QStringLiteral("Not saved yet")),
              "typing must show an unsaved state before autosave begins");
@@ -2803,6 +2818,9 @@ void TestShell::aPauseCommitsOnceAndEnterDoesNotDuplicateIt()
     shell.source.announceContentChange(id);
     editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
     QVERIFY2(editor != nullptr, "the accepted revision refresh lost the open editor");
+    QCoreApplication::processEvents();
+    QVERIFY2(editor->hasFocus(),
+             "an accepted autosave refresh must keep keyboard focus in the rebuilt editor");
     QTest::keyClick(editor, Qt::Key_Return);
     QVERIFY2(!window->conversationPane()->editingBlock().has_value(),
              "Enter after autosave did not close the editor");
@@ -2825,6 +2843,7 @@ void TestShell::typingDuringAnInFlightPauseUsesTheAcknowledgedRevision()
     auto *editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(
         QStringLiteral("blockEditor"));
     QVERIFY2(editor != nullptr, "the in-flight pause test did not open an editor");
+    editor->selectAll();
     QTest::keyClicks(editor, QStringLiteral("first"));
     QTRY_VERIFY_WITH_TIMEOUT(shell.transport.submittedBatches.size() == 1, 2500);
     QTest::keyClicks(editor, QStringLiteral(" plus"));
@@ -2863,6 +2882,7 @@ void TestShell::blurFlushesAndEscapeCannotUndoAnAcceptedPause()
     auto *editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(
         QStringLiteral("blockEditor"));
     QVERIFY2(editor != nullptr, "the blur test did not open an editor");
+    editor->selectAll();
     QTest::keyClicks(editor, QStringLiteral("discard"));
     QTest::keyClick(editor, Qt::Key_Escape);
     QVERIFY2(shell.transport.submittedBatches.isEmpty(),
@@ -2871,6 +2891,7 @@ void TestShell::blurFlushesAndEscapeCannotUndoAnAcceptedPause()
     window->conversationPane()->beginEditing(block);
     editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
     QVERIFY2(editor != nullptr, "the editor did not reopen after Escape");
+    editor->selectAll();
     QTest::keyClicks(editor, QStringLiteral("saved"));
     QFocusEvent blur(QEvent::FocusOut, Qt::OtherFocusReason);
     QCoreApplication::sendEvent(editor, &blur);
@@ -2901,6 +2922,7 @@ void TestShell::aStalePauseKeepsLaterKeystrokesWithoutRetrying()
     auto *editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(
         QStringLiteral("blockEditor"));
     QVERIFY2(editor != nullptr, "the stale pause test did not open an editor");
+    editor->selectAll();
     QTest::keyClicks(editor, QStringLiteral("first"));
     QTRY_VERIFY_WITH_TIMEOUT(shell.transport.submittedBatches.size() == 1, 2500);
     QTest::keyClicks(editor, QStringLiteral(" plus"));
@@ -2933,6 +2955,7 @@ void TestShell::enterDuringAnInFlightPauseFinishesAfterTheSecondAnswer()
     auto *editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(
         QStringLiteral("blockEditor"));
     QVERIFY2(editor != nullptr, "the Enter-during-flight test did not open an editor");
+    editor->selectAll();
     QTest::keyClicks(editor, QStringLiteral("first"));
     QTRY_VERIFY_WITH_TIMEOUT(shell.transport.submittedBatches.size() == 1, 2500);
     QTest::keyClicks(editor, QStringLiteral(" plus"));
@@ -2977,6 +3000,11 @@ void TestShell::theEditorStartsWithTheBlocksOwnText()
     QVERIFY2(window->conversationPane()->body()->editingText() == QStringLiteral("the original words"),
              qPrintable(QStringLiteral("the editor opened with '%1' rather than the block's own text")
                             .arg(window->conversationPane()->body()->editingText())));
+    auto *editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(
+        QStringLiteral("blockEditor"));
+    QVERIFY2(editor && editor->textCursor().position() == editor->toPlainText().size()
+                 && !editor->textCursor().hasSelection(),
+             "starting an edit must place a collapsed caret at the end instead of selecting all text");
 }
 
 void TestShell::committingSendsReplaceBodyWithTheRevisionOnScreen()
@@ -3800,6 +3828,8 @@ void TestShell::rowChromeStaysHiddenUntilTheRowIsRevealed()
              "Insert below is visible on a row nobody is pointing at");
     QVERIFY2(body->deleteButtonFor(block)->isHidden(),
              "Delete is visible on a row nobody is pointing at");
+    QVERIFY2(body->privateReplyButtonFor(block)->isHidden(),
+             "private-reply chrome is visible on a row nobody is pointing at");
 
     auto *label = body->findChild<QLabel *>(QStringLiteral("blockBody"));
     QVERIFY2(label, "the paragraph must have a rendered text label");
@@ -3816,8 +3846,24 @@ void TestShell::rowChromeStaysHiddenUntilTheRowIsRevealed()
 
     QVERIFY2(body->replyButtonFor(block)->isVisible()
                  && body->insertButtonFor(block)->isVisible()
-                 && body->deleteButtonFor(block)->isVisible(),
-             "revealing a row did not show Reply, Insert below, and Delete together");
+                 && body->deleteButtonFor(block)->isVisible()
+                 && body->privateReplyButtonFor(block)->isVisible(),
+             "revealing a row did not show its named paragraph actions together");
+    QVERIFY2(body->privateReplyButtonFor(block)->text().contains(QStringLiteral("Private reply")),
+             "private-reply creation must be named in the visible action row");
+
+    QWidget *actions = body->privateReplyButtonFor(block)->parentWidget();
+    QWidget *paragraph = label->parentWidget();
+    const int paragraphBottom = paragraph->mapToGlobal(QPoint(0, paragraph->height())).y();
+    const int actionsTop = actions->mapToGlobal(QPoint()).y();
+    const QPoint gapGlobal(label->mapToGlobal(QPoint(label->width() / 2, 0)).x(),
+                           (paragraphBottom + actionsTop) / 2);
+    QTest::mouseMove(body, body->mapFromGlobal(gapGlobal));
+    QTest::qWait(40);
+    QTest::mouseMove(body->privateReplyButtonFor(block),
+                     body->privateReplyButtonFor(block)->rect().center());
+    QTRY_VERIFY2_WITH_TIMEOUT(body->privateReplyButtonFor(block)->isVisible(),
+                              "the action row vanished while the pointer crossed the gap", 1000);
 }
 
 void TestShell::paragraphActionsAreKeyboardReachableAndRestoreFocusByIdentity()
@@ -3844,6 +3890,8 @@ void TestShell::paragraphActionsAreKeyboardReachableAndRestoreFocusByIdentity()
              "keyboard users need a tab stop on each live paragraph");
     QVERIFY2(row->accessibleName().contains(QStringLiteral("keyboard paragraph")),
              "the paragraph focus target needs a meaningful accessible name");
+    QVERIFY2(row->styleSheet().contains(QStringLiteral("QWidget#blockRow:focus")),
+             "keyboard focus must have a visible paragraph treatment");
 
     window->activateWindow();
     window->raise();
@@ -3880,6 +3928,26 @@ void TestShell::paragraphActionsAreKeyboardReachableAndRestoreFocusByIdentity()
         QVERIFY2(window->grab().save(QDir(captureDir).filePath(QStringLiteral("t1008-wide.png"))),
                  "the wide native window capture could not be saved");
     }
+    const QString t1010CaptureDir = qEnvironmentVariable("WAVE_T1010_CAPTURE_DIR");
+    if (!t1010CaptureDir.isEmpty()) {
+        QVERIFY2(QDir().mkpath(t1010CaptureDir), "the T-1010 capture directory could not be created");
+        window->resize(760, 700);
+        auto *captureText = body->findChild<QLabel *>(QStringLiteral("blockBody"));
+        auto *captureActions = body->findChild<QWidget *>(QStringLiteral("blockActions"));
+        QVERIFY2(captureText && captureActions,
+                 "the narrow action capture needs the paragraph and its action row");
+        QTRY_VERIFY2(captureActions->mapTo(body, QPoint()).y()
+                         >= captureText->mapTo(body, QPoint()).y() + captureText->height(),
+                     "the narrow action row must settle below all wrapped paragraph text");
+        QVERIFY2(window->grab().save(QDir(t1010CaptureDir).filePath(
+                     QStringLiteral("t1010-actions-narrow.png"))),
+                 "the narrow action-row capture could not be saved");
+        window->resize(1440, 900);
+        QCoreApplication::processEvents();
+        QVERIFY2(window->grab().save(QDir(t1010CaptureDir).filePath(
+                     QStringLiteral("t1010-actions-wide.png"))),
+                 "the wide action-row capture could not be saved");
+    }
 
     QTest::keyClick(row, Qt::Key_Tab);
     QTRY_VERIFY(QApplication::focusWidget()
@@ -3897,6 +3965,51 @@ void TestShell::paragraphActionsAreKeyboardReachableAndRestoreFocusByIdentity()
     QCOMPARE(QApplication::focusWidget()->property("blockId").toString(), block.value);
     QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
     QTRY_VERIFY(body->editingBlock().has_value() && *body->editingBlock() == block);
+}
+
+void TestShell::narrowEditStatusRemainsBelowTheTypingSurface()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({summary(QStringLiteral("1"), QStringLiteral("Narrow editor"),
+                                           {QStringLiteral("clinton@waves.local")}, Seq{9}, false)});
+    shell.source.setContent(id, {QStringLiteral("a narrow edit")});
+    window->openConversationIn(ConversationId{id});
+    window->resize(760, 700);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window.get()));
+    const BlockId block{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    window->conversationPane()->beginEditing(block);
+    QCoreApplication::processEvents();
+
+    auto *editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(
+        QStringLiteral("blockEditor"));
+    auto *status = window->conversationPane()->body()->findChild<QLabel *>(
+        QStringLiteral("blockEditorStatus"));
+    QWidget *container = editor ? editor->parentWidget() : nullptr;
+    QVERIFY2(editor && status && container,
+             "the narrow edit must expose both its typing surface and save status");
+    QVERIFY2(status->mapToGlobal(QPoint(0, 0)).y()
+                 >= editor->mapToGlobal(QPoint(0, 0)).y() + editor->height(),
+             "wrapped save status must remain below, not over, the text editor");
+    QVERIFY2(status->geometry().bottom() < container->height(),
+             "the editor container clipped the wrapped status text");
+
+    const QString captureDir = qEnvironmentVariable("WAVE_T1010_CAPTURE_DIR");
+    if (!captureDir.isEmpty()) {
+        QVERIFY2(QDir().mkpath(captureDir), "the T-1010 capture directory could not be created");
+        window->resize(1080, 1700);
+        QCoreApplication::processEvents();
+        QVERIFY2(window->grab().save(QDir(captureDir).filePath(
+                     QStringLiteral("t1010-portrait-edit.png"))),
+                 "the 1080px-wide edit capture could not be saved");
+        window->resize(620, 700);
+        QCoreApplication::processEvents();
+        QVERIFY2(window->grab().save(QDir(captureDir).filePath(
+                     QStringLiteral("t1010-narrow-edit.png"))),
+                 "the narrow edit capture could not be saved");
+    }
 }
 
 namespace

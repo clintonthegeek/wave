@@ -77,6 +77,7 @@ void MainWindow::setLocalActor(const Actor &actor)
 {
     m_localActor = actor;
     m_conversation->setLocalActor(actor);
+    updateStatus();
 }
 
 void MainWindow::setRecoverySource(ConversationRecovery *recovery)
@@ -88,6 +89,7 @@ void MainWindow::setRecoverySource(ConversationRecovery *recovery)
         connect(m_recovery, &ConversationRecovery::recoveryItemsChanged,
                 this, &MainWindow::updateStatus);
     }
+    updateStatus();
 }
 
 void MainWindow::setAttachmentTransfer(AttachmentTransfer *transfer)
@@ -328,6 +330,14 @@ void MainWindow::buildUi()
     QAction *recoverAction = localMenu->addAction(i18n("Recover saved work…"));
     recoverAction->setObjectName(QStringLiteral("recoverLocalWorkAction"));
     connect(recoverAction, &QAction::triggered, this, &MainWindow::openRecoveryDialog);
+
+    m_recoverWorkButton = new QPushButton(this);
+    m_recoverWorkButton->setObjectName(QStringLiteral("recoverSavedWorkStatusButton"));
+    m_recoverWorkButton->setAccessibleName(i18n("Review saved work that needs attention"));
+    m_recoverWorkButton->setToolTip(i18n("Review work saved on this device. Later dependent work waits here."));
+    m_recoverWorkButton->hide();
+    connect(m_recoverWorkButton, &QPushButton::clicked, this, &MainWindow::openRecoveryDialog);
+    statusBar()->addPermanentWidget(m_recoverWorkButton);
 
     m_splitter = new QSplitter(Qt::Horizontal, this);
     m_splitter->setObjectName(QStringLiteral("shellSplitter"));
@@ -626,6 +636,24 @@ void MainWindow::onSourceChanged()
 
 void MainWindow::updateStatus()
 {
+    int recoveryCount = 0;
+    bool recoveryReadFailed = false;
+    if (m_recovery && !m_localActor.isNull()) {
+        const ConversationRecoveryItems items = m_recovery->items(m_localActor);
+        if (const auto *rows = std::get_if<QList<ConversationRecoveryItem>>(&items))
+            recoveryCount = rows->size();
+        else
+            recoveryReadFailed = true;
+    }
+    if (m_recoverWorkButton) {
+        m_recoverWorkButton->setVisible(recoveryCount > 0 || recoveryReadFailed);
+        if (recoveryReadFailed)
+            m_recoverWorkButton->setText(i18n("Review saved work…"));
+        else if (recoveryCount > 0)
+            m_recoverWorkButton->setText(i18np("Recover %1 saved item…", "Recover %1 saved items…",
+                                               recoveryCount));
+    }
+
     QString authority;
     if (!m_statusTransport) {
         authority = i18n("Connection status unavailable");
@@ -663,6 +691,12 @@ void MainWindow::updateStatus()
             message += i18n(" — %1 changes waiting to sync", *pending);
         }
     }
+    if (recoveryCount == 1)
+        message += i18n(" — 1 saved item needs attention");
+    else if (recoveryCount > 1)
+        message += i18n(" — %1 saved items need attention", recoveryCount);
+    else if (recoveryReadFailed)
+        message += i18n(" — saved work needs review");
     statusBar()->showMessage(m_connectionProblemText.isEmpty() ? message : m_connectionProblemText);
 }
 

@@ -40,7 +40,9 @@ it after the test if you no longer need its evidence.
 1. **Create through the UI.** In Alice's client choose **New Wave**, name it
    “Stage 9 shared notes,” and add Bob and Carol using the participant strip.
    Dave should have no conversation yet. Type a few sentences in the end-of-wave
-   composer and send them. Confirm they appear in Alice and Bob's views.
+   composer and press Enter or its send control; this new paragraph is submitted
+   explicitly and does not autosave while you type. Confirm it appears in Alice
+   and Bob's views.
 2. **Edit and copy text.** Click a paragraph as Alice, replace one word and
    pause for autosave; confirm Bob sees the change. Drag-select a phrase and
    press Ctrl+C. Paste it into a harmless scratch field (for example, the
@@ -50,8 +52,9 @@ it after the test if you no longer need its evidence.
    supplied fixture and automated regression.
 3. **Use paragraph actions and replies.** Focus a paragraph with Tab, press
    Enter to edit, then Escape to cancel. Tab again to the private-reply and
-   paragraph controls; create a reply, insert a paragraph below, delete a
-   paragraph, and restore it. Confirm Bob sees accepted changes and replies
+   paragraph controls; create a reply and press Enter to submit it (Shift+Enter
+   adds a line; replies do not autosave while you type), insert a paragraph below,
+   delete a paragraph, and restore it. Confirm Bob sees accepted changes and replies
    remain attached to their original paragraph when text is inserted before it.
    Use a narrow window for one pass and check that text wraps and controls remain
    below it.
@@ -62,7 +65,8 @@ it after the test if you no longer need its evidence.
 5. **Upload and retrieve a file.** Alice attaches a small local file. After it
    appears, Bob saves it. Compare source and downloaded bytes with
    `sha256sum`; they should match. Do not use a file containing private data.
-6. **Create a checklist.** Alice creates a checklist, names it, adds/renames/
+6. **Create a checklist.** Scroll to the bottom of the conversation and choose
+   **New checklist…**. Alice names it, adds/renames/
    removes an item, then Bob toggles an item. Confirm both clients show the same
    accepted state after a short delay.
 7. **Check the private branch.** Alice creates a private reply on a parent

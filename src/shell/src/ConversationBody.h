@@ -114,6 +114,8 @@ public:
     /// The reply button for `block`, or nothing. Hidden until the row is hovered or
     /// `revealChrome` is called. A test presses this button, not a coordinate.
     QPushButton *replyButtonFor(const BlockId &block) const;
+    /// The plainly named private-reply action, hidden with the other row chrome.
+    QPushButton *privateReplyButtonFor(const BlockId &block) const;
 
     /// Insert a root paragraph immediately after `block`. Same visibility rule as Reply.
     QPushButton *insertButtonFor(const BlockId &block) const;
@@ -335,6 +337,7 @@ private:
     /// The reply button per block, so the pane and the tests can reach the affordance
     /// rather than the tests synthesising clicks on coordinates.
     QHash<QString, QPushButton *> m_replyButtons;
+    QHash<QString, QPushButton *> m_privateReplyButtons;
     QHash<QString, QPushButton *> m_insertButtons;
     /// Thread ids the reader has collapsed. Survives a re-render. Dies with the widget.
     QSet<QString> m_collapsed;

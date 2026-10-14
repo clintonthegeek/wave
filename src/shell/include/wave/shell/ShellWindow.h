@@ -20,6 +20,7 @@
 // two-pane window and call it the shell.
 class QSplitter;
 class QTimer;
+class QPushButton;
 
 namespace Wave
 {
@@ -174,6 +175,7 @@ private:
     NavigationPane *m_navigation = nullptr;
     ConversationListPane *m_list = nullptr;
     ConversationPane *m_conversation = nullptr;
+    QPushButton *m_recoverWorkButton = nullptr;
     std::optional<ConversationId> m_open;
 };
 

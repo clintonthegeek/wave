@@ -1283,14 +1283,76 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   accounts, empty history and separate client profiles. The runner's password
   prompts, real `wave-server` startup, client launch, empty-log check, and
   offline/online restart were smoke-tested. Dev/release builds and loopback-
-  enabled CTest 26/26 pass. The user's desktop result is still pending; T-1009
-  remains open.
+  enabled CTest 26/26 pass. The user tried the workflow at 1080×1920. Remote
+  deletion passed; the checklist creator was found only after searching to the
+  bottom; the private-reply entry point was not discoverable. Editing autosave
+  propagates but loses the caret; Enter begins with the whole paragraph selected;
+  helper text overlaps the editor in a narrow window. Hover actions disappear
+  while crossing the gap to the action row. Step 8 exposed a Bob-only queue stall.
+  Read-only inspection of the retained run found both client caches at the
+  server's 21-event frontier, Alice's 12 batches applied, and Bob's one rejected
+  batch followed by four pending batches. ADR 0027's queue barrier explains
+  Bob's withheld work; Local → Recover saved work is too hidden to help the user
+  find and resolve it. The session database has one conversation and the uploaded
+  attachment; the privacy step was not completed. The gate stays open while
+  T-1010 and T-1011 repair the reported blockers and the user reruns the affected
+  checks. Live-edit attribution and the broader canvas/checklist-authoring
+  direction are later discussion topics, not defects.
+
+- [~] **T-1010 — Keep paragraph editing usable during updates and at narrow sizes.**
+  *Requires:* T-1009 user evidence. *Read:* T-1008 plan and
+  `ConversationBody::renderThreads`/`ConversationPane::renderBody`.
+  Preserve the focused text editor, insertion caret and typing focus when
+  accepted autosaves or remote events refresh the view. Opening an edit must not
+  select the entire existing paragraph. Keep save status outside the editor's
+  text area at narrow sizes. Keep paragraph actions visible while the pointer
+  crosses from the paragraph to its action row; make keyboard-focused paragraph
+  selection visually clear. Keep the flat sibling rendering and stable block
+  identities.
+  *Done when:* Qt tests prove focus, text and caret survive an accepted source
+  refresh, an initial edit does not select all, and pointer traversal reaches
+  every action; 1080×1920 and narrow-pane captures show no status/editor overlap.
+  The user retests paragraph editing/autosave and pointer actions at their display
+  size. Do not call this a canvas redesign.
+  *Implementation evidence:* render refresh no longer lets deferred row-focus
+  restoration steal focus from the editor; new edits start with a collapsed caret
+  at the end. The status label wraps below the editor, action hover survives the
+  paragraph/action gap, and the focused row is visibly marked. Assertions cover
+  accepted-refresh caret/text/focus preservation, explicit select-all behavior,
+  action traversal and settled narrow geometry. Inspected captures:
+  [`actions-narrow`](docs/images/t1010/t1010-actions-narrow.png),
+  [`actions-wide`](docs/images/t1010/t1010-actions-wide.png),
+  [`portrait edit`](docs/images/t1010/t1010-portrait-edit.png), and
+  [`narrow edit`](docs/images/t1010/t1010-narrow-edit.png). Dev CTest passes
+  26/26 with loopback enabled; release configure/build passes. User retest remains.
+
+- [~] **T-1011 — Make private replies and blocked local work discoverable.**
+  *Requires:* T-1009 user evidence. *Read:* ADR 0027, T-1001 plan and the
+  T-1006 private-reply dialog.
+  Give root paragraphs a plainly named private-reply action and make unresolved
+  local recovery visible when its queue barrier prevents later work from being
+  submitted. Link the cue directly to the existing actor-scoped recovery flow;
+  never release dependent batches or weaken ADR 0027. Explain when work is saved
+  on this device but waiting for recovery. Keep checklist creation and audience
+  selection within their existing typed contracts.
+  *Done when:* a real-window test creates an anchored private reply with the
+  selected audience, and a rejected batch with dependent work produces an
+  obvious actionable route to recover it without uploading dependants. The user
+  completes private-branch and rejected-work checks; parent-only privacy remains
+  covered by the authenticated socket test.
+  *Implementation evidence:* the root paragraph action is visibly labeled
+  **Private reply…** and opens the existing audience dialog. A counted status-bar
+  action opens the actor-scoped recovery dialog; the restart/recovery regression
+  proves discarding a predecessor retains dependants for explicit recovery.
+  Dev CTest passes 26/26 with loopback enabled; release configure/build passes.
+  User retest remains.
 
 ## Stage 10 — A supportable single-provider pilot
 
-Start only after T-1009's gate. This stage prepares a controlled pilot, not an
-open Internet service or a new hosting business. See the execution plan for
-retained-data and external-deployment boundaries.
+Start only after T-1009's gate, including T-1010 and T-1011 follow-up repairs.
+This stage prepares a controlled pilot, not an open Internet service or a new
+hosting business. See the execution plan for retained-data and external-deployment
+boundaries.
 
 - [ ] **T-1100 — Bind the pilot operating and data contract.**
   *Requires:* T-1009. Inventory actual stores, blobs, identity counters, receipts,
@@ -1447,8 +1509,10 @@ prerequisites. Do not implement every option or reopen rejected alternatives.
 
 - [ ] **T-1301 — Choose richer authoring and useful automation.**
   *Requires:* T-1300. Use dogfood observations to compare formatting commands,
-  selection-anchored replies, richer checklists and one scoped agenda/summary
-  robot. Separate existing-format UI from new typed schemas or external services.
+  selection-anchored replies, richer checklists, checklist insertion among existing
+  paragraphs, simple inline widgets, the broader conversation-canvas redesign,
+  authorship/awareness during live edits, and one scoped agenda/summary robot.
+  Separate existing-format UI from new typed schemas or external services.
   *Done when:* the user prioritizes concrete workflows, permissions and sample
   outputs, and the chosen work has replay/privacy/concurrency gates. Never add
   arbitrary executable gadgets or send content to an external model by default.
