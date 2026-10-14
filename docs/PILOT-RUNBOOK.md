@@ -455,3 +455,7 @@ removes it after success, and retains the full tree after failure. `--keep`
 retains it after success for inspection. This measures a cold peer history cache
 against a warm local provider, not a cold provider restart or independent GUI
 process.
+
+The current synthetic measurements and limits are in
+[`docs/capacity/T-1105-baseline.md`](capacity/T-1105-baseline.md), with raw JSON
+beside the report. They do not define a supported pilot envelope.

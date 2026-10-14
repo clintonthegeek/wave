@@ -1477,6 +1477,16 @@ boundaries.
   *Escalate:* missing target workload, history compaction, receipt deletion, blob
   erasure or CRDT reclamation needs explicit planning; do not invent thresholds
   or delete retained history to improve benchmarks.
+  *In-progress evidence (2026-10-14):* reproducible local-store/shell and
+  authenticated loopback-WSS probes are available under `src/tools/` and
+  `scripts/t1105-network.py`; raw Release runs and their limits are in
+  [`docs/capacity/T-1105-baseline.md`](docs/capacity/T-1105-baseline.md). The
+  local 1,060-event run measured warm reopen/rebuild at 571 ms and first render
+  at 199 ms; the WSS run delivered all 72 seeded and 20 later events to Bob.
+  Dev/Release builds and full CTest pass 27/27. These are single-host synthetic
+  results; there is no profiler-backed optimization or supported envelope yet.
+  The user still needs to select pilot scale and acceptable limits before this
+  task can close.
 
 - [ ] **T-1106 — Run a fresh-operator pilot and restore gate.**
   *Requires:* T-1100–T-1105. Prepare the exact installation/backup/restore script and
