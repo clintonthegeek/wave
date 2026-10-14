@@ -1,0 +1,58 @@
+{
+    "architecture": "x86_64",
+    "build_id": "0.1.0+101a1f485f0cbb361ab1db1011aa1f48223808d9.dirty",
+    "build_type": "Release",
+    "compiler": "GNU-16.2.1",
+    "cpu_model": "11th Gen Intel(R) Core(TM) i7-1185G7 @ 3.00GHz",
+    "data_directory": "/run/media/clinton/b31513fb-6b7c-4348-990b-f2d5dc0433ee/clinton/wave-t1105-scratch/profile-local-after",
+    "dataset": {
+        "attachment_bytes_each": 0,
+        "attachment_bytes_total": 0,
+        "body_bytes_requested": 128,
+        "canonical_event_count": 1002,
+        "conversations": 1,
+        "history_page_size": 8,
+        "participant_add_events": 1,
+        "participants_per_conversation": 2,
+        "plain_text_events_per_conversation": 1000,
+        "typed_attachments": 0
+    },
+    "disk_bytes_after_seed": 4425136,
+    "filesystem_available_bytes_before_run": 42853060608,
+    "filesystem_total_bytes": 778240352256,
+    "generated_utc": "2026-10-14T20:49:49.022Z",
+    "interpretation": "Local synchronous transport timings are not provider/WSS latency. No second-client catch-up or acceptance threshold is measured by this probe.",
+    "kernel": "6.18.49-1-MANJARO",
+    "mode": "instrumented local store and shell; no network",
+    "profiling": "Release build with -pg -g; wall timings are instrumented and not ordinary Release latency claims",
+    "os": "Manjaro Linux",
+    "peak_rss_kib": 142324,
+    "qt": "6.11.2",
+    "timings": {
+        "accepted_append_us": {
+            "count": 1000,
+            "max_us": 216776,
+            "p50_us": 31957,
+            "p95_us": 114029
+        },
+        "attachment_block_us": {
+            "count": 0
+        },
+        "indexed_history_events_read": 1002,
+        "indexed_history_page_count": 126,
+        "indexed_history_pages_ms": 14,
+        "participant_add_us": {
+            "count": 1,
+            "max_us": 4169,
+            "p50_us": 4169,
+            "p95_us": 4169
+        },
+        "seed_total_ms": 42736,
+        "source_view_block_count": 1000,
+        "source_view_materialization_ms": 514,
+        "warm_process_reopen_and_projection_rebuild_ms": 496,
+        "widget_key_insert_us": 214,
+        "window_open_render_ms": 1244
+    },
+    "total_memory_kib": 15973448
+}

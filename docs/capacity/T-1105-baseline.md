@@ -114,15 +114,74 @@ preset. The user is unsure of acceptable p95 edit, live-update and catch-up
 latencies and maximum restore time, so this report sets no thresholds.
 
 The local probe estimates 19,408,969,728 bytes for this workload with its
-safety reserve. The exact offscreen command exits 2 before writing and reports
-that only 15,534,854,144 bytes are available. At the earlier target-selection
-check, 15,829,893,120 bytes were free. `/tmp` is a nearly full tmpfs. The
-router-share mount has about 409 GB free but is read-only; the removable ext4
-mount is also read-only and has about 9 GB free. No writable volume currently
-has enough free space. The expanded WSS probe accepts the selected
-dimensions and estimates 19,287,515,136 bytes including reserve. Its exact
-command exits at preflight: it needs 19,287,515,136 bytes and only
-15,534,747,648 bytes are available. It stops before creating a disposable run
+safety reserve. The workspace and `/tmp` did not have enough free space. The
+user authorized a private scratch directory on the removable ext4 volume; it
+had 42,873,315,328 bytes available. The selected WSS command started there and
+was interrupted after approximately 257 seconds when the provider remained
+CPU-bound on one core. It had accepted 3,582 canonical events across four
+conversations (three complete; the fourth at 507 events). No attachments or
+latency/catch-up measurements were reached. Before the end-append optimization
+below, a naive linear extrapolation of the short run was about 20.5 hours for
+seed events alone, and is not a capacity
+result. See the [raw partial capture](t1105-wss-selected-partial.json); the
+partial database and service log remain in the authorized scratch folder for
+follow-up profiling. Ctrl-C cleanup in `scripts/t1105-network.py` now terminates
+the disposable provider and was checked with a separate interrupted run.
+
+The expanded WSS probe's preflight estimates 19,287,515,136 bytes including
+reserve. The local probe estimates 19,408,969,728 bytes. Both target sizes fit
+the removable volume; elapsed service work, rather than storage, is now the
+immediate blocker. T-1105 remains open. The post-optimization one-conversation
+Release WSS run took 60.9 s to seed; a simple linear estimate for 1,000
+conversations is about 16.9 hours before uploads and final catch-up. This is an
+extrapolation, not a capacity claim. Do not claim a supported envelope without
+complete measurements and user-approved thresholds.
+
+### Profile of a single 1,000-block thread
+
+To isolate the append path before changing it, the instrumented Release local
+probe seeded one conversation with 1,000 128-byte paragraphs and two
+participants. Its profile and timing capture are
+[here](t1105-gprof-local-1000-events-before.txt) and
+[here](t1105-profile-local-1000-before.json). The profile attributes 26.4% of
+sampled time to `QHash<BlockProjection>::detach`, 24.3% to projection-state
+destruction, 16.7% to heap sorting, and 9.1% to `threadOrder`; the main hot
+functions each ran about 503,500 times. This is consistent with rebuilding
+thread order for each end append and copying growing implicitly-shared
+projection maps. Instrumented seed time was 60.9 s, with local append p50/p95
+46/162 ms. These figures locate work but are not normal Release latency claims.
+The selected full WSS result remains incomplete; one-core saturation and its
+partial counts are captured in
+[the partial WSS report](t1105-wss-selected-partial.json).
+
+The bounded optimization scans for the greatest sort key when an insertion has
+no position intent or specifies `end`; it preserves the total `(sort_key,
+block_id)` order because the id tiebreak cannot alter the greatest sort key.
+In the matched instrumented one-conversation local runs, seed time fell from
+60.9 to 42.7 seconds, append p50 from 46.2 to 32.0 ms, and p95 from 161.7 to
+114.0 ms. This is a single before/after pair with profiler overhead; it is
+directional evidence, not a stable promise. The ordering regression and full
+27-target suite pass.
+
+A normal Release WSS run then used 25 independently authenticated sessions,
+one conversation, 1,000 128-byte text contributions, no attachments, and 20
+body edits plus 20 live updates. It took 60.9 s to seed and 5.75 s for all
+sessions to connect. Contribution acknowledgement p50/p95 were 54.2/130.1 ms;
+edit acceptance was 185.4/192.1 ms; all-peer live update was 107.4/132.4 ms.
+Bob received 1,045 events in 41.9 ms, and the other 23 peers received the same
+history in 1.02 s total. Provider peak RSS was 103 MiB and data occupied 6.97
+MB. Raw output is [here](t1105-wss-25x1x1000-release-after.json). It exercises
+25 users and the selected per-conversation text size, but not 1,000
+conversations, 10 GB of attachments, recovery, or accepted performance limits.
+
+The profile also exposed the larger remaining cost: `LocalTransport::admit`
+reconstructs a throwaway projection by replaying persisted history for each
+submitted operation. The 1,000-event profile executed about 503,500 folds
+and block-hash detachments, consistent with repeated prefix replay. A follow-up
+must avoid that repeated replay while preserving precommit document validation,
+all-or-nothing batches, and the existing `Document` and event-log boundaries.
+Treat validation-document reuse/forking as a design problem before changing
+those semantics. The selected 1,000-conversation run remains open.
 directory. The chosen full-scale target remains unmeasured. Run it on a volume
 with adequate free space, then compare results with user-approved limits; until
 then, these smoke measurements do not establish support.

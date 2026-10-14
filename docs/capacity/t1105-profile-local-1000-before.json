@@ -1,0 +1,32 @@
+{
+  "generated_utc": "2026-10-14T20:44:34.537Z",
+  "mode": "instrumented local store and shell probe; no network",
+  "build_id": "0.1.0+e4c885952902837329756a3965fc1ba09c3bb3d3.dirty",
+  "profiling": "Release build with -pg -g; wall timings are instrumented and not ordinary Release latency claims",
+  "dataset": {
+    "conversations": 1,
+    "participants_per_conversation": 2,
+    "plain_text_events_per_conversation": 1000,
+    "body_bytes_requested": 128,
+    "typed_attachments": 0,
+    "canonical_event_count": 1002
+  },
+  "timings": {
+    "seed_total_ms": 60886,
+    "accepted_append_us": {
+      "count": 1000,
+      "p50_us": 46156,
+      "p95_us": 161675,
+      "max_us": 237325
+    },
+    "participant_add_us": 3782,
+    "warm_process_reopen_and_projection_rebuild_ms": 547,
+    "source_view_materialization_ms": 653,
+    "window_open_render_ms": 901,
+    "indexed_history_pages_ms": 10,
+    "widget_key_insert_us": 147
+  },
+  "disk_bytes_after_seed": 4433376,
+  "peak_rss_kib": 142328,
+  "interpretation": "The gprof run identifies reducer work for the repeated end-append workload. The run is single-process local transport, instrumented, and must not be treated as WSS or uninstrumented latency evidence."
+}

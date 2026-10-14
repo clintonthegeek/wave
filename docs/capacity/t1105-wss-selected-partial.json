@@ -1,0 +1,35 @@
+{
+  "run_kind": "interrupted partial capacity run",
+  "captured_on": "2026-10-14",
+  "optimization_state": "captured before the subsequent end-append key-scan optimization",
+  "source_commit": "5ef8ef77c09b05c52163c7099275dfe70ad9f047",
+  "provider_build_id": "0.1.0+5ef8ef77c09b05c52163c7099275dfe70ad9f047.dirty",
+  "command": "scripts/t1105-network.py --build-dir build-release --work-dir /run/media/clinton/b31513fb-6b7c-4348-990b-f2d5dc0433ee/clinton/wave-t1105-scratch/wss --users 25 --conversations 1000 --events 1000 --body-bytes 128 --attachments 1000 --attachment-bytes 10485760",
+  "selected_target": {
+    "authenticated_users": 25,
+    "conversations": 1000,
+    "text_events_per_conversation": 1000,
+    "body_bytes": 128,
+    "attachments": 1000,
+    "attachment_bytes_each": 10485760,
+    "expected_total_canonical_events_including_live_samples": 1026040
+  },
+  "observed_before_interrupt": {
+    "elapsed_seconds_approx": 257,
+    "committed_canonical_events": 3582,
+    "conversations_with_events": 4,
+    "fully_seeded_conversations": 3,
+    "partial_conversation_events": 507,
+    "event_types": {
+      "conversation.create": 4,
+      "conversation.add_participant": 96,
+      "block.insert": 3482
+    },
+    "attachments_uploaded": 0,
+    "provider_cpu_observed_percent": "approximately 90-93% of one core",
+    "mean_events_per_second_since_start_approx": 13.9,
+    "linear_full_seed_time_extrapolation_hours_approx": 20.5
+  },
+  "interpretation": "The benchmark was stopped because one core remained saturated and the selected sequential workload was projected to exceed the runner's six-hour timeout by a wide margin. The short extrapolation is indicative only and may overstate throughput as a conversation grows. No latency percentiles, catch-up, attachment, restore, or complete-capacity result was produced.",
+  "partial_database_and_log_retained_at": "/run/media/clinton/b31513fb-6b7c-4348-990b-f2d5dc0433ee/clinton/wave-t1105-scratch/wss/wave-t1105-network-sbwto54q"
+}

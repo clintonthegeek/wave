@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–9 passed; the user accepted the visible private-reply parent relationship gap for T-1301 and passed T-1009. T-1100–T-1104's local sandbox gates pass, including retained upgrades and safe diagnostics; Dev/Release builds and full CTest pass 27/27. T-1105's WSS probe now authenticates 25 sessions and verifies small-shape history/live fanout; no writable volume has the selected workload's estimated 19.4 GB, and latency/restore limits remain undecided, so no support envelope is claimed.
+Stages 0–9 passed; the user accepted the visible private-reply parent relationship gap for T-1301 and passed T-1009. T-1100–T-1104's local sandbox gates pass, including retained upgrades and safe diagnostics; Dev/Release builds and full CTest pass 27/27. T-1105's 25-user, 1,000-event WSS sample completes in 60.9 seconds, but the full target remains impractical because admission replays the growing conversation prefix for every operation; preserve validation/atomicity while designing reuse, and claim no support envelope while thresholds remain unset.
 
 
 ## Boundaries that govern the next work

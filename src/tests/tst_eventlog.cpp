@@ -12,6 +12,7 @@
 #include "wave/HostValidator.h"
 #include "wave/Inverter.h"
 #include "wave/LocalTransport.h"
+#include "wave/OrderKeys.h"
 #include "wave/Schema.h"
 #include "wave/WholeDocumentDocument.h"
 
@@ -1131,6 +1132,12 @@ void tst_eventlog::orderKeyIsTotalEvenForTies()
     // Equal keys are the hard case; distinct keys must still sort lexicographically,
     // because that is the whole basis of the dense-key scheme in §1.2.
     QCOMPARE(state.threadOrder(root), order);
+
+    // For an end append, equal sort keys still select the same greatest key as
+    // the total (sort_key, block_id) order; the block-id tie only orders rows
+    // that share the key and cannot change the key-space boundary.
+    QCOMPARE(state.resolveIntent(root, std::nullopt),
+             OrderKeys::between(QByteArrayLiteral("zzz"), QByteArray()));
 }
 
 // ---------------------------------------------------------------------------

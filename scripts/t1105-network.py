@@ -244,9 +244,12 @@ def main():
         else:
             shutil.rmtree(run_root)
         return 0
-    except Exception:
+    except BaseException:
+        # KeyboardInterrupt (for example, Ctrl-C during a long synthetic run)
+        # must stop the disposable provider too.  Keep the partial run tree so
+        # the committed-event frontier and service log remain inspectable.
         stop_server(process, output)
-        print(f"Failure evidence retained at {run_root}", file=sys.stderr)
+        print(f"Interrupted or failed run evidence retained at {run_root}", file=sys.stderr)
         raise
 
 

@@ -232,6 +232,23 @@ bool ProjectionState::wouldCycle(const BlockId &moved, const ThreadId &target) c
 QByteArray ProjectionState::resolveIntent(const ThreadId &thread,
                                           const std::optional<InsertIntent> &intent) const
 {
+    // The overwhelmingly common insertion is at the end of a thread. Sorting
+    // every existing block just to find its greatest key turns a long stream of
+    // appends into repeated O(n log n) work. The total order's block-id tiebreak
+    // does not affect the final key when sort keys tie, so a scan for the greatest
+    // sort key preserves the exact key selected by threadOrder().
+    if (!intent || intent->kind() == InsertIntent::Kind::End) {
+        std::optional<QByteArray> greatest;
+        for (auto it = blocks.cbegin(); it != blocks.cend(); ++it) {
+            if (it.value().thread != thread)
+                continue;
+            const QByteArray candidate = it.value().sortKey.bytes();
+            if (!greatest || *greatest < candidate)
+                greatest = candidate;
+        }
+        return greatest ? OrderKeys::between(*greatest, QByteArray()) : OrderKeys::first();
+    }
+
     const QList<BlockId> ordered = threadOrder(thread);
     if (ordered.isEmpty()) {
         return OrderKeys::first();
@@ -239,12 +256,6 @@ QByteArray ProjectionState::resolveIntent(const ThreadId &thread,
     const auto keyOf = [this, &ordered](qsizetype at) {
         return blocks.constFind(ordered.at(at).value).value().sortKey.bytes();
     };
-
-    // §4.5.2 and CE-1 rule 6a: an absent intent means the end of the thread, which
-    // is what a plain "say something" submission is.
-    if (!intent || intent->kind() == InsertIntent::Kind::End) {
-        return OrderKeys::between(keyOf(ordered.size() - 1), QByteArray());
-    }
 
     const qsizetype at = ordered.indexOf(intent->neighbour());
     // §4.5.2 requires the named block to exist in the same thread and not be

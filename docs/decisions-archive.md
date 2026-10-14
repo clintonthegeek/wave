@@ -3983,3 +3983,40 @@ is mounted read-only. The removable ext4 volume is also read-only and has only
 about 9 GB free. No benchmark data was written to either mount. T-1105 remains
 open until a volume with at least the probe's estimated space is writable; the
 selected workload and its semantics remain unchanged.
+
+## 2026-10-14 — T-1105: record selected-scale WSS saturation and interrupt cleanup
+
+The user made a 42.9 GB writable scratch volume available, enough for the
+unchanged selected workload's 19.3 GB WSS preflight. The run reached 3,582
+canonical events across three full conversations and one partial conversation
+in about 257 seconds while the provider consumed roughly 90–93% of one core.
+The simple extrapolation exceeds 20 hours before attachment upload, catch-up,
+or latency sampling; it is only a diagnostic signal. The exact partial counts
+are recorded in `docs/capacity/t1105-wss-selected-partial.json`, and the
+partial database and log remain in the user's scratch directory. The full
+target remains unchanged and unsupported until the append path is profiled,
+the cause is addressed if warranted, and complete measurements exist. User
+latency/restore thresholds remain unset.
+
+Interrupting the initial run also showed that `KeyboardInterrupt` bypassed the
+runner's `except Exception` cleanup and left its provider running. Catch
+`BaseException` at the outer resource-cleanup boundary, terminate the provider,
+and preserve failure evidence. A controlled small-run SIGINT test confirms no
+provider process remains and the partial tree is retained.
+
+## 2026-10-14 — T-1105: optimize end insertion and bound the remaining append cost
+
+A `-pg -g` profile of one 1,000-block conversation showed that resolving an
+end insertion sorted the entire thread every time. Scanning for the greatest
+sort key is equivalent under the `(sort_key, block_id)` order because block id
+only breaks ties and cannot change the selected sort-key boundary. The order
+regression and full CTest suite pass. A matched single instrumented pair showed
+seed time falling 60.9→42.7 s, append p50 46.2→32.0 ms and p95 161.7→114.0 ms;
+this is directional only. A normal Release WSS sample with 25 authenticated
+sessions and one 1,000-event conversation took 60.9 s to seed. The profile also
+shows roughly 503,500 `fold` calls and block-hash detachments: `LocalTransport`
+replays the growing persisted prefix into a disposable document projection for
+each submission. Avoiding that replay needs to preserve precommit document
+validation, failure rollback, and all-or-nothing batches. Keep T-1105 open until
+that design is implemented and the unchanged full target plus user-approved
+limits are measured.

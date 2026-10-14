@@ -1486,13 +1486,28 @@ boundaries.
   refuses before writing.
   The WSS runner now supports 25 separately authenticated sessions and the
   selected input bounds. A 25-session smoke test verifies history and all-peer
-  live fanout at a small shape. The exact WSS target preflight estimates
-  19,287,515,136 bytes including reserve versus 15,534,747,648 bytes free, and
-  stops before creating run state; the local probe's estimate is
-  19,408,969,728 bytes. The selected full-scale target remains unmeasured and
-  T-1105 stays open pending adequate writable scratch storage and accepted
-  performance limits. A 409 GB router share and the 9 GB removable volume are
-  both mounted read-only.
+  live fanout at a small shape. The user authorized a scratch directory on the
+  removable ext4 volume, which had 42,873,315,328 bytes free. The selected WSS
+  run started and reached 3,582 accepted canonical events in about 257 seconds:
+  three conversations completed and the fourth had 507 events. The provider
+  used about 90–93% of one core; before the end-append optimization, a rough
+  linear estimate was 20.5 hours for seed events alone, beyond the runner's
+  six-hour timeout. The run stopped before
+  attachments, catch-up or latency sampling. Raw partial counts are in
+  [`docs/capacity/t1105-wss-selected-partial.json`](docs/capacity/t1105-wss-selected-partial.json);
+  its DB/log remain in the authorized scratch directory. A gprof profile of a
+  1,000-event thread showed repeated prefix replay in `LocalTransport::admit`
+  (about 503,500 folds) plus projection hash-copy costs. A bounded end-append
+  key scan improved the matched instrumented local seed from 60.9 s to 42.7 s;
+  a normal Release WSS run with 25 authenticated users, one 1,000-event
+  conversation, and no attachments completed in 60.9 s, with append p50/p95
+  54.2/130.1 ms and peer live-update p50/p95 107.4/132.4 ms. This does not meet
+  the selected 1,000-conversation/10 GB attachment shape. A follow-up must
+  preserve precommit document validation and atomic batches while avoiding a
+  full prefix replay for each submitted operation. Ctrl-C cleanup now handles
+  KeyboardInterrupt and passed an interrupted small-run check. No support
+  envelope is claimed while the full workload and latency/restore thresholds
+  remain unresolved.
   Reproducible local-store/shell and
   authenticated loopback-WSS probes are available under `src/tools/` and
   `scripts/t1105-network.py`; raw Release runs and their limits are in
