@@ -49,35 +49,54 @@ recovery requires a local interface/schema decision.
 - Queue terminal records survive restart at the store layer, but cannot yet be
   presented/recovered by the shell without the boundary described below.
 
-## Proposed durable recovery boundary — needs user planning before coding
+## Durable recovery is a model decision — do not code the schema yet
 
-Add a transport-neutral `ConversationRecovery` capability in `Wave::Core`,
-injected at the composition root. It would expose actor-scoped, per-device
-recovery drafts keyed by a local stable draft id, conversation, authored
-content, optional reply anchor, failure category safe for display, and source
-batch id. The GUI would list/open/edit/discard these drafts; choosing retry
-would ask `ConversationWriter` to make a new batch id and retain the old draft
-until that new batch is durably queued. It must never inspect or render
-`StoredOutgoingBatch` or imply that recovered content is accepted history.
+The existing store already durably retains the immutable rejected batch and
+receipt. A second copy of its text is avoidable. A candidate design is a
+transport-neutral `ConversationRecovery` capability in `Wave::Core`, injected
+at the composition root. It exposes typed actor-scoped local recovery records
+and open/edit/discard actions. Its implementation projects content from
+terminal outgoing records without exposing `StoredOutgoingBatch` or letting the
+GUI treat unaccepted work as history. A local versioned migration adds only the
+recovery disposition/linkage needed to make those records actionable while
+preserving cursors, producer reservations, undo metadata and receipts.
 
-`Wave::Store` would implement the capability in `local.db`, with a transactional
-versioned migration that adds a recovery-draft table and preserves all existing
-read cursors, producer reservations, document undo metadata, queued batches and
-receipts. Only after the recovery draft is committed may the terminal queue
-record be eligible for cleanup; until then the queue remains the recovery
-authority. If conversion fails, retain the terminal record and report the
-recovery error. Restart tests must kill/reopen the store across each commit
-boundary and prove no loss or duplicate retry. This changes a Core seam and
-local schema, so first amend/replace ADR 0016/0017 as needed and specify the
-interface and migration; do not implement it under the current no-GUI-queue
-contract without that decision.
+There is a second coupled decision the first draft missed: merely enqueueing a
+new batch behind a rejected one cannot work. `QueuedWaveTransport::pump` stops
+at the rejected/refused batch forever. Letting later batches leapfrog would
+violate their dependency order. Therefore retry must create a fresh batch id
+while explicitly resolving the old queue barrier, and the queue must place the
+retry at the failed batch's dependency position (or represent an equivalent
+predecessor link). The handoff must be one local transaction: retain the
+terminal source receipt, enqueue the new immutable batch and link it to that
+source, then allow dependent batches only after the replacement settles. A
+crash at any point must show either the old recovery item or its linked retry,
+never neither and never two actionable copies.
+
+The implementation plan after the decision must define the discard case too.
+Discarding a rejected batch cannot automatically release later work that may
+refer to its absent block. Either mark dependent batches as blocked recovery
+items as well, or define and prove a narrower dependency rule. It must not
+silently upload them. Retry tests need a rejected root insert followed by a
+reply/edit dependent on that block, a user-edited retry with a new batch id,
+restart at each handoff boundary and exact final accepted history.
+
+Candidate API/data shape: recovery item identity `(actor, sourceBatchId,
+operationIndex)`; typed authored operation content and refusal/rejection
+category safe to display; disposition `open`, `replaced-by(newBatchId)` or
+`discarded`; plus explicit local dependency links. A detailed migration and
+interface specification must amend ADR 0016/0017 and name compatibility/replay
+rules before implementation. Do not route GUI code through Store types.
 
 ## Open decision for user
 
-Choose whether to adopt this local recovery seam/schema, or explicitly defer
-restart-accessible recovery and accept that terminal queue records remain
-stored but unavailable to users through the current UI. The recommended choice
-is the seam/schema: it satisfies ADR 0016 while preserving ADR 0017's storage
-boundary. Before a schema implementation, review the proposed retention and
-cleanup lifecycle, then add focused migration, restart and user-flow acceptance
-checks to the governing ADR/spec.
+Choose whether T-1001 should include a fully actionable, restart-safe local
+recovery queue with explicit predecessor/discard semantics, or defer that
+capability and amend ADR 0016 to state that retained terminal queue records are
+not user-recoverable in this release. Recommendation: implement recovery, but
+first approve a short design session for dependency/discard semantics; a
+simple extra table is insufficient. Then write the ADR/spec and migration
+before changing the schema. The current runtime fix does not yet handle
+multiple simultaneous pending root submissions because existing writer
+settlement signals omit batch identity; include exact batch correlation in the
+same design so a late receipt recovers only its own authored content.

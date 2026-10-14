@@ -3539,8 +3539,9 @@ queue row and does not advance host history.
 
 Restart recovery is not expressible through an existing shell API. ADR 0016
 requires terminal user content to remain locally recoverable; ADR 0017 forbids
-exposing the stored outgoing queue to the GUI. The task plan proposes a
-transport-neutral, actor-scoped local recovery seam and a versioned `local.db`
-migration that preserves the existing cursor, producer, undo and queue records.
-That schema/interface decision remains open for the user before implementation;
-T-1001 stays in progress.
+exposing the stored outgoing queue to the GUI. Further inspection showed that a
+new retry placed behind its rejected predecessor would remain blocked, while
+allowing later batches to pass could lose their dependency. The plan now
+requires explicit queue replacement/discard semantics and batch-correlated
+writer settlements before specifying the `local.db` migration. This model
+decision remains open for the user; T-1001 stays in progress.

@@ -1118,8 +1118,8 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   passes. The loopback queue-commit failure test now drives the real window and
   verifies the draft remains editable, visible as unsaved failure, absent from
   durable queue rows and absent from host history. Focused tests pass. Restart
-  recovery remains open pending the local recovery seam/schema decision in the
-  linked plan.
+  recovery remains open pending the dependency/discard and local recovery
+  seam/schema decisions in the linked plan.
 
 - [ ] **T-1002 — Prove typed content survives ordinary editing.**
   *Requires:* T-1001. *Read:* Stage-4 formatting plan, Document/BlockBody,
