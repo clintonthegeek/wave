@@ -67,6 +67,7 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QSlider>
+#include <QTextBrowser>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtTest>
@@ -2177,6 +2178,63 @@ void tst_optimistic::demoTextClicksHoverAndRemoteReplyDeletion()
         client->window.resize(1100, 700);
         client->window.openConversationIn(wave);
     }
+
+    // Create and format a second paragraph through Alice's authenticated writer. This exercises
+    // the same typed format event the server accepts, rather than handing the renderer prebuilt
+    // format runs, before driving the paragraph click through the real window.
+    const auto formattedBlock = alice.writer.appendToRoot(wave,
+        QStringLiteral("A formatted paragraph added through the real host."));
+    QVERIFY2(formattedBlock.has_value(), "Alice's authenticated writer must append a format-test paragraph");
+    const auto hasFormattedParagraph = [&](Client &client) {
+        const auto view = client.source.conversation(wave);
+        if (!view)
+            return false;
+        for (const ThreadSummary &thread : view->threads) {
+            for (const BlockSummary &block : thread.blocks) {
+                if (block.id == *formattedBlock)
+                    return std::any_of(block.formattedRuns.cbegin(), block.formattedRuns.cend(),
+                                       [](const InlineFormatRun &run) { return run.bold; });
+            }
+        }
+        return false;
+    };
+    QVERIFY2(waitFor([&] {
+        const auto view = alice.source.conversation(wave);
+        if (!view)
+            return false;
+        return std::any_of(view->threads.cbegin(), view->threads.cend(), [&](const ThreadSummary &thread) {
+            return std::any_of(thread.blocks.cbegin(), thread.blocks.cend(), [&](const BlockSummary &block) {
+                return block.id == *formattedBlock;
+            });
+        });
+    }), "the host-accepted format-test paragraph must reach Alice's projection");
+    const auto mutation = alice.cache.projectionFor(wave).document().createFormatMutation(
+        *formattedBlock, 0, 9, InlineFormatKind::Bold, {},
+        QUuid::createUuid().toString(QUuid::WithoutBraces).toLower());
+    QVERIFY2(mutation.has_value(), "Alice's CollabText document must create a valid bold span mutation");
+    const Seq beforeFormat = alice.store.committedSeq(wave);
+    QVERIFY2(alice.writer.applyFormatMutation(wave, *formattedBlock, *mutation),
+             qPrintable(QStringLiteral("Alice's real format operation was not submitted: %1")
+                            .arg(alice.writer.lastError())));
+    QVERIFY2(waitFor([&] {
+        return hasFormattedParagraph(alice) && hasFormattedParagraph(bob) && hasFormattedParagraph(carol);
+    }), "the accepted typed format event must reach the home and both authorized clients");
+    QCOMPARE(alice.store.committedSeq(wave), Seq{beforeFormat.value + 1});
+    auto *formattedBrowser = alice.window.conversationPane()->body()->findChild<QTextBrowser *>(
+        QStringLiteral("blockBodyFormatted"));
+    QVERIFY2(formattedBrowser && formattedBrowser->isVisible(),
+             "an accepted format operation must select the formatted text renderer in Alice's real window");
+    QTest::mouseClick(formattedBrowser->viewport(), Qt::LeftButton, Qt::NoModifier,
+                      QPoint(formattedBrowser->viewport()->width() / 2,
+                             formattedBrowser->viewport()->height() / 2));
+    auto *formattedEditor = alice.window.conversationPane()->body()->findChild<QPlainTextEdit *>(
+        QStringLiteral("blockEditor"));
+    QVERIFY2(formattedEditor && alice.window.conversationPane()->editingBlock() == formattedBlock,
+             "clicking server-accepted formatted text must open its own real editor");
+    QTest::keyClick(formattedEditor, Qt::Key_Escape);
+    QVERIFY2(!alice.window.conversationPane()->editingBlock(),
+             "Escape must close the editor opened from a host-accepted formatted paragraph");
+
     const auto textLabel = [](Client &client, const BlockId &block) -> QLabel * {
         for (QLabel *label : client.window.conversationPane()->body()->findChildren<QLabel *>(QStringLiteral("blockBody"))) {
             if (label->parentWidget()->property("blockId").toString() == block.value)

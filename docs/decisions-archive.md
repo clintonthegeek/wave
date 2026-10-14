@@ -3504,3 +3504,23 @@ not inferred from broad headings. Current history is preserved, and future pilot
 data gets a prospective preservation/upgrade contract rather than repeating
 alpha-era no-data exceptions. No production architecture decision is changed
 by adopting this queue. AGENTS/current state/onboarding now point to T-1000.
+
+## 2026-10-13 — T-1000: route formatted paragraph clicks through the viewport
+
+The T-910 review's formatted-click concern reproduced in a shown MainWindow. A
+QTextBrowser sends real pointer events to its viewport, where no filter was
+installed; the old filter also stopped at the browser's `blockId` rather than
+resolving the enclosing `blockRow`. T-1000 adds the viewport filter and explicit
+text-widget-to-row resolution. It defers editing until release so a short click
+opens the editor while a drag remains a native text selection; a click on a typed
+link remains outside paragraph editing. No protocol/model decision was needed.
+
+Evidence uses both a diagnostic shell fixture and a two-provider integration
+case: Alice appends a paragraph, derives and submits a typed bold mutation through
+her authenticated writer, and the test waits until the accepted format appears
+in Alice, Bob and Carol's projections before clicking it in the real window.
+This closes the gap identified while reviewing the task evidence; the test is not
+limited to hand-built render data. The user's demo owns `::1:5269`, so the full
+CTest pass rerouted only test-process calls to 45269 with the existing local
+socket shim; it left the demo untouched. Native capture, 188 shell assertions,
+25 CTest targets and dev/release builds pass.

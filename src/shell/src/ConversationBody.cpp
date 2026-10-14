@@ -5,6 +5,7 @@
 
 #include <KLocalizedString>
 
+#include <QApplication>
 #include <QCursor>
 #include <QMouseEvent>
 #include <QScopedValueRollback>
@@ -486,6 +487,7 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
 
     auto *body = new QLabel(row);
     body->setObjectName(QStringLiteral("blockBody"));
+    body->setProperty("blockText", true);
     // Selectable: a reader needs to copy a line out of a conversation, and a label
     // that cannot be selected makes that impossible without a screenshot.
     body->setWordWrap(true);
@@ -515,6 +517,7 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
         formattedBody = new QTextBrowser(row);
         formattedBody->setObjectName(QStringLiteral("blockBodyFormatted"));
         formattedBody->setProperty("blockId", block.id.value);
+        formattedBody->setProperty("blockText", true);
         formattedBody->setReadOnly(true);
         formattedBody->setOpenLinks(false);
         formattedBody->setOpenExternalLinks(false);
@@ -538,6 +541,7 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
         }
         body->hide();
         formattedBody->installEventFilter(this);
+        formattedBody->viewport()->installEventFilter(this);
     }
 
     if (block.deleted) {
@@ -1321,26 +1325,67 @@ bool ConversationBody::eventFilter(QObject *watched, QEvent *event)
         return QWidget::eventFilter(watched, event);
     }
 
-    if (event->type() == QEvent::MouseButtonPress && watched != m_editor) {
+    if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease) {
         auto *mouse = static_cast<QMouseEvent *>(event);
         auto *widget = qobject_cast<QWidget *>(watched);
-        // Buttons retain their own click behavior. Paragraph labels accept
-        // selection events, so their press must be handled here, not delegated
-        // in the hope it propagates to the row.
-        if (mouse->button() != Qt::LeftButton || qobject_cast<QPushButton *>(widget))
+        if (mouse->button() != Qt::LeftButton)
             return false;
-        while (widget && widget != this && !widget->property("blockId").isValid())
-            widget = widget->parentWidget();
-        if (widget && widget != this && widget->objectName() == QLatin1String("blockRow")) {
-            const BlockId block{widget->property("blockId").toString()};
+        if (qobject_cast<QPushButton *>(widget))
+            return false;
+
+        // Text controls can select on a drag and edit on a click. Record the press,
+        // let QLabel/QTextBrowser process it normally, then consume only a short
+        // release. QTextBrowser delivers real pointer events to its viewport, so
+        // resolve both the marked text widget and enclosing block row by ancestry.
+        QWidget *textWidget = widget;
+        while (textWidget && textWidget != this && !textWidget->property("blockText").toBool())
+            textWidget = textWidget->parentWidget();
+        if (event->type() == QEvent::MouseButtonPress) {
+            m_pressedTextWidget = nullptr;
+            m_pressedTextBlock.reset();
+            if (!textWidget || textWidget == this)
+                return false;
+            QWidget *row = textWidget;
+            while (row && row != this && row->objectName() != QLatin1String("blockRow"))
+                row = row->parentWidget();
+            if (!row || row == this)
+                return false;
+            const BlockId block{row->property("blockId").toString()};
             const auto entry = std::find_if(m_rendered.cbegin(), m_rendered.cend(),
-                                            [&block](const RenderedBlock &row) { return row.id == block; });
-            if (entry != m_rendered.cend() && !entry->deleted && !entry->unsupported) {
-                Q_EMIT blockActivated(block);
-                return true;
-            }
+                                            [&block](const RenderedBlock &rendered) {
+                return rendered.id == block;
+            });
+            if (entry == m_rendered.cend() || entry->deleted || entry->unsupported)
+                return false;
+            m_pressedTextWidget = textWidget;
+            m_pressedTextBlock = block;
+            m_textPressGlobalPosition = mouse->globalPosition().toPoint();
+            return false;
         }
-        return false;
+
+        if (!m_pressedTextWidget || !m_pressedTextBlock)
+            return false;
+        const QPointer<QWidget> pressedWidget = m_pressedTextWidget;
+        const BlockId pressedBlock = *m_pressedTextBlock;
+        const QPoint pressPosition = m_textPressGlobalPosition;
+        m_pressedTextWidget = nullptr;
+        m_pressedTextBlock.reset();
+
+        if (!pressedWidget || textWidget != pressedWidget) {
+            return false;
+        }
+        const QPoint releasePosition = mouse->globalPosition().toPoint();
+        if ((releasePosition - pressPosition).manhattanLength() > QApplication::startDragDistance())
+            return false;
+
+        if (auto *browser = qobject_cast<QTextBrowser *>(pressedWidget.data())) {
+            const QPoint viewportPosition = browser->viewport()->mapFromGlobal(releasePosition);
+            if (!browser->anchorAt(viewportPosition).isEmpty())
+                return false;
+        }
+
+        Q_EMIT blockActivated(pressedBlock);
+        return true;
     }
 
     if (watched != m_editor || event->type() != QEvent::KeyPress || !m_editing.has_value())

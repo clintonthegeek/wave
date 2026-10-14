@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led architectural decisions. Next is T-1000: reproduce/repair formatted-paragraph activation under the [product-completion execution plan](plans/2026-10-13-product-completion.md); user/operator gates must pass before later implementation stages. The last behavioral baseline remains T-909's three-client gestures, 25/25 required tests and dev/release builds; this roadmap update changes no runtime behavior.
+Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. T-1000 fixed formatted-paragraph clicks while preserving drag selection and link behavior; real-provider gesture coverage, 25/25 required tests and dev/release builds pass. Next is T-1001, rejected-contribution recovery, under the [product-completion execution plan](plans/2026-10-13-product-completion.md); later stages still require their recorded user/operator gates.
 
 
 ## Boundaries that govern the next work

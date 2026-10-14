@@ -1062,7 +1062,32 @@ within existing semantics; Stage 9 starts at T-1000. Historical tasks stay close
 Each card names focused acceptance; the plan supplies shared build, real-window,
 evidence and escalation requirements. Dependencies are mandatory, not suggestions.
 
-- [ ] **T-1000 — Reproduce and repair formatted-paragraph activation.**
+- [x] **T-1000 — Reproduce and repair formatted-paragraph activation.** **Done 2026-10-13.**
+  *Requires:* T-911. *Read:* T-909, T-910, `ConversationBody` rendering/event filter.
+  Start with a real formatted block through the accepted writer/host path, not
+  an invented view. Drive the text/viewport click, keyboard focus and selection.
+  Resolve the label/browser-to-row event path without intercepting controls.
+  *Done when:* plain and formatted paragraphs open usable editors through actual
+  clicks; buttons and text selection follow the documented gesture; a regression
+  fails on the old defect if reproduced. If no defect reproduces, retain a real
+  gesture test and record exact evidence rather than inventing a fix.
+  *Escalate:* only if click-versus-selection needs a product choice; prepare two
+  working gesture examples and state the conflict before asking the user.
+  *Evidence:* formatted activation failed before the fix in a shown `MainWindow`
+  regression (the event filter stopped on the child `QTextBrowser`, and actual
+  pointer events arrived on its unfiltered viewport). The handler now resolves
+  through the enclosing row, distinguishes a short click from a text-selection
+  drag, and leaves typed link clicks out of paragraph editing. Shell 188/188;
+  three gesture regressions pass on native XCB and offscreen. The two-provider
+  three-client integration appends and bold-formats a paragraph through Alice's
+  authenticated writer, observes the host-accepted format on Alice/Bob/Carol,
+  clicks it in Alice's window and cancels without another write. Required CTest
+  passes 25/25; dev/release builds pass; native 1100x700 capture inspected at
+  [formatted paragraph edit](docs/images/formatted-paragraph-edit.png). This
+  suite needed loopback approval and a test-only redirect from the user's busy
+  `::1:5269` S2S port to 45269; the running demo was left untouched. See the
+  [task plan](docs/plans/2026-10-13-t1000-formatted-paragraph-activation.md).
+
   *Requires:* T-911. *Read:* T-909, T-910, `ConversationBody` rendering/event filter.
   Start with a real formatted block through the accepted writer/host path, not
   an invented view. Drive the text/viewport click, keyboard focus and selection.

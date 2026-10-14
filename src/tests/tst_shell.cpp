@@ -630,6 +630,8 @@ private Q_SLOTS:
 
 // --- editing a block, T-105 ---
     void clickingABlockOpensAnEditorOnIt();
+    void clickingAFormattedBlockOpensAnEditorOnIt();
+    void formattedTextCanBeSelectedAndAPlainLinkClickDoesNotEdit();
     void theEditorStartsWithTheBlocksOwnText();
     void committingSendsReplaceBodyWithTheRevisionOnScreen();
     void committingASecondTimeSendsTheNewRevision();
@@ -1861,6 +1863,92 @@ void TestShell::clickingABlockOpensAnEditorOnIt()
     QCOMPARE(editor->toPlainText(), QStringLiteral("edited via the real text label"));
     QTest::keyClick(editor, Qt::Key_Escape);
     QVERIFY2(!body->editingBlock(), "Escape must close the real clicked editor");
+}
+
+void TestShell::clickingAFormattedBlockOpensAnEditorOnIt()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Formatted"),
+                {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("A formatted paragraph")});
+    view.threads[0].blocks[0].formattedRuns = {
+        InlineFormatRun{QStringLiteral("A formatted "), {}, true, false},
+        InlineFormatRun{QStringLiteral("paragraph"), {}, false, true},
+    };
+    window->resize(1100, 700);
+    window->show();
+    window->openConversationIn(ConversationId{id});
+    auto *body = window->conversationPane()->body();
+    auto *formatted = body->findChild<QTextBrowser *>(QStringLiteral("blockBodyFormatted"));
+    QVERIFY2(formatted && formatted->isVisible(),
+             "the actual formatted block must be rendered in the visible conversation");
+    QVERIFY2(!window->conversationPane()->editingBlock(),
+             "the formatted block must not already be in edit mode");
+
+    QTest::mouseClick(formatted->viewport(), Qt::LeftButton, Qt::NoModifier,
+                      QPoint(formatted->viewport()->width() / 2, formatted->viewport()->height() / 2));
+
+    QVERIFY2(window->conversationPane()->editingBlock().has_value(),
+             "clicking visible formatted paragraph text must open the same in-place editor as plain text");
+    auto *editor = body->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
+    QVERIFY2(editor && editor->isVisible(), "formatted paragraph activation must create a visible editor");
+    QCOMPARE(editor->toPlainText(), QStringLiteral("A formatted paragraph"));
+    const QString capturePath = qEnvironmentVariable("WAVE_T1000_CAPTURE");
+    if (!capturePath.isEmpty())
+        QVERIFY2(window->grab().save(capturePath), "the requested native formatted-edit capture must save");
+    QTest::keyClick(editor, Qt::Key_Escape);
+    QVERIFY2(!body->editingBlock(), "Escape must close the editor opened by clicking formatted text");
+    QCOMPARE(body->rendered().first().formattedRuns, view.threads[0].blocks[0].formattedRuns);
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "opening and cancelling formatted text must not submit a content replacement");
+}
+
+void TestShell::formattedTextCanBeSelectedAndAPlainLinkClickDoesNotEdit()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Formatted selection"),
+                {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    ConversationView &view = shell.source.setContent(id, {QStringLiteral("Select this link")});
+    view.threads[0].blocks[0].formattedRuns = {
+        InlineFormatRun{QStringLiteral("Select this "), {}, true, false},
+        InlineFormatRun{QStringLiteral("link"), QStringLiteral("https://example.net/"), false, false},
+    };
+    window->resize(1100, 700);
+    window->show();
+    window->openConversationIn(ConversationId{id});
+    auto *body = window->conversationPane()->body();
+    auto *formatted = body->findChild<QTextBrowser *>(QStringLiteral("blockBodyFormatted"));
+    QVERIFY2(formatted && formatted->isVisible(), "formatted text must be visible before pointer gestures");
+
+    QTextCursor selection(formatted->document());
+    selection.setPosition(1);
+    const QPoint selectionStart = formatted->cursorRect(selection).center();
+    selection.setPosition(8);
+    const QPoint selectionEnd = formatted->cursorRect(selection).center();
+    QTest::mousePress(formatted->viewport(), Qt::LeftButton, Qt::NoModifier, selectionStart);
+    QTest::mouseMove(formatted->viewport(), selectionEnd, 100);
+    QTest::mouseRelease(formatted->viewport(), Qt::LeftButton, Qt::NoModifier, selectionEnd);
+
+    QVERIFY2(!formatted->textCursor().selectedText().isEmpty(),
+             "dragging over formatted paragraph text must still select text for copying");
+    QVERIFY2(!window->conversationPane()->editingBlock(),
+             "a text-selection drag must not activate paragraph editing");
+
+    QTextCursor link(formatted->document());
+    link.setPosition(13);
+    const QPoint linkPosition = formatted->cursorRect(link).center();
+    QVERIFY2(!formatted->anchorAt(linkPosition).isEmpty(), "the test click must land on the rendered link");
+    QTest::mouseClick(formatted->viewport(), Qt::LeftButton, Qt::NoModifier, linkPosition);
+    QVERIFY2(!window->conversationPane()->editingBlock(),
+             "clicking a typed link must not be mistaken for a paragraph edit gesture");
 }
 
 void TestShell::localEditorPublishesAndWithdrawsAProvisionalDraft()

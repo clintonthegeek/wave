@@ -4,6 +4,7 @@
 #include "wave/ConversationSource.h"
 
 #include <QList>
+#include <QPointer>
 #include <QHash>
 #include <QSet>
 #include <QString>
@@ -317,6 +318,9 @@ private:
     QHash<QString, QWidget *> m_rows;
     QHash<QString, QWidget *> m_actionRows;
     bool m_rendering = false;
+    QPointer<QWidget> m_pressedTextWidget;
+    std::optional<BlockId> m_pressedTextBlock;
+    QPoint m_textPressGlobalPosition;
     bool m_chromeUpdating = false;
     QHash<QString, QLabel *> m_draftLabels;
     QHash<QString, QList<RemoteDraftDisplay>> m_remoteDrafts;
