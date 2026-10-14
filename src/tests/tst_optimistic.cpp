@@ -1190,6 +1190,11 @@ void tst_optimistic::anUncommittedQueueBatchIsNeverSubmitted()
     client.cache.watch(wave);
     QVERIFY2(waitFor([&] { return client.store.committedSeq(wave) == Seq{1}; }),
              "the queue-boundary client did not catch up");
+    client.window.openConversationIn(wave);
+    QVERIFY2(waitFor([&] {
+                 return client.window.conversationPane()->conversation().has_value();
+             }),
+             "the queue-boundary conversation did not open in the user's window");
     client.transport.disconnectFromHost();
     QVERIFY2(waitFor([&] { return client.transport.isOffline(); }),
              "the queue-boundary client did not disconnect");
@@ -1208,18 +1213,14 @@ void tst_optimistic::anUncommittedQueueBatchIsNeverSubmitted()
     }
     QSqlDatabase::removeDatabase(connectionName);
 
-    const OperationBatch batch = OperationBatch::create(
-        wave, {RenameConversation{QStringLiteral("must not escape")}});
-    QList<OperationOutcome> outcomes;
-    connect(&client.queuedTransport, &WaveTransport::batchResolved, &client.window,
-            [&](const ConversationId &, const QString &, const QList<OperationOutcome> &result) {
-                outcomes = result;
-            });
+    const QString authored = QStringLiteral("keep this unsaved text editable");
+    client.window.conversationPane()->composer()->restoreText(authored);
     const Seq hostBefore = m_hostStore->committedSeq(wave);
-    client.queuedTransport.submit(batch);
-    QCOMPARE(outcomes.size(), 1);
-    QVERIFY2(std::holds_alternative<Failed>(outcomes.first()),
-             "a queue transaction failure must remain a visible failed submission");
+    QVERIFY2(client.window.conversationPane()->composer()->requestSend(),
+             "the user could not submit the queue-boundary draft");
+    QCOMPARE(client.window.conversationPane()->composer()->text(), authored);
+    QVERIFY2(!client.window.conversationPane()->composer()->errorText().isEmpty(),
+             "a queue commit failure did not explain that the user's text remains unsaved");
     const OutgoingBatchList queued = client.local.outgoingBatches(kClinton);
     QVERIFY(std::holds_alternative<QList<StoredOutgoingBatch>>(queued));
     QVERIFY2(std::get<QList<StoredOutgoingBatch>>(queued).isEmpty(),

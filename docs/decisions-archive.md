@@ -3531,8 +3531,11 @@ The late asynchronous root-rejection path reproduced in code: after withdrawing
 the optimistic copy, the pane had no remaining user-visible text. The pane now
 restores a single rejected root contribution into the composer, following the
 existing user-controlled retry path; focused shell regressions pass for late
-root and reply refusal/rejection behavior. Queue persistence failure already
-returns a non-retryable visible failure and never submits the uncommitted batch.
+root and reply refusal/rejection behavior. The root regression proves there is
+no automatic retry and a deliberate edited retry has a new batch id. The
+loopback queue-persistence test now submits through a real window: its injected
+SQLite failure leaves the draft editable, shows the error, creates no durable
+queue row and does not advance host history.
 
 Restart recovery is not expressible through an existing shell API. ADR 0016
 requires terminal user content to remain locally recoverable; ADR 0017 forbids

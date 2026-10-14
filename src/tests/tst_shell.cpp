@@ -1378,6 +1378,7 @@ void TestShell::aLateRefusalWithdrawsThePendingBlock()
     const OperationBatch replayed = transport.submittedBatches.last();
     transport.acceptEverything = false;
     transport.answerAtAll = true;
+    transport.rejectWith = {Refusal::instance()};
     transport.submit(replayed);
 
     QCOMPARE(window.conversationPane()->pendingCount(), 0);
@@ -1385,8 +1386,21 @@ void TestShell::aLateRefusalWithdrawsThePendingBlock()
              qPrintable(QStringLiteral("after a late refusal the body shows %1 blocks; the pending one was not withdrawn")
                             .arg(window.conversationPane()->body()->blockCount())));
     QCOMPARE(window.conversationPane()->composer()->text(), QStringLiteral("in flight"));
-    QVERIFY2(!window.conversationPane()->composer()->errorText().isEmpty(),
-             "a late refusal was withdrawn silently, so the user was never told their contribution did not land");
+    QCOMPARE(window.conversationPane()->composer()->errorText(),
+             QStringLiteral("the host refused this operation"));
+    QCOMPARE(transport.submittedBatches.size(), 2);
+
+    // Retrying is an explicit user action. It creates a new immutable batch id;
+    // settling the old refusal never submits anything by itself.
+    transport.acceptEverything = true;
+    const QString edited = QStringLiteral("edited before retry");
+    window.conversationPane()->composer()->restoreText(edited);
+    QVERIFY2(window.conversationPane()->composer()->requestSend(),
+             "the user could not send their edited recovery text");
+    QCOMPARE(transport.submittedBatches.size(), 3);
+    QVERIFY2(transport.submittedBatches.last().batchId != replayed.batchId,
+             "editing and retrying reused the rejected batch identity");
+    QCOMPARE(window.conversationPane()->composer()->text(), QString());
 }
 
 void TestShell::aLateAcceptanceWithdrawsThePendingBlock()

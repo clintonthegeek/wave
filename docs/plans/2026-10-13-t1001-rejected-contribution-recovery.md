@@ -33,6 +33,22 @@ recovery requires a local interface/schema decision.
 4. Preserve and verify the existing immediate queue-persistence-failure path:
    text remains editable and is clearly unsaved.
 
+### Current evidence
+
+- `tst_shell aLateRefusalWithdrawsThePendingBlock
+  aLateRefusalWithdrawsThePendingReply`: both pass. The root test asserts its
+  words return to the composer, no automatic submission follows settlement,
+  and a user-edited retry is submitted with a different batch id.
+- `tst_optimistic anUncommittedQueueBatchIsNeverSubmitted`: passes with an
+  isolated loopback host. It opens the conversation in the real window, injects
+  a SQLite trigger that rejects the queue insert, then submits through the
+  composer. The text remains editable, an error is shown, the queue has no row,
+  and host history does not advance. Running without loopback permission fails
+  at `SocketServer::listen(0)` with `Unknown error`; the approved focused run
+  passes.
+- Queue terminal records survive restart at the store layer, but cannot yet be
+  presented/recovered by the shell without the boundary described below.
+
 ## Proposed durable recovery boundary — needs user planning before coding
 
 Add a transport-neutral `ConversationRecovery` capability in `Wave::Core`,

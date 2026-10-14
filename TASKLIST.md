@@ -1112,6 +1112,14 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   *Escalate:* if recovery cannot be expressed by the current local conflict schema,
   write the proposed local-storage change and migration before implementation.
   *Plan:* [rejected contribution recovery](docs/plans/2026-10-13-t1001-rejected-contribution-recovery.md).
+  *Evidence:* the late root refusal now restores authored text after withdrawing
+  the optimistic row. Its shell regression verifies no automatic retry and a
+  user-edited retry with a new batch id; the late reply recovery regression also
+  passes. The loopback queue-commit failure test now drives the real window and
+  verifies the draft remains editable, visible as unsaved failure, absent from
+  durable queue rows and absent from host history. Focused tests pass. Restart
+  recovery remains open pending the local recovery seam/schema decision in the
+  linked plan.
 
 - [ ] **T-1002 — Prove typed content survives ordinary editing.**
   *Requires:* T-1001. *Read:* Stage-4 formatting plan, Document/BlockBody,
