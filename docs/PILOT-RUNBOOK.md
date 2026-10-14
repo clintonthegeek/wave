@@ -416,3 +416,42 @@ second-client update latency, cold catch-up throughput, memory and disk growth.
 Report repeatable p50/p95 timings. Do not reduce canonical retention to improve
 the numbers. The user's pilot scale and acceptable outage/restore window set the
 envelope; they have not yet been chosen.
+
+The local probe is `build-dev/bin/t1105-capacity`. It uses the ordinary local
+operation, blob, source and shell APIs, emits JSON, refuses workload estimates
+larger than available disk plus a 128 MiB safety reserve, and requires an
+explicit `--data-dir` to be empty. For example, a disposable smoke-sized run is:
+
+```bash
+QT_QPA_PLATFORM=offscreen build-dev/bin/t1105-capacity \
+  --conversations 2 --events 20 --body-bytes 128 --users 2 \
+  --attachments 2 --attachment-bytes 1048576 > capacity.json
+```
+
+This reports local synchronous writes, typed blob storage, process-reopen
+projection replay, indexed 8-event history pages, shell rendering, simulated
+keystrokes, disk use and peak RSS. It does not measure authenticated WSS
+acceptance, second-client update/catch-up, or a user-approved capacity envelope;
+the WSS probe below covers the first two, while envelope approval still needs
+the selected pilot scale.
+
+The separate-process service probe is `scripts/t1105-network.py`. It provisions
+Alice and Bob with random passwords, creates a throwaway CA and server key,
+starts a loopback-only TLS provider with disposable state, and connects two
+authenticated transport sessions. `--users` sets participants per conversation;
+participants beyond Alice and Bob are synthetic membership records, not logged-in
+clients. The two WebSocket sessions share one client process; the provider is a
+separate process. It verifies all generated history reaches Bob, then checks 20
+body edits are accepted and 20 later contributions arrive live. Example:
+
+```bash
+scripts/t1105-network.py --build-dir build-release \
+  --users 5 --conversations 2 --events 20 --body-bytes 128 \
+  --attachments 2 --attachment-bytes 1048576
+```
+
+The runner checks free space before creating data, protects its temporary tree,
+removes it after success, and retains the full tree after failure. `--keep`
+retains it after success for inspection. This measures a cold peer history cache
+against a warm local provider, not a cold provider restart or independent GUI
+process.
