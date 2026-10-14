@@ -27,6 +27,10 @@
 #include <QAbstractSocket>
 #include <QElapsedTimer>
 #include <QSignalSpy>
+#include <QProcess>
+#include <QSslCertificate>
+#include <QSslConfiguration>
+#include <QSslKey>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <QWebSocket>
@@ -58,6 +62,8 @@ private Q_SLOTS:
     void protocolNegotiationSelectsV3AndRejectsV2OnlyOffers();
     void aWrongPasswordIsRefusedWithNothingToGoOn();
     void anUnreachableEndpointReportsAGenericProblem();
+    void plaintextRemoteEndpointIsRefusedBeforeConnecting();
+    void secureListenerRefusesMissingCertificateAndKey();
     void aFrameBeforeALoginIsRefused();
     void aSubscriptionToSomethingThisServerDoesNotHoldIsRefused();
     void aServerRefusesConversationsOwnedByAnotherProvider();
@@ -81,6 +87,7 @@ private Q_SLOTS:
     void aDraftFromSomeoneWhoMayNotReadIsRefused();
     void privateMembershipStaysScopedAcrossReconnectAndParentHistory();
     void authenticatedSearchReturnsOnlyReadableConversationContent();
+    void trustedWssClientLogsInToTheSecureListener();
 
 private:
     /// Spins the event loop until `predicate` holds or the deadline passes.
@@ -424,6 +431,89 @@ void TestSocket::anUnreachableEndpointReportsAGenericProblem()
     QVERIFY2(waitFor([&] { return unavailable; }),
              "a refused TCP connection must report a generic, user-safe endpoint problem");
     transport->disconnectFromHost(); // Stop its expected reconnect loop from affecting later cases.
+}
+
+void TestSocket::plaintextRemoteEndpointIsRefusedBeforeConnecting()
+{
+    Wire::WebSocketTransport transport(QUrl(QStringLiteral("ws://example.org:8080")));
+    bool refused = false;
+    QObject::connect(&transport, &WaveTransport::connectionProblem, &transport,
+                     [&refused](ConnectionProblem problem) {
+        refused = problem == ConnectionProblem::UnsupportedEndpoint;
+    });
+    transport.connectToHost();
+    QVERIFY2(refused, "a non-loopback plaintext endpoint must be refused without network I/O");
+    QCOMPARE(transport.connectionState(), ConnectionState::Offline);
+}
+
+void TestSocket::secureListenerRefusesMissingCertificateAndKey()
+{
+    quint16 bound = 0;
+    const auto failure = m_server->listenSecure(QHostAddress::LocalHost, 0, {}, {}, &bound);
+    QVERIFY2(failure.has_value(), "secure service startup must fail closed without TLS identity");
+    QCOMPARE(failure->reason, QStringLiteral("TLS certificate and private key are required"));
+    QCOMPARE(bound, quint16(0));
+}
+
+void TestSocket::trustedWssClientLogsInToTheSecureListener()
+{
+    const QString certPath = m_dir.filePath(QStringLiteral("wss-cert.pem"));
+    const QString keyPath = m_dir.filePath(QStringLiteral("wss-key.pem"));
+    QProcess openssl;
+    openssl.start(QStringLiteral("openssl"),
+                  {QStringLiteral("req"), QStringLiteral("-x509"), QStringLiteral("-newkey"),
+                   QStringLiteral("rsa:2048"), QStringLiteral("-nodes"),
+                   QStringLiteral("-keyout"), keyPath, QStringLiteral("-out"), certPath,
+                   QStringLiteral("-days"), QStringLiteral("1"), QStringLiteral("-subj"),
+                   QStringLiteral("/CN=localhost"), QStringLiteral("-addext"),
+                   QStringLiteral("subjectAltName=DNS:localhost,IP:127.0.0.1")});
+    QVERIFY2(openssl.waitForStarted(5000), "could not start openssl for a WSS test certificate");
+    QVERIFY2(openssl.waitForFinished(15000), "openssl did not finish the WSS test certificate");
+    QVERIFY2(openssl.exitStatus() == QProcess::NormalExit && openssl.exitCode() == 0,
+             qPrintable(QString::fromUtf8(openssl.readAllStandardError())));
+
+    const auto certs = QSslCertificate::fromPath(certPath);
+    QVERIFY2(certs.size() == 1, "openssl must produce one leaf certificate for the test host");
+    QFile keyFile(keyPath);
+    QVERIFY2(keyFile.open(QIODevice::ReadOnly), "test private key must be readable");
+    QSslKey key(keyFile.readAll(), QSsl::Rsa, QSsl::Pem, QSsl::PrivateKey);
+    QVERIFY2(!key.isNull(), "openssl test key must parse as RSA PEM");
+
+    const QSslConfiguration previous = QSslConfiguration::defaultConfiguration();
+    QSslConfiguration trusted = previous;
+    trusted.setCaCertificates(certs);
+    quint16 securePort = 0;
+    const auto failure = m_server->listenSecure(QHostAddress::LocalHost, 0, certs, key,
+                                                 &securePort);
+    QVERIFY2(!failure.has_value(), qPrintable(reasonOf(failure)));
+    QVERIFY2(securePort != 0, "secure listener must report its ephemeral port");
+
+    QSslConfiguration untrusted = previous;
+    untrusted.setCaCertificates({});
+    QSslConfiguration::setDefaultConfiguration(untrusted);
+    auto *badClient = new Wire::WebSocketTransport(
+        QUrl(QStringLiteral("wss://127.0.0.1:%1").arg(securePort)));
+    m_transports.append(badClient);
+    bool certificateRejected = false;
+    QObject::connect(badClient, &WaveTransport::connectionProblem, badClient,
+                     [&certificateRejected](ConnectionProblem problem) {
+        certificateRejected = problem == ConnectionProblem::EndpointUnavailable;
+    });
+    badClient->connectToHost();
+    QVERIFY2(waitFor([&certificateRejected] { return certificateRejected; }, 10000),
+             "a certificate signed by an untrusted authority must not be accepted");
+
+    QSslConfiguration::setDefaultConfiguration(trusted);
+    auto *client = new Wire::WebSocketTransport(
+        QUrl(QStringLiteral("wss://127.0.0.1:%1").arg(securePort)));
+    client->setCredentials(Actor{QStringLiteral("clinton@waves.local")},
+                           QStringLiteral("clinton-password"));
+    m_transports.append(client);
+    client->connectToHost();
+    QVERIFY2(waitFor([client] { return client->connectionState() == ConnectionState::Online; },
+                     10000), "client must verify the trusted host certificate and log in over WSS");
+    client->disconnectFromHost();
+    QSslConfiguration::setDefaultConfiguration(previous);
 }
 
 void TestSocket::aFrameBeforeALoginIsRefused()

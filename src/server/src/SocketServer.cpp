@@ -9,6 +9,7 @@
 #include <QPointer>
 #include <QWebSocket>
 #include <QWebSocketServer>
+#include <QSslSocket>
 
 namespace Wave::Server
 {
@@ -81,6 +82,41 @@ std::optional<Failed> SocketServer::listen(quint16 port, quint16 *boundPort)
     if (boundPort != nullptr)
         *boundPort = m_port;
 
+    connect(server, &QWebSocketServer::newConnection, this, &SocketServer::onNewConnection);
+    return std::nullopt;
+}
+
+std::optional<Failed> SocketServer::listenSecure(const QHostAddress &address, quint16 port,
+                                                 const QList<QSslCertificate> &certificateChain,
+                                                 const QSslKey &privateKey,
+                                                 quint16 *boundPort)
+{
+    if (certificateChain.isEmpty() || certificateChain.first().isNull() || privateKey.isNull())
+        return Failed{QStringLiteral("TLS certificate and private key are required"), false};
+    if (!QSslSocket::supportsSsl())
+        return Failed{QStringLiteral("TLS is unavailable in this Qt build"), false};
+    const auto canonicalHome = canonicalProviderDomain(m_homeDomain);
+    if (!canonicalHome)
+        return Failed{QStringLiteral("configured provider domain is invalid"), false};
+    for (const ConversationId &conversation : m_store.conversations()) {
+        if (!isHomeConversation(conversation) && m_providerReplicaSync == nullptr)
+            return Failed{QStringLiteral("event store contains a conversation for another provider"), false};
+    }
+    auto *server = new QWebSocketServer(QStringLiteral("wave"), QWebSocketServer::SecureMode, this);
+    QSslConfiguration tls = QSslConfiguration::defaultConfiguration();
+    tls.setLocalCertificateChain(certificateChain);
+    tls.setPrivateKey(privateKey);
+    tls.setPeerVerifyMode(QSslSocket::VerifyNone);
+    server->setSslConfiguration(tls);
+    if (!server->listen(address, port)) {
+        const QString reason = QStringLiteral("cannot listen securely on %1:%2: %3")
+                                   .arg(address.toString()).arg(port).arg(server->errorString());
+        delete server;
+        return Failed{reason, true};
+    }
+    m_port = server->serverPort();
+    if (boundPort != nullptr)
+        *boundPort = m_port;
     connect(server, &QWebSocketServer::newConnection, this, &SocketServer::onNewConnection);
     return std::nullopt;
 }

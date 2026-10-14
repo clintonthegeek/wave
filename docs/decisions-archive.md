@@ -3798,3 +3798,48 @@ with one disposable account: the checksum passed and the extracted server
 opened successfully. This checks the mechanics and file set, not history,
 receipt, private ACL or attachment fidelity; T-1102 still owns that stronger
 gate. No pilot policy choices or real service use were inferred from the test.
+
+## 2026-10-14 — T-1100: separate the local contract from real-pilot choices
+
+The roadmap permits local sandbox preparation to continue while machine/domain
+and retention choices are pending; it requires those choices before external
+deployment. T-1100's runbook, state inventory, proposed no-deletion default,
+local start/stop steps and archive/restore commands are complete and smoke-tested
+without touching retained data. Close the documentation task and begin T-1101
+against disposable localhost state. Keep the user's target, audience and
+retention selection as a hard precondition for a real service or the T-1106
+operator gate; the prior plan wording that held all local work was stricter than
+the ROADMAP and has been corrected.
+
+## 2026-10-14 — T-1101: first secure service implementation checkpoint
+
+Added a separate `serve` mode with fail-closed certificate/key validation and
+a loopback default, retaining `listen` as the plaintext development path.
+WebSocket clients now accept `wss://` through Qt's default trust/hostname
+verification and refuse non-loopback `ws://`. `wave-server` installs with a
+systemd unit and secret-free sample environment; account/login passwords are no
+longer accepted as command-line arguments. Added a pinned CollabText Core build
+helper. The temporary install and the existing full loopback-enabled suite
+passed, but socket tests required the approved unsandboxed loopback run. A
+separate client over trusted WSS, certificate-failure behavior, persistence
+after service restart and unit verification remain before T-1101 closes.
+
+## 2026-10-14 — T-1101 follow-up: verify TLS and stage a relocatable runtime
+
+Added socket coverage that refuses remote `ws://`, fails secure startup without
+TLS identity, rejects a WSS certificate from an untrusted authority, and then
+authenticates successfully after explicitly trusting the test CA. The complete
+loopback-enabled suite passes 26/26. The release install now includes the pinned
+QXmpp runtime SONAME beside the binaries and uses `$ORIGIN/../lib`; `ldd` resolves
+it from the temporary install. A staged-root `systemd-analyze verify` passes.
+The separate desktop-client-process/restart persistence workflow and the clean
+CollabText helper build remain open; no real endpoint or host was used.
+
+## 2026-10-14 — T-1101 follow-up: build the adopted Core from its pin
+
+Corrected the helper to check out a newly cloned `--no-checkout` source before
+testing cleanliness; otherwise it rejected its own fresh clone. Built
+CollabText Core from the exact pinned commit in a clean temporary checkout and
+installed it under `build-deps/collabtext`. A fresh Wave release configure/build
+against that installed package passed. T-1101 still needs the separate desktop
+client process and retained-history-after-restart proof.

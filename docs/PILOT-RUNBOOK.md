@@ -1,10 +1,9 @@
-# Wave single-provider pilot runbook (draft)
+# Wave single-provider pilot runbook
 
 This runbook has two scopes. The **local sandbox** is runnable now and keeps
-all traffic on one machine. The **remote pilot** is a target contract only:
-T-1101 must package/supervise `wave-server` and provide verified secure client
-routing before a user connects over a network. Do not expose the current
-non-TLS WebSocket listener or advertise the current server as a public service.
+all traffic on one machine. T-1101 is adding a packaged TLS listener and service
+unit; until its separate-client WSS and restart gate passes, use the loopback
+procedure below only. Do not expose the plaintext development listener.
 
 T-1100's state inventory and policy questions are in the
 [pilot data-contract plan](plans/2026-10-14-t1100-pilot-data-contract.md).
@@ -18,13 +17,11 @@ Current sandbox: Alice/Bob Wave clients -- ws://127.0.0.1:8080 --> wave-server
                                                                ├─ document-producers/
                                                                └─ attachments/
 
-Future remote pilot (T-1101): Wave clients -- verified WSS --> TLS edge
-                                                   TLS edge -- loopback --> wave-server
+Future remote pilot (T-1101): Wave clients -- verified WSS --> wave-server serve
 ```
 
-The remote TLS edge shown above is a required future component, not part of the
-current single-binary server. Federation adds provider mTLS HTTPS plus XMPP
-control, but neither is needed for one provider.
+`wave-server serve` supplies the TLS endpoint directly. Federation adds provider
+mTLS HTTPS plus XMPP control, but neither is needed for one provider.
 
 ## 1. Current localhost sandbox
 
@@ -33,8 +30,8 @@ required build-time dependencies include C++20/CMake, Qt 6.8 or newer (the
 validated local baseline is Qt 6.11.2), ECM/KDE Frameworks 6, ICU, SQLite's Qt
 driver, QXmpp Qt 6, libargon2 and the pinned CollabText Core package. Federation
 builds use the repository-patched QXmpp commit and patches documented in
-[`AGENTS.md`](../AGENTS.md). The current CMake install rule installs `wave`, but
-does not install `wave-server`; T-1101 must correct and validate packaging.
+[`AGENTS.md`](../AGENTS.md). `scripts/build-collabtext-pinned.sh` checks and builds
+the adopted Core revision; the QXmpp helper builds the patched pinned revision.
 
 From the repository root, choose a new path outside the checkout. Keep it
 separate from `.demo/`, the user's normal Wave profile and any retained data.
@@ -42,9 +39,10 @@ This example's `pilot.invalid` domain is local-only and must never be published.
 
 ```bash
 ./scripts/build-qxmpp-patched.sh
+./scripts/build-collabtext-pinned.sh
 cmake --preset release \
   -DQXmppQt6_DIR="$PWD/build-deps/qxmpp/lib/cmake/QXmppQt6" \
-  -Dcollabtext_DIR=/absolute/path/to/the/pinned/CollabText/Core/package/lib/cmake/collabtext
+  -Dcollabtext_DIR="$PWD/build-deps/collabtext/lib/cmake/collabtext"
 CCACHE_DIR=/tmp/wave-pilot-ccache cmake --build --preset release -j 10
 
 umask 077
@@ -56,10 +54,9 @@ export WAVE_HOST=pilot.invalid
 install -d -m 0700 "$WAVE_SERVER_DATA"
 ```
 
-The CollabText path above is intentionally a placeholder: the exact adopted
-package is not vendored or installed by this repository. See the package pin
-and provenance in the [T-406 integration plan](plans/2026-10-10-t406-collabtext-integration.md)
-and the dependency preparation notes in [DEMO.md](DEMO.md).
+The pinned dependency helper is `scripts/build-collabtext-pinned.sh`; it checks
+the adopted commit before building Core. See provenance in the [T-406
+integration plan](plans/2026-10-10-t406-collabtext-integration.md).
 
 For commands in another terminal, set `PILOT_ROOT` to the same chosen path,
 then run `export WAVE_SERVER_DATA="$PILOT_ROOT/server" WAVE_HOST=pilot.invalid`
@@ -125,14 +122,15 @@ or `local.db` while it contains pending/rejected work.
 
 ## 2. State paths and access
 
-For the proposed Linux service layout, T-1101 should run as an unprivileged
-`wave` account with state at `/var/lib/wave` (directory mode `0700`, files
-created under umask `0077`), protected configuration under `/etc/wave/`, and
-encrypted backups outside the host. The current server has no config file and
-writes diagnostics to stdout/stderr; a future systemd unit should send them to
-journald with access limited to the operator. These are proposed paths, not current
-installer behavior. The local commands above use the explicit
-`WAVE_SERVER_DATA` path and restrictive umask instead.
+The installed `systemd/wave-server.service` runs as an unprivileged `wave`
+account with state at `/var/lib/wave` (directory mode `0700`, files created
+under umask `0077`), protected configuration under `/etc/wave/`, and journald
+diagnostics. Install `share/wave/wave.env.example` as `/etc/wave/wave.env`,
+create the `wave` account and TLS paths with service-readable permissions, then
+set `WAVE_CLIENT_TLS_CERT` and `WAVE_CLIENT_TLS_KEY`. The service defaults to
+`127.0.0.1:8443`; bind publicly only after supplying the real pilot endpoint
+and completing the secure-client/restart gate. The local commands above still
+use the plaintext loopback-only `listen` command and restrictive umask.
 
 The full required provider snapshot is one stopped directory tree:
 

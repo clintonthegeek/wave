@@ -1,0 +1,27 @@
+[Unit]
+Description=Wave single-provider collaboration service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wave
+Group=wave
+StateDirectory=wave
+StateDirectoryMode=0700
+UMask=0077
+EnvironmentFile=/etc/wave/wave.env
+Environment=WAVE_SERVER_DATA=/var/lib/wave
+ExecStart=@KDE_INSTALL_FULL_BINDIR@/wave-server serve
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/wave
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

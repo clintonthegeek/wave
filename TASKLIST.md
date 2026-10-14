@@ -1361,7 +1361,7 @@ This stage prepares a controlled pilot, not an open Internet service or a new
 hosting business. See the execution plan for retained-data and external-deployment
 boundaries.
 
-- [~] **T-1100 — Bind the pilot operating and data contract.**
+- [x] **T-1100 — Bind the pilot operating and data contract.**
   *Requires:* T-1009. Inventory actual stores, blobs, identity counters, receipts,
   secret handling, listener/TLS configuration and dependencies. Write the pilot
   topology, backup/restore set, version/schema policy, supported platform and
@@ -1381,7 +1381,7 @@ boundaries.
   are requested; do not use real services or call the runbook a supported remote
   install until those choices and T-1101's secure routing gate are resolved.
 
-- [ ] **T-1101 — Package a secure, reproducible single-provider service.**
+- [~] **T-1101 — Package a secure, reproducible single-provider service.**
   *Requires:* T-1100. Add the documented supported launch/configuration path,
   supervision and secure remote-client routing. Validate client TLS and avoid
   command-line password provisioning. Supply secret-free sample configuration;
@@ -1392,6 +1392,18 @@ boundaries.
   the service and retain history. Document exact setup and failure messages.
   *Escalate:* ask before publishing endpoints, changing DNS/firewall or installing
   on the user's real host; prepare the runnable sandbox result first.
+  *In-progress evidence (2026-10-14):* `serve` now requires a TLS certificate/key
+  and defaults to loopback; clients reject non-loopback plaintext while allowing
+  verified `wss://`. The `wave-server` install target, systemd unit, secret-free
+  sample environment and SHA-checked CollabText Core helper are present. The
+  full loopback-enabled CTest passes 26/26, including refusal of remote plaintext
+  and missing/untrusted TLS identity, plus successful trusted WSS login.
+  Release and temporary-prefix install pass; the runtime bundle resolves pinned
+  QXmpp from its relative lib directory, and staged-root `systemd-analyze verify`
+  passes. A clean CollabText Core helper build and Wave release build against its
+  installed package both pass. Still required: separate client-process WSS
+  workflow and service restart/history verification. Do not close this task on
+  the unit suite alone.
 
 - [ ] **T-1102 — Back up and restore the complete pilot state.**
   *Requires:* T-1101. Follow the T-1100 inventory. Prefer a coherent stopped-service

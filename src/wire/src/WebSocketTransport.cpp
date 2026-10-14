@@ -8,6 +8,7 @@
 #include <QRegularExpression>
 #include <QUuid>
 #include <QWebSocket>
+#include <QHostAddress>
 
 #include <algorithm>
 
@@ -19,6 +20,15 @@ namespace
 Hello::Offer currentOffer()
 {
     return Hello::Offer{true, {3}, {QStringLiteral("wdlt1"), QStringLiteral("wpos2")}};
+}
+
+bool isLoopbackEndpoint(const QUrl &url)
+{
+    const QString host = url.host().toLower();
+    if (host == QStringLiteral("localhost"))
+        return true;
+    QHostAddress address;
+    return address.setAddress(host) && address.isLoopback();
 }
 }
 
@@ -75,10 +85,11 @@ void WebSocketTransport::beginConnect()
         || m_state == ConnectionState::Online)
         return;
     m_negotiatedProtocolVersion.reset();
-    // Refused rather than attempted. A `wss://` endpoint would need a TLS configuration this
-    // class has no business choosing, and `http://` is not a WebSocket; guessing either way
-    // would produce a connection error that looks like an unreachable server.
-    if (m_url.scheme() != QStringLiteral("ws")) {
+    const QString scheme = m_url.scheme().toLower();
+    // The development listener is intentionally plaintext and loopback-only. Every remote
+    // endpoint must use TLS; Qt's default SSL configuration verifies both issuer and hostname.
+    if ((scheme != QStringLiteral("wss") && scheme != QStringLiteral("ws"))
+        || (scheme == QStringLiteral("ws") && !isLoopbackEndpoint(m_url))) {
         Q_EMIT connectionProblem(ConnectionProblem::UnsupportedEndpoint);
         setState(ConnectionState::Offline);
         return;

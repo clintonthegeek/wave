@@ -98,8 +98,11 @@ scale before accepting thresholds.
 Before a real host or service is used, obtain the user's target machine and
 operator, stable provider domain, audience, and retention expectations for
 events, receipts, attachments, accounts and device recovery. The requested
-choices are pending. T-1100 remains open until they are recorded or the user
-explicitly defers a real pilot in favor of sandbox-only work. See
+choices are pending, so the local sandbox runbook uses disposable state and
+reserved `pilot.invalid` identities. This does not hold the local packaging and
+secure-routing work in T-1101. It remains a hard prerequisite for using a real
+host/domain or calling the pilot envelope user-approved; gather those details
+before T-1106's operator gate. See
 [`PILOT-RUNBOOK.md`](../PILOT-RUNBOOK.md) for the concrete local procedure and
 the line between that procedure and future secure deployment work.
 

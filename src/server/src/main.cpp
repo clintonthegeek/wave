@@ -29,6 +29,7 @@
 #include <QFile>
 #include <QSslCertificate>
 #include <QSslKey>
+#include <QSslSocket>
 
 #include <cstdio>
 #include <limits>
@@ -100,12 +101,12 @@ void usage(QTextStream &out)
 {
     out << "waveserver — the stage 2 host (T-201)\n\n"
         << "  <no arguments>   open the stores and print the registry\n"
-        << "  create-user <address> <display name> [password argument]\n"
-        << "      or set WAVE_ADMIN_PASSWORD for non-interactive secret input\n"
+        << "  create-user <address> <display name>  (password from WAVE_ADMIN_PASSWORD)\n"
         << "  whoami <address> print the user row\n"
-        << "  login <address> <password>   issue a session and print the token once\n"
+        << "  login <address>              (password from WAVE_PASSWORD)\n"
         << "  revoke <address>            revoke every session for a user\n"
-        << "  listen [port]            accept WebSocket clients on 127.0.0.1 (port 0 picks one)\n\n"
+        << "  listen [port]            plaintext loopback development listener\n"
+        << "  serve [port]             TLS listener; configure WAVE_CLIENT_TLS_CERT/KEY\n\n"
         << "Data directory: $WAVE_SERVER_DATA, else the standard app data location.\n"
         << "Provider domain: $WAVE_HOST, else waves.local.\n"
         << "Provider federation: set WAVE_XMPP_PASSWORD and WAVE_PROVIDER_ENDPOINT.\n"
@@ -191,14 +192,13 @@ int main(int argc, char **argv)
     }
 
     if (verb == QStringLiteral("create-user")) {
-        if (arguments.size() != 4 && arguments.size() != 5) {
+        if (arguments.size() != 4) {
             usage(out);
             return 3;
         }
-        const QString password = arguments.size() == 5
-            ? arguments.at(4) : qEnvironmentVariable("WAVE_ADMIN_PASSWORD");
+        const QString password = qEnvironmentVariable("WAVE_ADMIN_PASSWORD");
         if (password.isEmpty()) {
-            out << "no: provide a password argument or WAVE_ADMIN_PASSWORD\n";
+            out << "no: set WAVE_ADMIN_PASSWORD (passwords are not accepted in arguments)\n";
             return 3;
         }
         const Wave::Actor address{arguments.at(2)};
@@ -231,11 +231,16 @@ int main(int argc, char **argv)
     }
 
     if (verb == QStringLiteral("login")) {
-        if (arguments.size() != 4) {
+        if (arguments.size() != 3) {
             usage(out);
             return 3;
         }
-        const auto session = users.login(Wave::Actor{arguments.at(2)}, arguments.at(3),
+        const QString password = qEnvironmentVariable("WAVE_PASSWORD");
+        if (password.isEmpty()) {
+            out << "no: set WAVE_PASSWORD (passwords are not accepted in arguments)\n";
+            return 3;
+        }
+        const auto session = users.login(Wave::Actor{arguments.at(2)}, password,
                                          std::chrono::hours(24));
         if (!session.has_value()) {
             // Deliberately uninformative, and the same reason §7.3's refusals carry no
@@ -257,9 +262,19 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    if (verb == QStringLiteral("listen")) {
-        quint16 requested = 0;
-        if (arguments.size() == 3) {
+    if (verb == QStringLiteral("listen") || verb == QStringLiteral("serve")) {
+        const bool secure = verb == QStringLiteral("serve");
+        quint16 requested = secure ? static_cast<quint16>(8443) : 0;
+        const QString configuredPort = secure ? qEnvironmentVariable("WAVE_CLIENT_PORT") : QString();
+        if (!configuredPort.isEmpty() && arguments.size() == 2) {
+            bool ok = false;
+            const uint parsed = configuredPort.toUInt(&ok);
+            if (!ok || parsed > std::numeric_limits<quint16>::max()) {
+                out << "cannot serve: WAVE_CLIENT_PORT must be between 0 and 65535\n";
+                return 7;
+            }
+            requested = static_cast<quint16>(parsed);
+        } else if (arguments.size() == 3) {
             bool ok = false;
             requested = arguments.at(2).toUShort(&ok);
             if (!ok) {
@@ -394,8 +409,46 @@ int main(int argc, char **argv)
             replicaSync->start();
         }
         quint16 bound = 0;
-        if (const auto failure = sockets.listen(requested, &bound)) {
-            out << "cannot listen: " << failure->reason << "\n";
+        std::optional<Wave::Failed> listenFailure;
+        if (secure) {
+            const QString certPath = qEnvironmentVariable("WAVE_CLIENT_TLS_CERT");
+            const QString keyPath = qEnvironmentVariable("WAVE_CLIENT_TLS_KEY");
+            const QString bindText = qEnvironmentVariable("WAVE_CLIENT_BIND_ADDRESS", QStringLiteral("127.0.0.1"));
+            QHostAddress bindAddress;
+            QFile keyFile(keyPath);
+            if (certPath.isEmpty() || keyPath.isEmpty()) {
+                out << "cannot serve: WAVE_CLIENT_TLS_CERT and WAVE_CLIENT_TLS_KEY are required\n";
+                return 7;
+            }
+            if (!bindAddress.setAddress(bindText)) {
+                out << "cannot serve: WAVE_CLIENT_BIND_ADDRESS must be an IP address\n";
+                return 7;
+            }
+            if (!QSslSocket::supportsSsl()) {
+                out << "cannot serve: TLS is unavailable in this Qt build\n";
+                return 7;
+            }
+            if (!keyFile.open(QIODevice::ReadOnly)) {
+                out << "cannot serve: cannot read WAVE_CLIENT_TLS_KEY\n";
+                return 7;
+            }
+            QSslKey privateKey;
+            const QByteArray keyBytes = keyFile.readAll();
+            for (const QSsl::KeyAlgorithm algorithm : {QSsl::Rsa, QSsl::Ec, QSsl::Dsa}) {
+                privateKey = QSslKey(keyBytes, algorithm, QSsl::Pem, QSsl::PrivateKey);
+                if (!privateKey.isNull()) break;
+            }
+            const auto certificates = QSslCertificate::fromPath(certPath);
+            if (certificates.isEmpty() || privateKey.isNull()) {
+                out << "cannot serve: WAVE_CLIENT_TLS_CERT or WAVE_CLIENT_TLS_KEY is invalid\n";
+                return 7;
+            }
+            listenFailure = sockets.listenSecure(bindAddress, requested, certificates, privateKey, &bound);
+        } else {
+            listenFailure = sockets.listen(requested, &bound);
+        }
+        if (listenFailure) {
+            out << "cannot " << (secure ? "serve: " : "listen: ") << listenFailure->reason << "\n";
             return 7;
         }
         // One line, flushed, before the loop: a driver reads the port and then leaves this

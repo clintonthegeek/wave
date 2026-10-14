@@ -97,10 +97,16 @@ Use New Wave to create content. Create a second user with the same server-data
 setting, add their address to the wave, and launch that client with separate
 `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` roots, as the demo does.
 Two processes using one cache directory are not separate devices.
-The server administration CLI accepts a password argument for compatibility,
-or `WAVE_ADMIN_PASSWORD` for secret input outside the process command line.
+The server administration CLI accepts passwords only through the transient
+`WAVE_ADMIN_PASSWORD` environment variable, never as command-line arguments.
 `wave-server --help` lists available administration commands. `wave --help` lists
 client options.
+
+For a secure single-provider endpoint, use `wave-server serve` with
+`WAVE_CLIENT_TLS_CERT`, `WAVE_CLIENT_TLS_KEY`, and optional
+`WAVE_CLIENT_BIND_ADDRESS`/`WAVE_CLIENT_PORT`. The secure listener fails closed
+when the certificate or key is absent. Clients permit plaintext `ws://` only
+for loopback addresses; remote endpoints require verified `wss://`.
 
 For a real federated installation you must additionally operate XMPP servers,
 provision `wave-provider@<domain>` accounts, configure publicly reachable service

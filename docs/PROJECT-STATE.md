@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–9 passed; the user retested and accepted the T-1010/T-1011 repairs at 1080×1920. T-1100 is in progress: the persistent-state inventory and local sandbox runbook are drafted, and disposable tar/checksum/restore smoke checks pass; pilot host/domain/audience/retention choices are pending before any real service is used. T-1101 follows only after this data contract is accepted.
+Stages 0–9 passed; the user accepted the visible private-reply parent relationship gap for T-1301 and passed T-1009. T-1100 is complete; T-1101 now has a TLS `serve` path, remote-plaintext refusal, install/service files and a pinned CollabText helper, but its separate-client WSS/restart proof is still open. Real pilot host/domain/audience/retention choices remain mandatory before any real service; stage-10 restore/operator proofs remain for T-1102–T-1106.
 
 
 ## Boundaries that govern the next work

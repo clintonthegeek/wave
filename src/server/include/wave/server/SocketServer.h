@@ -13,11 +13,14 @@
 
 #include <QByteArray>
 #include <QHash>
+#include <QHostAddress>
 #include <QList>
 #include <QObject>
 #include <QSet>
 #include <QString>
 #include <QTimer>
+#include <QSslCertificate>
+#include <QSslKey>
 
 #include <optional>
 #include <memory>
@@ -68,6 +71,11 @@ public:
     /// so a caller that asked for 0 — every test, and any real deployment behind something that
     /// chooses the port — can find out what it got without guessing.
     std::optional<Failed> listen(quint16 port, quint16 *boundPort = nullptr);
+    /// Secure listener for provisioned service use. It never falls back to plaintext.
+    std::optional<Failed> listenSecure(const QHostAddress &address, quint16 port,
+                                       const QList<QSslCertificate> &certificateChain,
+                                       const QSslKey &privateKey,
+                                       quint16 *boundPort = nullptr);
     void setProviderXmppControl(ProviderXmppControl *control);
     void setProviderReplicaSync(ProviderReplicaSync *sync);
     void setAttachmentBlobStore(AttachmentBlobStore *attachments);

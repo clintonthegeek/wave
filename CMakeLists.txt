@@ -37,6 +37,35 @@ include(GNUInstallDirs)
 include(KDEInstallDirs)
 include(KDECMakeSettings)
 
+# The service install is relocatable within its prefix. QXmpp is pinned and
+# patched by scripts/build-qxmpp-patched.sh; install its runtime SONAME beside
+# wave-server rather than baking the developer's build-deps path into RPATH.
+set(CMAKE_INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH FALSE)
+if(TARGET QXmpp::QXmpp)
+    get_property(_qxmpp_configs TARGET QXmpp::QXmpp PROPERTY IMPORTED_CONFIGURATIONS)
+    set(_qxmpp_location "")
+    set(_qxmpp_soname "")
+    foreach(_config IN LISTS _qxmpp_configs)
+        string(TOUPPER "${_config}" _config_upper)
+        get_target_property(_qxmpp_location QXmpp::QXmpp "IMPORTED_LOCATION_${_config_upper}")
+        get_target_property(_qxmpp_soname QXmpp::QXmpp "IMPORTED_SONAME_${_config_upper}")
+        if(_qxmpp_location)
+            break()
+        endif()
+    endforeach()
+    if(NOT _qxmpp_location)
+        get_target_property(_qxmpp_location QXmpp::QXmpp IMPORTED_LOCATION)
+        get_target_property(_qxmpp_soname QXmpp::QXmpp IMPORTED_SONAME)
+    endif()
+    if(_qxmpp_location AND _qxmpp_soname)
+        install(FILES "${_qxmpp_location}" DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+                RENAME "${_qxmpp_soname}")
+    else()
+        message(FATAL_ERROR "QXmpp::QXmpp must expose its runtime location and SONAME")
+    endif()
+endif()
+
 find_package(KF6CoreAddons REQUIRED)
 find_package(KF6I18n REQUIRED)
 find_package(KF6IconThemes REQUIRED)
@@ -51,3 +80,7 @@ install(TARGETS wave
     BUNDLE  DESTINATION .
     RUNTIME DESTINATION ${KDE_INSTALL_BINDIR}
 )
+install(TARGETS wave-server RUNTIME DESTINATION ${KDE_INSTALL_BINDIR})
+configure_file(systemd/wave-server.service.in ${CMAKE_CURRENT_BINARY_DIR}/wave-server.service @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/wave-server.service DESTINATION ${CMAKE_INSTALL_LIBDIR}/systemd/system)
+install(FILES config/wave.env.example DESTINATION ${CMAKE_INSTALL_DATADIR}/wave)

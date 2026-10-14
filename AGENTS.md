@@ -7,7 +7,7 @@
 > Stages 0–9 passed their gates. The server owns the canonical log, and
 > the open wave is a document (ADR 0008). A within-block anchor is an identity
 > (ADRs 0009–0015); private sub-conversation lifecycle is bound by ADR 0018.
-> **Current task: T-1100 (Stage 10), in progress.** Read the [product-completion execution plan](docs/plans/2026-10-13-product-completion.md) and [T-1100 data-contract plan](docs/plans/2026-10-14-t1100-pilot-data-contract.md).
+> **Current task: T-1101 (Stage 10), in progress.** Read the [product-completion execution plan](docs/plans/2026-10-13-product-completion.md) and [T-1101 plan](docs/plans/2026-10-14-t1101-secure-service.md).
 > **Local demo:** [`docs/DEMO.md`](docs/DEMO.md). New here: read
 > [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
 
