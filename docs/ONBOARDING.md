@@ -37,13 +37,14 @@ The three things a newcomer most often gets wrong:
 
 ## Where we are
 
-Stages 0–8 passed; the shipped app/server negotiate protocol 3 and require the
-pinned CollabText-backed `Document`. Provider replication, private ACLs and the
-selected typed extensions have completed their recorded gates. The user-facing
-local kit and practical scope are documented in [DEMO.md](DEMO.md) and
-[WHAT-WE-BUILT.md](WHAT-WE-BUILT.md); current follow-up status lives in the queue.
-Stages 9–12 now order the product-completion work. Start at the first eligible
-open task in TASKLIST and read the [execution plan](plans/2026-10-13-product-completion.md)
+Stages 0–9 passed; the shipped app/server negotiate protocol 3 and require the
+pinned CollabText-backed `Document`. Provider replication, private ACLs,
+selected typed extensions and the user-facing workflow gate have completed
+their recorded gates. The user-facing local kit and practical scope are
+documented in [DEMO.md](DEMO.md) and [WHAT-WE-BUILT.md](WHAT-WE-BUILT.md);
+current follow-up status lives in the queue. Stages 10–12 now order the remaining
+product-completion work. Start at the first eligible open task in TASKLIST and
+read the [execution plan](plans/2026-10-13-product-completion.md)
 for real-window evidence, hands-on user gates and exact escalation triggers.
 Do not implement Stage-12 proposals before the user chooses their contracts.
 The exact gates are indexed

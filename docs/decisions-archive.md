@@ -3768,3 +3768,23 @@ child is not visibly identified as belonging to its parent except for the
 indicator in the parent that opens it. Queue a clearer relationship cue for
 T-1301's future conversation-canvas planning; it does not block the completed
 gate. T-1100 is next.
+
+## 2026-10-14 — T-1100: inventory the single-provider pilot state
+
+The provider's backup boundary is the complete `WAVE_SERVER_DATA` tree, not
+just `wave.db`: it includes canonical events and idempotency receipts,
+`server.db` credential hashes, the durable `document-producers/local.db` actor
+counters/history, and attachment staging/content-addressed files. Device
+`local.db` remains separate because it holds user cursors and recoverable outgoing
+work. The runbook uses a restrictive, isolated local sandbox and proposes
+indefinite retention of accepted history, receipts and referenced attachments
+until the user chooses a real-pilot policy.
+
+Source inspection confirmed that `wave-server` currently binds a non-TLS
+WebSocket listener to loopback and the release CMake install rule omits
+`wave-server`. So the runbook does not call the current build a remote-safe
+installation; T-1101 owns package/supervision and secure routing. Temporary
+`create-user`/`status` smoke validation passed without touching retained data.
+The user has been asked for target machine, domain, audience and retention
+expectations; T-1100 remains open until those are supplied or sandbox-only work
+is explicitly chosen.

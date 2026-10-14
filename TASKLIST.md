@@ -1361,7 +1361,7 @@ This stage prepares a controlled pilot, not an open Internet service or a new
 hosting business. See the execution plan for retained-data and external-deployment
 boundaries.
 
-- [ ] **T-1100 — Bind the pilot operating and data contract.**
+- [~] **T-1100 — Bind the pilot operating and data contract.**
   *Requires:* T-1009. Inventory actual stores, blobs, identity counters, receipts,
   secret handling, listener/TLS configuration and dependencies. Write the pilot
   topology, backup/restore set, version/schema policy, supported platform and
@@ -1372,6 +1372,12 @@ boundaries.
   machine/domain/audience and retention expectations before using real services.
   *Escalate:* incompatible upgrade or retention policy needs an ADR and user choice;
   a report is not permission to reset data or change canonical history.
+  *Plan:* [`docs/plans/2026-10-14-t1100-pilot-data-contract.md`](docs/plans/2026-10-14-t1100-pilot-data-contract.md).
+  *Draft runbook:* [`docs/PILOT-RUNBOOK.md`](docs/PILOT-RUNBOOK.md). Local paths,
+  stores, current listener limits and safe stopped-service backup/restore are
+  inventoried. Pilot machine/domain/audience/retention choices are requested;
+  do not use real services or call the runbook a supported remote install until
+  those choices and T-1101's secure routing gate are resolved.
 
 - [ ] **T-1101 — Package a secure, reproducible single-provider service.**
   *Requires:* T-1100. Add the documented supported launch/configuration path,
