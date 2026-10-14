@@ -100,7 +100,8 @@ void usage(QTextStream &out)
 {
     out << "waveserver — the stage 2 host (T-201)\n\n"
         << "  <no arguments>   open the stores and print the registry\n"
-        << "  create-user <address> <display name> <password>\n"
+        << "  create-user <address> <display name> [password argument]\n"
+        << "      or set WAVE_ADMIN_PASSWORD for non-interactive secret input\n"
         << "  whoami <address> print the user row\n"
         << "  login <address> <password>   issue a session and print the token once\n"
         << "  revoke <address>            revoke every session for a user\n"
@@ -190,12 +191,18 @@ int main(int argc, char **argv)
     }
 
     if (verb == QStringLiteral("create-user")) {
-        if (arguments.size() != 5) {
+        if (arguments.size() != 4 && arguments.size() != 5) {
             usage(out);
             return 3;
         }
+        const QString password = arguments.size() == 5
+            ? arguments.at(4) : qEnvironmentVariable("WAVE_ADMIN_PASSWORD");
+        if (password.isEmpty()) {
+            out << "no: provide a password argument or WAVE_ADMIN_PASSWORD\n";
+            return 3;
+        }
         const Wave::Actor address{arguments.at(2)};
-        const auto outcome = users.createUser(address, arguments.at(3), arguments.at(4));
+        const auto outcome = users.createUser(address, arguments.at(3), password);
         if (!outcome.has_value()) {
             out << "no: " << users.lastError() << "\n";
             return 4;

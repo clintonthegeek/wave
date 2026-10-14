@@ -63,9 +63,10 @@ prefix the build command with `CCACHE_DIR=/tmp/wave-ccache`.
    also commits, Escape closes the editor. Watch Bob's same paragraph change.
    Try editing in Bob's window too. His submission travels through Beta to Alpha, where the
    canonical history is committed, then returns to the replicas.
-2. **Reply where the subject is.** Hover a paragraph to reveal **Reply**,
+2. **Reply where the subject is.** Hover a paragraph or Tab to it to reveal **Reply**,
    **Insert below**, and **Delete** in a separate row below the text, keeping its
-   reading width unchanged. Reply and press Enter. The contribution
+   reading width unchanged. Press Enter on a focused paragraph to edit it, or Tab
+   through its actions without using the mouse. Reply and press Enter. The contribution
    appears beneath that paragraph in both windows. Insert a paragraph above it
    elsewhere; the reply remains attached to its block. Delete the anchor:
    it becomes a tombstone and keeps the reply. Restore brings it back.
@@ -85,12 +86,13 @@ prefix the build command with `CCACHE_DIR=/tmp/wave-ccache`.
 5. **Search what used to be there.** Search for `Saturday` in the left pane.
    The search includes current state and history, so the seeded older text
    should appear even though the current paragraph says Sunday (or Monday).
-6. **Open a private branch.** The first paragraph has a private reply link for
-   Alice and Bob; their list also contains **Private — Alice and Bob only**.
-   Open it and edit its cake discussion. Carol belongs to the parent but not
-   the child. The headless verifier logs in as Carol and confirms her membership
-   inventory contains only the parent. The existing ACL tests cover other
-   routes; this one check alone is not proof of every security property.
+6. **Create and open a private branch.** Alice can create a private reply from a
+   root paragraph, select parent participants, and invite additional addresses.
+   Choose Bob and give it a short title. Only Alice and Bob should receive its
+   list entry and anchor link; Carol remains a parent-only participant. The
+   headless verifier logs in as Carol and confirms her membership inventory
+   contains only the parent. The existing ACL tests cover other routes; this one
+   check alone is not proof of every security property.
 7. **See per-person inbox state.** In Bob's window click **Done**; this files
    that wave and advances Bob's read cursor. Opening a wave alone does not mark
    it done. Make another contribution in Alice's window and inspect Bob's Inbox

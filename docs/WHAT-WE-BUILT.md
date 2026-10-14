@@ -20,17 +20,17 @@ ordinary executables expect an operator to configure.
 | Editable content and inline threads | In-place edits, insertion, replies, soft delete/restore, same-provider live draft previews, and shared text through the adopted CollabText engine |
 | History | Replay the same document at a sequence; next edit/contribution/participant controls; snapshots are rebuildable caches |
 | Offline operation | Accepted local caches and durable outgoing work, with reconnect/merge handling; the demo supervisor currently stops all processes together |
-| Private branches | Independent conversations with their own server ACLs, linked at an anchor for authorized users; rendering/navigation shipped, creation currently requires operations/API rather than a dedicated GUI button |
+| Private branches | Create a private child from a root paragraph, choose parent participants or invite by address, and navigate through an authorized anchor link; the server keeps an independent ACL and parent-only users do not receive child membership |
 | Federation | Different providers authenticate their own users, forward remote writes to the conversation's home, and replicate authorized history; explicitly configured provider trust; ephemeral drafts are not relayed between providers |
 | Search | GUI search over current state and history with actor-scoped results; removed/private content is subject to current authorization |
-| Checklists | Native checkboxes; revision-checked typed state in the ordinary log; this is the sole implemented gadget type, seeded by the demo |
-| Attachments | Typed references, immutable blob storage and authorized transfer/replay APIs; the UI displays attachment metadata but has no file picker/download action |
+| Checklists | Create and edit a checklist in the GUI, with native checkboxes and revision-checked typed state in the ordinary log; the demo also seeds one |
+| Attachments | Upload a file from the GUI, render its typed reference, and save authorized bytes; immutable blob storage and replay APIs retain the exact content digest |
 | Robots | Scoped authenticated credentials and ordinary event-log contributions; developer/server API rather than a robot-management UI |
 
-The demo makes the everyday document surface usable. It does not turn the
-unfinished GUI affordances in the last rows into completed workflows. Existing
-feature tests are evidence for the underlying APIs, not evidence that someone
-can click an upload or private-creation button that does not exist.
+The seeded demo is useful for exploration; [Stage 9's empty-account walkthrough](STAGE-9-USER-TEST.md)
+is the acceptance path for creating content and using the delivered workflows
+without seed scripts. Agent automation and captures remain separate from the
+user's hands-on result.
 
 ## Why the parts exist
 
@@ -76,8 +76,14 @@ Use an absolute data path and keep it separate from the demo:
 ```bash
 export WAVE_SERVER_DATA="$PWD/my-wave-server"
 export WAVE_HOST=waves.local
-./build-dev/bin/waveserver create-user me@waves.local 'Me' local-example-password
-./build-dev/bin/waveserver listen 8080
+python3 - <<'PY'
+import getpass, os, subprocess
+env = os.environ.copy()
+env["WAVE_ADMIN_PASSWORD"] = getpass.getpass("Disposable account password: ")
+subprocess.run(["./build-dev/bin/wave-server", "create-user", "me@waves.local", "Me"],
+               env=env, check=True)
+PY
+./build-dev/bin/wave-server listen 8080
 ```
 
 In a second terminal:
@@ -91,9 +97,10 @@ Use New Wave to create content. Create a second user with the same server-data
 setting, add their address to the wave, and launch that client with separate
 `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` roots, as the demo does.
 Two processes using one cache directory are not separate devices.
-The server administration CLI currently accepts passwords as arguments;
-these example credentials are local disposable values. `waveserver --help`
-lists available administration commands. `wave --help` lists client options.
+The server administration CLI accepts a password argument for compatibility,
+or `WAVE_ADMIN_PASSWORD` for secret input outside the process command line.
+`wave-server --help` lists available administration commands. `wave --help` lists
+client options.
 
 For a real federated installation you must additionally operate XMPP servers,
 provision `wave-provider@<domain>` accounts, configure publicly reachable service

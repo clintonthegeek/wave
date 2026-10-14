@@ -11,6 +11,24 @@ what was superseded.
 
 ---
 
+## 2026-10-14 — T-1009 preparation: empty-account user gate
+
+The existing two-provider demo is valuable for exploration but begins with
+seeded conversations, so it cannot show whether a new user can create a Wave
+from an empty account. The Stage-9 gate now has a separate single-provider
+runner: it creates four disposable accounts through the server's operator CLI,
+gives each client an empty, isolated profile/cache root, and starts with an empty
+event log. The content workflows remain GUI-authored. Password entry uses a
+transient environment value instead of a process argument, and the runner can
+stop/restart only its own test server to exercise offline queuing.
+
+An offscreen smoke run created four accounts, opened the real application
+processes, toggled the test server offline/online on the same endpoint, and
+confirmed the log still contained no conversation. This is agent setup evidence;
+T-1009 stays open until the user completes the native walkthrough and reports
+their observations. Existing T-1001 window/tests remain the rejection/recovery
+evidence; this runner has no hidden server-side refusal control.
+
 ## 2026-10-14 — T-1008: keyboard actions and responsive paragraph controls
 
 Hover is useful as a pointer shortcut, but cannot be the only way to reach a

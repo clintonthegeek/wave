@@ -1267,7 +1267,7 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   Dev/release builds and loopback-enabled CTest 26/26 pass. Capture environment
   and limitations are recorded in the plan; no full accessibility audit claimed.
 
-- [ ] **T-1009 — Run the Stage-9 user workflow gate.**
+- [~] **T-1009 — Run the Stage-9 user workflow gate.**
   *Requires:* T-1000–T-1008. *Read:* plan §Stage 9 gate.
   Prepare an isolated fresh-account walkthrough, builds, real-window automation,
   screenshots and a user test script; then ask the user to try the completed flow.
@@ -1277,6 +1277,14 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   limitation explicitly; an absent user response leaves this task open.
   *Escalate:* this is a required hands-on checkpoint. Explain what to launch and
   what to try; do not substitute a green CTest run for the user's assessment.
+  *Plan:* [`docs/plans/2026-10-14-t1009-stage9-user-gate.md`](docs/plans/2026-10-14-t1009-stage9-user-gate.md).
+  *Prepared:* [`docs/STAGE-9-USER-TEST.md`](docs/STAGE-9-USER-TEST.md) and
+  `python3 scripts/stage9.py` launch a fresh one-provider run with four CLI-created
+  accounts, empty history and separate client profiles. The runner's password
+  prompts, real `wave-server` startup, client launch, empty-log check, and
+  offline/online restart were smoke-tested. Dev/release builds and loopback-
+  enabled CTest 26/26 pass. The user's desktop result is still pending; T-1009
+  remains open.
 
 ## Stage 10 — A supportable single-provider pilot
 
