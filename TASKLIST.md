@@ -1466,7 +1466,7 @@ boundaries.
   *Escalate:* automatic conflict resubmission, receipt expiry or raising protocol
   limits needs policy review, not a diagnostics shortcut.
 
-- [ ] **T-1105 — Measure capacity and repair demonstrated bottlenecks.**
+- [~] **T-1105 — Measure capacity and repair demonstrated bottlenecks.**
   *Requires:* T-1104. Build a reproducible synthetic workload with agreed pilot
   scale; report environment, conversation/history/user/blob sizes, render/typing/
   catch-up latency and memory. Inspect row rebuild and small history-page costs.
