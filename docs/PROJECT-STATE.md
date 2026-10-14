@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–9 passed; the user accepted the visible private-reply parent relationship gap for T-1301 and passed T-1009. T-1100–T-1104's local sandbox gates pass, including retained upgrades and safe diagnostics; Dev/Release builds and full CTest pass 27/27. T-1105 is in progress: synthetic local and WSS capacity probes and raw Release baselines are published, but the pilot workload and acceptance thresholds remain unselected, so no support envelope is claimed.
+Stages 0–9 passed; the user accepted the visible private-reply parent relationship gap for T-1301 and passed T-1009. T-1100–T-1104's local sandbox gates pass, including retained upgrades and safe diagnostics; Dev/Release builds and full CTest pass 27/27. T-1105 is in progress: capacity probes, gprof evidence and a bounded projection-order optimization are published; pilot scale and acceptance thresholds remain unselected, so no support envelope is claimed.
 
 
 ## Boundaries that govern the next work

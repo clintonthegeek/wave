@@ -1480,13 +1480,15 @@ boundaries.
   *In-progress evidence (2026-10-14):* reproducible local-store/shell and
   authenticated loopback-WSS probes are available under `src/tools/` and
   `scripts/t1105-network.py`; raw Release runs and their limits are in
-  [`docs/capacity/T-1105-baseline.md`](docs/capacity/T-1105-baseline.md). The
-  local 1,060-event run measured warm reopen/rebuild at 571 ms and first render
-  at 199 ms; the WSS run delivered all 72 seeded and 20 later events to Bob.
-  Dev/Release builds and full CTest pass 27/27. These are single-host synthetic
-  results; there is no profiler-backed optimization or supported envelope yet.
-  The user still needs to select pilot scale and acceptable limits before this
-  task can close.
+  [`docs/capacity/T-1105-baseline.md`](docs/capacity/T-1105-baseline.md).
+  gprof identified repeated full `BlockProjection` copies and hash lookups in
+  thread ordering; sorting stable references removed 99.3% of those measured
+  copies and the comparator lookups without changing total order. Two
+  uninstrumented local runs show append timings overlapping the previous range;
+  two matched WSS runs verify all 72 seeded plus 20 live events, with small
+  loopback latency samples that do not establish a capacity promise. Dev/Release
+  builds and full CTest pass 27/27. The user still needs to select pilot scale
+  and acceptable limits before this task can close.
 
 - [ ] **T-1106 — Run a fresh-operator pilot and restore gate.**
   *Requires:* T-1100–T-1105. Prepare the exact installation/backup/restore script and

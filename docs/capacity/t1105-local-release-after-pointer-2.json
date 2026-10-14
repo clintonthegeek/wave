@@ -1,0 +1,60 @@
+{
+    "architecture": "x86_64",
+    "build_id": "0.1.0+e4c885952902837329756a3965fc1ba09c3bb3d3.dirty",
+    "build_type": "Release",
+    "compiler": "GNU-16.2.1",
+    "cpu_model": "11th Gen Intel(R) Core(TM) i7-1185G7 @ 3.00GHz",
+    "data_directory": "temporary; removed at exit",
+    "dataset": {
+        "attachment_bytes_each": 1048576,
+        "attachment_bytes_total": 10485760,
+        "body_bytes_requested": 128,
+        "canonical_event_count": 1060,
+        "conversations": 10,
+        "history_page_size": 8,
+        "participant_add_events": 40,
+        "participants_per_conversation": 5,
+        "plain_text_events_per_conversation": 100,
+        "typed_attachments": 10
+    },
+    "disk_bytes_after_seed": 16154680,
+    "filesystem_available_bytes_before_run": 15827800064,
+    "filesystem_total_bytes": 237744025600,
+    "generated_utc": "2026-10-14T20:07:49.458Z",
+    "interpretation": "Local synchronous transport timings are not provider/WSS latency. No second-client catch-up or acceptance threshold is measured by this probe.",
+    "kernel": "6.18.49-1-MANJARO",
+    "mode": "local-store-and-shell; no network",
+    "os": "Manjaro Linux",
+    "peak_rss_kib": 66584,
+    "qt": "6.11.2",
+    "timings": {
+        "accepted_append_us": {
+            "count": 1000,
+            "max_us": 1154212,
+            "p50_us": 19581,
+            "p95_us": 32275
+        },
+        "attachment_block_us": {
+            "count": 10,
+            "max_us": 32047,
+            "p50_us": 23628,
+            "p95_us": 32047
+        },
+        "indexed_history_events_read": 1060,
+        "indexed_history_page_count": 140,
+        "indexed_history_pages_ms": 21,
+        "participant_add_us": {
+            "count": 40,
+            "max_us": 23482,
+            "p50_us": 17808,
+            "p95_us": 22488
+        },
+        "seed_total_ms": 23453,
+        "source_view_block_count": 101,
+        "source_view_materialization_ms": 55,
+        "warm_process_reopen_and_projection_rebuild_ms": 320,
+        "widget_key_insert_us": 149,
+        "window_open_render_ms": 100
+    },
+    "total_memory_kib": 15973448
+}

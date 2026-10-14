@@ -150,23 +150,37 @@ ThreadId ProjectionState::threadIdFor(const std::optional<ThreadId> &parent,
 
 QList<BlockId> ProjectionState::threadOrder(const ThreadId &id) const
 {
-    QList<BlockId> ordered;
+    struct OrderedBlock
+    {
+        const QString *id;
+        const BlockProjection *projection;
+    };
+    QList<OrderedBlock> rows;
     for (auto it = blocks.cbegin(); it != blocks.cend(); ++it) {
         if (it.value().thread == id) {
-            ordered.append(BlockId{it.key()});
+            rows.append(OrderedBlock{&it.key(), &it.value()});
         }
     }
     // Schema §1.5: `ORDER BY sort_key, block_id COLLATE BINARY`. The tiebreak is not
     // decoration — §1.2 requires `(sort_key, block_id)` to be a total order so two
     // replicas cannot disagree about where equal keys put a block.
-    std::sort(ordered.begin(), ordered.end(), [this](const BlockId &a, const BlockId &b) {
-        const auto &lhs = blocks.value(a.value);
-        const auto &rhs = blocks.value(b.value);
+    // Keep references into the immutable hash while sorting. Resolving each id
+    // back through QHash inside the O(n log n) comparator was also measured hot.
+    // No mutation or detachment can invalidate these pointers before the sort ends.
+    std::sort(rows.begin(), rows.end(), [](const OrderedBlock &a, const OrderedBlock &b) {
+        const auto &lhs = *a.projection;
+        const auto &rhs = *b.projection;
         if (lhs.sortKey != rhs.sortKey) {
             return lhs.sortKey < rhs.sortKey;
         }
-        return a.value < b.value;
+        return *a.id < *b.id;
     });
+
+    QList<BlockId> ordered;
+    ordered.reserve(rows.size());
+    for (const OrderedBlock &row : rows) {
+        ordered.append(BlockId{*row.id});
+    }
     return ordered;
 }
 
@@ -222,7 +236,9 @@ QByteArray ProjectionState::resolveIntent(const ThreadId &thread,
     if (ordered.isEmpty()) {
         return OrderKeys::first();
     }
-    const auto keyOf = [this, &ordered](qsizetype at) { return blocks.value(ordered.at(at).value).sortKey.bytes(); };
+    const auto keyOf = [this, &ordered](qsizetype at) {
+        return blocks.constFind(ordered.at(at).value).value().sortKey.bytes();
+    };
 
     // §4.5.2 and CE-1 rule 6a: an absent intent means the end of the thread, which
     // is what a plain "say something" submission is.
