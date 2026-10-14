@@ -1228,7 +1228,7 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   placeholder violate current policy and require a user-approved new ADR.
   *Plan:* [`docs/plans/2026-10-14-t1006-private-reply-ui.md`](docs/plans/2026-10-14-t1006-private-reply-ui.md).
 
-- [ ] **T-1007 — Connect and switch accounts without environment variables.**
+- [~] **T-1007 — Connect and switch accounts without environment variables.**
   *Requires:* T-1006. *Read:* app composition root, credentials and cache ownership.
   Provide endpoint/address/password entry with explicit local mode and actionable
   connection/authentication feedback. For this first flow keep passwords in
@@ -1240,6 +1240,7 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   cache; two accounts/endpoints never share private data or producer identities.
   *Escalate:* account signup, remembered secrets, SSO or mapping one actor across
   providers needs a separate contract; no silent credential-store choice.
+  *Plan:* [`docs/plans/2026-10-14-t1007-account-profiles.md`](docs/plans/2026-10-14-t1007-account-profiles.md).
 
 - [ ] **T-1008 — Complete keyboard, selection and layout access.**
   *Requires:* T-1007. *Read:* shell UI, T-909 and ONBOARDING traps.

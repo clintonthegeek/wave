@@ -105,6 +105,7 @@ public:
     /// all: membership stays something you can *see* rather than something you can change,
     /// until somebody says otherwise.
     void setRemovableParticipants(const QStringList &addresses);
+    void setAccountSwitchAvailable(bool available);
 
     NavigationPane *navigationPane() const { return m_navigation; }
     ConversationListPane *conversationListPane() const { return m_list; }
@@ -126,6 +127,9 @@ public:
     /// told about what is behind the window, rather than trusting that a message
     /// was posted.
     QString statusText() const;
+
+Q_SIGNALS:
+    void switchAccountRequested();
 
 private:
     void buildUi();
@@ -162,6 +166,7 @@ private:
     QTimer *m_searchTimer = nullptr;
     QString m_pendingSearchQuery;
     AuthorityLocation m_authorityLocation = AuthorityLocation::ThisDevice;
+    QString m_connectionProblemText;
     Host m_conversationHost;
     std::optional<ConversationId> m_pendingCreatedConversation;
     QString m_pendingCreatedTitle;

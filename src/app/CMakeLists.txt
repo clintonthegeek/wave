@@ -6,6 +6,9 @@
 
 qt_add_executable(wave
     main.cpp
+    ProfileCatalog.cpp
+    ProfileCatalog.h
+    ConnectionProfile.h
 )
 
 # Wave::Store is linked here and *only* here. `main.cpp` is where the stores are

@@ -46,6 +46,8 @@ QueuedWaveTransport::QueuedWaveTransport(WaveTransport &inner, LocalStore &local
                 }
                 Q_EMIT connectionStateChanged(state);
             });
+    connect(&m_inner, &WaveTransport::connectionProblem, this,
+            &WaveTransport::connectionProblem);
     connect(&m_inner, &WaveTransport::membershipAnnounced, this,
             &QueuedWaveTransport::onMembershipAnnounced);
     connect(&m_inner, &WaveTransport::draftPreviewed, this,

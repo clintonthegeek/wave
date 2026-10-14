@@ -109,7 +109,31 @@ void MainWindow::setAuthorityStatusSource(WaveTransport *transport, AuthorityLoc
     m_authorityLocation = location;
     if (m_statusTransport) {
         connect(m_statusTransport, &WaveTransport::connectionStateChanged, this,
-                [this](ConnectionState) { updateStatus(); });
+                [this](ConnectionState state) {
+            if (state == ConnectionState::Online)
+                m_connectionProblemText.clear();
+            updateStatus();
+        });
+        connect(m_statusTransport, &WaveTransport::connectionProblem, this,
+                [this](ConnectionProblem problem) {
+            QString message;
+            switch (problem) {
+            case ConnectionProblem::EndpointUnavailable:
+                message = i18n("Wave server is unreachable. Check the address and try again.");
+                break;
+            case ConnectionProblem::AuthenticationRejected:
+                message = i18n("The server refused sign-in. Check the account, password and server address.");
+                break;
+            case ConnectionProblem::UnsupportedEndpoint:
+                message = i18n("This server address is unsupported. Use a ws:// endpoint.");
+                break;
+            case ConnectionProblem::IncompatibleProtocol:
+                message = i18n("This server uses an incompatible Wave protocol version.");
+                break;
+            }
+            m_connectionProblemText = message;
+            updateStatus();
+        });
     }
     updateStatus();
 }
@@ -285,6 +309,12 @@ void MainWindow::setRemovableParticipants(const QStringList &addresses)
     m_conversation->setRemovableParticipants(addresses);
 }
 
+void MainWindow::setAccountSwitchAvailable(bool available)
+{
+    if (QAction *action = findChild<QAction *>(QStringLiteral("switchAccountAction")))
+        action->setEnabled(available);
+}
+
 void MainWindow::buildUi()
 {
     setObjectName(QStringLiteral("shellMainWindow"));
@@ -292,6 +322,9 @@ void MainWindow::buildUi()
     resize(1100, 700);
 
     QMenu *localMenu = menuBar()->addMenu(i18n("Local"));
+    QAction *switchAccountAction = localMenu->addAction(i18n("Switch account…"));
+    switchAccountAction->setObjectName(QStringLiteral("switchAccountAction"));
+    connect(switchAccountAction, &QAction::triggered, this, &MainWindow::switchAccountRequested);
     QAction *recoverAction = localMenu->addAction(i18n("Recover saved work…"));
     recoverAction->setObjectName(QStringLiteral("recoverLocalWorkAction"));
     connect(recoverAction, &QAction::triggered, this, &MainWindow::openRecoveryDialog);
@@ -630,6 +663,8 @@ void MainWindow::updateStatus()
             message += i18n(" — %1 changes waiting to sync", *pending);
         }
     }
+    if (!m_connectionProblemText.isEmpty())
+        message += i18n(" — %1", m_connectionProblemText);
     statusBar()->showMessage(message);
 }
 

@@ -23,7 +23,18 @@
 #include "wave/collabtext/DurableIdentityAllocator.h"
 #include "wave/shell/ShellWindow.h"
 #include "wave/wire/WebSocketTransport.h"
+#include "ConnectionProfile.h"
+#include "ProfileCatalog.h"
 
+#include <QComboBox>
+#include <QDialog>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QVBoxLayout>
 #include <memory>
 
 namespace
@@ -93,7 +104,8 @@ QString displayName()
 #endif
 }
 
-/// Where this installation keeps `wave.db` and `local.db`.
+/// The application data root. Interactive profiles use UUID subdirectories;
+/// CLI/environment automation deliberately uses this legacy root directly.
 ///
 /// `QStandardPaths::AppDataLocation`, which resolves through the application name
 /// set above and is therefore already dev-isolated. Created if absent: this is the
@@ -106,17 +118,8 @@ QString dataDirectory()
     return path;
 }
 
-/// Who this client is.
-///
-/// Stage 1 was a single local user with no accounts and no server, so there was nothing to
-/// authenticate against and the address came from the environment. T-201 introduced users and
-/// T-204 made the transport a choice, so the address is now half of a login either way: it is
-/// the key read state is stored under (protocol §6) and the account name §7.1's envelope
-/// authenticates.
-///
-/// The value comes from `WAVE_ACTOR` so a developer can run two instances against one store as
-/// two different users — which is the only way to see the unread marker behave like a per-user
-/// thing. If it is unset the program says so and exits rather than inventing an identity.
+/// The account for the legacy CLI/environment automation path. Interactive
+/// clients receive their identity from the selected profile instead.
 ///
 /// It is **not** a command-line option, on purpose. A `--user` would end up in shell history and
 /// in `ps` output, and the address is half of a credential pair here; the socket mode adds
@@ -127,8 +130,8 @@ QString localActorAddress()
     if (!configured.isEmpty())
         return configured;
 
-    // No identity is not a state the program can paper over: with one, the wave list
-    // would be empty and the reason would not be visible anywhere.
+    // Automation must provide an identity rather than silently using an empty
+    // wave list under an invented account.
     qCritical().noquote()
         << i18n("No local actor address configured. Set WAVE_ACTOR to something like 'me@example.net'.\n"
                 "An address is needed because read state is keyed by actor (protocol §6), a\n"
@@ -149,6 +152,139 @@ QString serverUrl(const QCommandLineParser &parser, const QCommandLineOption &op
 
     const QString configured = qEnvironmentVariable("WAVE_SERVER");
     return configured.isEmpty() ? QString() : configured;
+}
+
+struct ChosenProfile
+{
+    Wave::App::ConnectionProfile profile;
+    QString password; // Transient; never part of ConnectionProfile or QSettings.
+};
+
+std::optional<ChosenProfile> chooseProfile(QWidget *parent, Wave::App::ProfileCatalog &catalog)
+{
+    using namespace Wave::App;
+    QDialog dialog(parent);
+    dialog.setWindowTitle(i18n("Connect to Wave"));
+    dialog.setMinimumWidth(440);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *form = new QFormLayout;
+    auto *profiles = new QComboBox(&dialog);
+    profiles->addItem(i18n("New profile…"), QString());
+    for (const ConnectionProfile &profile : catalog.profiles())
+        profiles->addItem(profile.name + QStringLiteral(" — ") + profile.actorAddress, profile.id);
+    auto *name = new QLineEdit(&dialog);
+    auto *mode = new QComboBox(&dialog);
+    mode->addItem(i18n("This device (local)"), true);
+    mode->addItem(i18n("Wave server"), false);
+    auto *actor = new QLineEdit(&dialog);
+    actor->setPlaceholderText(i18n("alice@example.net"));
+    auto *endpoint = new QLineEdit(&dialog);
+    endpoint->setPlaceholderText(i18n("ws://127.0.0.1:8080"));
+    auto *host = new QLineEdit(&dialog);
+    host->setPlaceholderText(i18n("example.net"));
+    auto *password = new QLineEdit(&dialog);
+    password->setEchoMode(QLineEdit::Password);
+    password->setPlaceholderText(i18n("Asked again each time you connect"));
+    auto *endpointLabel = new QLabel(i18n("Server endpoint"), &dialog);
+    auto *hostLabel = new QLabel(i18n("Conversation host"), &dialog);
+    auto *passwordLabel = new QLabel(i18n("Password"), &dialog);
+    form->addRow(i18n("Profile"), profiles);
+    form->addRow(i18n("Name"), name);
+    form->addRow(i18n("Connection"), mode);
+    form->addRow(i18n("Account address"), actor);
+    form->addRow(endpointLabel, endpoint);
+    form->addRow(hostLabel, host);
+    form->addRow(passwordLabel, password);
+    layout->addLayout(form);
+    auto *notice = new QLabel(i18n("Passwords are used only for this connection and are never saved."), &dialog);
+    notice->setWordWrap(true);
+    layout->addWidget(notice);
+    auto *buttons = new QHBoxLayout;
+    auto *connectButton = new QPushButton(i18n("Connect"), &dialog);
+    connectButton->setDefault(true);
+    auto *cancelButton = new QPushButton(i18n("Cancel"), &dialog);
+    buttons->addStretch(1);
+    buttons->addWidget(cancelButton);
+    buttons->addWidget(connectButton);
+    layout->addLayout(buttons);
+
+    bool loading = false;
+    const auto showProfile = [&] {
+        if (loading)
+            return;
+        loading = true;
+        const auto existing = catalog.profile(profiles->currentData().toString());
+        name->setText(existing ? existing->name : QString());
+        actor->setText(existing ? existing->actorAddress : QString());
+        mode->setCurrentIndex(existing && !existing->local ? 1 : 0);
+        endpoint->setText(existing ? existing->endpoint : QString());
+        host->setText(existing ? existing->conversationHost : QString());
+        password->clear();
+        loading = false;
+    };
+    QObject::connect(profiles, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, showProfile);
+    const auto updateMode = [&] {
+        const bool server = !mode->currentData().toBool();
+        endpoint->setEnabled(server);
+        host->setEnabled(server);
+        password->setEnabled(server);
+        endpointLabel->setEnabled(server);
+        hostLabel->setEnabled(server);
+        passwordLabel->setEnabled(server);
+    };
+    QObject::connect(mode, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, updateMode);
+    QObject::connect(cancelButton, &QPushButton::clicked, &dialog, &QDialog::reject);
+    QObject::connect(connectButton, &QPushButton::clicked, &dialog, [&] {
+        const QString actorAddress = actor->text().trimmed();
+        const bool local = mode->currentData().toBool();
+        const QUrl endpointUrl(endpoint->text().trimmed());
+        if (name->text().trimmed().isEmpty() || actorAddress.isEmpty()
+            || (!local && (endpointUrl.scheme() != QStringLiteral("ws")
+                           || endpointUrl.host().isEmpty() || !endpointUrl.userInfo().isEmpty()
+                           || !endpointUrl.query().isEmpty() || !endpointUrl.fragment().isEmpty()
+                           || host->text().trimmed().isEmpty()
+                           || password->text().isEmpty()))) {
+            QMessageBox::warning(&dialog, i18n("Connection details needed"),
+                local ? i18n("Enter a profile name and account address.")
+                      : i18n("Enter a profile name, account address, ws:// server endpoint without embedded credentials, conversation host, and password."));
+            return;
+        }
+        ConnectionProfile profile;
+        profile.id = profiles->currentData().toString();
+        if (profile.id.isEmpty())
+            profile.id = ProfileCatalog::newProfileId();
+        profile.name = name->text().trimmed();
+        profile.actorAddress = actorAddress;
+        profile.endpoint = local ? QString() : endpointUrl.toString();
+        profile.conversationHost = local ? QStringLiteral("waves.local") : host->text().trimmed();
+        profile.local = local;
+        if (const auto failure = catalog.save(profile)) {
+            QMessageBox::warning(&dialog, i18n("Profile could not be saved"), *failure);
+            return;
+        }
+        if (const auto failure = catalog.select(profile.id)) {
+            QMessageBox::warning(&dialog, i18n("Profile could not be selected"), *failure);
+            return;
+        }
+        dialog.setProperty("selectedProfileId", profile.id);
+        dialog.accept();
+    });
+    const QString last = catalog.lastProfileId();
+    const int lastIndex = profiles->findData(last);
+    if (lastIndex > 0)
+        profiles->setCurrentIndex(lastIndex);
+    else
+        showProfile();
+    updateMode();
+    if (dialog.exec() != QDialog::Accepted)
+        return std::nullopt;
+    const QString id = dialog.property("selectedProfileId").toString();
+    const auto profile = catalog.profile(id);
+    if (!profile)
+        return std::nullopt;
+    ChosenProfile result{*profile, password->text()};
+    password->clear();
+    return result;
 }
 
 } // namespace
@@ -208,14 +344,44 @@ int main(int argc, char *argv[])
         return 2;
     }
 
-    const QString actorAddress = localActorAddress();
-    if (actorAddress.isEmpty()) {
-        return 2;
+    QString actorAddress;
+    QString host;
+    QString password;
+    QString authorityHost;
+    QString sessionDataPath;
+    std::unique_ptr<Wave::App::ProfileCatalog> catalog;
+    std::optional<ChosenProfile> activeProfile;
+    const QString configuredHost = serverUrl(parser, serverOption);
+    const bool automation = !qEnvironmentVariable("WAVE_ACTOR").isEmpty()
+        || !configuredHost.isEmpty() || !qEnvironmentVariable("WAVE_PASSWORD").isEmpty()
+        || !qEnvironmentVariable("WAVE_HOST").isEmpty() || parser.isSet(selfTestOption)
+        || parser.isSet(openOption) || parser.isSet(captureOption);
+    if (automation) {
+        actorAddress = localActorAddress();
+        host = configuredHost;
+        password = qEnvironmentVariable("WAVE_PASSWORD");
+        authorityHost = qEnvironmentVariable("WAVE_HOST", QStringLiteral("waves.local"));
+        sessionDataPath = dataDirectory(); // Preserve the pre-profile automation store.
+    } else {
+        const QString configRoot = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+        QDir().mkpath(configRoot);
+        catalog = std::make_unique<Wave::App::ProfileCatalog>(
+            QDir(configRoot).filePath(QStringLiteral("profiles.ini")));
+        activeProfile = chooseProfile(nullptr, *catalog);
+        if (!activeProfile)
+            return 0;
+        actorAddress = activeProfile->profile.actorAddress;
+        host = activeProfile->profile.local ? QString() : activeProfile->profile.endpoint;
+        password = activeProfile->password;
+        authorityHost = activeProfile->profile.conversationHost;
+        sessionDataPath = *Wave::App::ProfileCatalog::dataDirectory(
+            dataDirectory(), activeProfile->profile.id);
+        QDir().mkpath(sessionDataPath);
     }
+    if (actorAddress.isEmpty())
+        return 2;
 
-    const QString host = serverUrl(parser, serverOption);
-    const QString password = qEnvironmentVariable("WAVE_PASSWORD");
-    if (!host.isEmpty() && password.isEmpty()) {
+    if (!host.isEmpty() && password.isEmpty() && automation) {
         // Refused rather than connecting without one. `WebSocketTransport` would answer with
         // §7.3's constant refusal, which discloses nothing and tells the user nothing either —
         // and a window that looks logged in while every submission is refused is the least
@@ -228,13 +394,15 @@ int main(int argc, char *argv[])
         return 2;
     }
 
+    std::optional<ChosenProfile> nextProfile;
+    while (true) {
     // The stores, constructed here and outliving the window. This is the whole of
     // ADR 0007's argument in one place: `waveshell` cannot open a database, and
     // everything below is either a store or the wiring between them.
     //
     // `EventStore::open()` recovers every projection from verified history before
     // returning, so a cache lost to a crash is rebuilt rather than trusted.
-    const QString dataPath = dataDirectory();
+    const QString dataPath = sessionDataPath;
 
     Wave::EventStore store(QDir(dataPath).filePath(QStringLiteral("wave.db")));
     // `local.db` is read state and the snapshot cache. It is a separate file because
@@ -376,6 +544,7 @@ int main(int argc, char *argv[])
         search = static_cast<Wave::Wire::WebSocketTransport *>(transport.get());
     }
     Wave::MainWindow window(&source, &writer);
+    window.setAccountSwitchAvailable(catalog != nullptr);
     if (!host.isEmpty())
         window.setAttachmentTransfer(static_cast<Wave::Wire::WebSocketTransport *>(transport.get()));
     window.setSearchSource(search);
@@ -386,10 +555,17 @@ int main(int argc, char *argv[])
     // Only used to label an optimistic block before the host answers. The committed
     // block's author comes from the log.
     window.setLocalActor(Wave::Actor{actorAddress});
-    const QString authorityHost = qEnvironmentVariable("WAVE_HOST", QStringLiteral("waves.local"));
     window.setConversationHost(Wave::Host{authorityHost});
     window.setWindowTitle(i18n("%1 — %2", window.windowTitle(), actorAddress));
     window.show();
+
+    if (catalog) {
+        QObject::connect(&window, &Wave::MainWindow::switchAccountRequested, &window, [&] {
+            nextProfile = chooseProfile(&window, *catalog);
+            if (nextProfile)
+                app.exit(77); // Let this session's stores and transports destruct before reopening.
+        });
+    }
 
     if (!host.isEmpty()) {
         // The only mode-specific call left, and it is here because this function is construction
@@ -460,5 +636,17 @@ int main(int argc, char *argv[])
         return 0;
     }
 
-    return app.exec();
+    const int result = app.exec();
+    if (result != 77 || !nextProfile)
+        return result;
+    activeProfile = std::move(nextProfile);
+    nextProfile.reset();
+    actorAddress = activeProfile->profile.actorAddress;
+    host = activeProfile->profile.local ? QString() : activeProfile->profile.endpoint;
+    password = activeProfile->password;
+    authorityHost = activeProfile->profile.conversationHost;
+    sessionDataPath = *Wave::App::ProfileCatalog::dataDirectory(
+        dataDirectory(), activeProfile->profile.id);
+    QDir().mkpath(sessionDataPath);
+    }
 }

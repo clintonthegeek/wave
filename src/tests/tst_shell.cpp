@@ -72,6 +72,8 @@
 #include <QTextCursor>
 #include <QPushButton>
 #include <QSplitter>
+#include <QStatusBar>
+#include <QSignalSpy>
 #include <QTest>
 #include <QPainter>
 #include <QPixmap>
@@ -204,6 +206,7 @@ public:
         m_connectionState = state;
         Q_EMIT connectionStateChanged(state);
     }
+    void reportProblem(ConnectionProblem problem) { Q_EMIT connectionProblem(problem); }
 
     /// Whether the next `submit` is accepted. Flipped by tests that need a refusal, and
     /// left on by default so the common case is "it worked".
@@ -533,6 +536,7 @@ private Q_SLOTS:
     void theEmptyStateIsNotAMockConversation();
     void panesSurviveANullSource();
     void authorityStatusTracksLocalAndServerConnectionStates();
+    void connectionProblemsAreActionableAndAccountSwitchIsExplicit();
     void localRecoveryDialogShowsSavedContributionText();
     void reopenedStoreRecoveryWorksThroughTheRealWindow();
 
@@ -923,6 +927,48 @@ void TestShell::authorityStatusTracksLocalAndServerConnectionStates()
     transport.setConnectionState(ConnectionState::Offline);
     QVERIFY2(localWindow.statusText().contains(QStringLiteral("Unavailable on this device")),
              qPrintable(localWindow.statusText()));
+}
+
+void TestShell::connectionProblemsAreActionableAndAccountSwitchIsExplicit()
+{
+    ScriptedSource source;
+    RecordingTransport transport;
+    MainWindow window(&source);
+    window.setAuthorityStatusSource(&transport, AuthorityLocation::Server);
+    transport.reportProblem(ConnectionProblem::AuthenticationRejected);
+    QVERIFY2(window.statusBar()->currentMessage().contains(QStringLiteral("server refused sign-in"), Qt::CaseInsensitive),
+             "a constant server refusal must become safe, actionable sign-in guidance");
+    transport.setConnectionState(ConnectionState::Offline);
+    QVERIFY2(window.statusBar()->currentMessage().contains(QStringLiteral("server refused sign-in"), Qt::CaseInsensitive),
+             "the disconnected-state refresh must not erase authentication guidance");
+    transport.setConnectionState(ConnectionState::Online);
+    QVERIFY2(!window.statusBar()->currentMessage().contains(QStringLiteral("server refused sign-in"), Qt::CaseInsensitive),
+             "a successful connection must clear stale failure guidance");
+    transport.reportProblem(ConnectionProblem::EndpointUnavailable);
+    QVERIFY2(window.statusBar()->currentMessage().contains(QStringLiteral("unreachable"), Qt::CaseInsensitive),
+             "endpoint failures must tell the user what to check");
+
+    QAction *switchAction = window.findChild<QAction *>(QStringLiteral("switchAccountAction"));
+    QVERIFY2(switchAction, "the Local menu must expose the account switch action");
+    QVERIFY2(switchAction->isEnabled(), "account switching is available in the profile UI");
+    window.setAccountSwitchAvailable(false);
+    QVERIFY2(!switchAction->isEnabled(), "automation mode must not expose a no-op switch action");
+    QSignalSpy switchSpy(&window, &MainWindow::switchAccountRequested);
+    window.setAccountSwitchAvailable(true);
+    switchAction->trigger();
+    QCOMPARE(switchSpy.size(), 1);
+
+    QTemporaryDir localDir;
+    QVERIFY2(localDir.isValid(), "temporary queued transport state must be available");
+    LocalStore local(localDir.path());
+    QVERIFY2(!local.open(), "queued transport test state must open");
+    QueuedWaveTransport queued(transport, local, Actor{QStringLiteral("alice@example.test")});
+    bool forwarded = false;
+    connect(&queued, &WaveTransport::connectionProblem, this, [&](ConnectionProblem problem) {
+        forwarded = problem == ConnectionProblem::UnsupportedEndpoint;
+    });
+    transport.reportProblem(ConnectionProblem::UnsupportedEndpoint);
+    QVERIFY2(forwarded, "the durable queue decorator must forward generic connection problems");
 }
 
 void TestShell::localRecoveryDialogShowsSavedContributionText()

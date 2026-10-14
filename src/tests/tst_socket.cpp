@@ -57,6 +57,7 @@ private Q_SLOTS:
     void aConnectedClientReconnectsAfterTheHostRestarts();
     void protocolNegotiationSelectsV3AndRejectsV2OnlyOffers();
     void aWrongPasswordIsRefusedWithNothingToGoOn();
+    void anUnreachableEndpointReportsAGenericProblem();
     void aFrameBeforeALoginIsRefused();
     void aSubscriptionToSomethingThisServerDoesNotHoldIsRefused();
     void aServerRefusesConversationsOwnedByAnotherProvider();
@@ -396,13 +397,32 @@ void TestSocket::protocolNegotiationSelectsV3AndRejectsV2OnlyOffers()
 
 void TestSocket::aWrongPasswordIsRefusedWithNothingToGoOn()
 {
-    Wire::WebSocketTransport *transport =
-        loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("not-the-password"));
-
-    QVERIFY2(waitFor([&] { return transport->isOffline(); }),
-             "a wrong password did not end the connection, so the client believes it is Online "
-             "with no session");
+    auto *transport = new Wire::WebSocketTransport(QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(m_port)), this);
+    m_transports.append(transport);
+    bool refusalReported = false;
+    connect(transport, &WaveTransport::connectionProblem, this, [&](ConnectionProblem problem) {
+        refusalReported = problem == ConnectionProblem::AuthenticationRejected;
+    });
+    transport->setCredentials(Actor{QStringLiteral("clinton@waves.local")},
+                              QStringLiteral("not-the-password"));
+    transport->connectToHost();
+    QVERIFY2(waitFor([&] { return refusalReported; }),
+             "the generic authentication refusal did not reach the transport seam");
+    QVERIFY2(transport->isOffline(), "a refused login must not leave the client online");
     QVERIFY(transport->token().isEmpty());
+}
+
+void TestSocket::anUnreachableEndpointReportsAGenericProblem()
+{
+    auto *transport = new Wire::WebSocketTransport(QUrl(QStringLiteral("ws://127.0.0.1:1")), this);
+    m_transports.append(transport);
+    bool unavailable = false;
+    connect(transport, &WaveTransport::connectionProblem, this, [&](ConnectionProblem problem) {
+        unavailable = problem == ConnectionProblem::EndpointUnavailable;
+    });
+    transport->connectToHost();
+    QVERIFY2(waitFor([&] { return unavailable; }),
+             "a refused TCP connection must report a generic, user-safe endpoint problem");
 }
 
 void TestSocket::aFrameBeforeALoginIsRefused()
@@ -692,7 +712,8 @@ void TestSocket::aQuotedHistoryHashThatDisagreesGetsAMismatch()
 
     Wire::WebSocketTransport *transport =
         loggedIn(Actor{QStringLiteral("clinton@waves.local")}, QStringLiteral("clinton-password"));
-    QVERIFY(waitFor([&] { return !transport->isOffline(); }));
+    QVERIFY2(waitFor([&] { return transport->connectionState() == ConnectionState::Online; }),
+             "the client must finish authentication before the history-hash request is sent");
 
     int mismatches = 0;
     int deliveries = 0;

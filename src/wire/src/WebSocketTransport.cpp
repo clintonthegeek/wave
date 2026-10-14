@@ -79,6 +79,7 @@ void WebSocketTransport::beginConnect()
     // class has no business choosing, and `http://` is not a WebSocket; guessing either way
     // would produce a connection error that looks like an unreachable server.
     if (m_url.scheme() != QStringLiteral("ws")) {
+        Q_EMIT connectionProblem(ConnectionProblem::UnsupportedEndpoint);
         setState(ConnectionState::Offline);
         return;
     }
@@ -125,7 +126,10 @@ void WebSocketTransport::onConnected()
 
 void WebSocketTransport::onDisconnected()
 {
+    const bool failedDuringConnect = m_state == ConnectionState::Connecting && m_connectionDesired;
     setState(ConnectionState::Offline);
+    if (failedDuringConnect)
+        Q_EMIT connectionProblem(ConnectionProblem::EndpointUnavailable);
     m_negotiatedProtocolVersion.reset();
 
     // Everything in flight is answered, because §7.2's contract is *one final outcome per
@@ -367,6 +371,7 @@ void WebSocketTransport::onTextMessageReceived(const QString &message)
     if (const auto *unsupported = std::get_if<UnsupportedVersionFrame>(&*decoded)) {
         m_connectionDesired = false;
         Q_EMIT protocolNegotiationFailed(unsupported->supportedProtocols);
+        Q_EMIT connectionProblem(ConnectionProblem::IncompatibleProtocol);
         setState(ConnectionState::Offline);
         m_socket->close();
         return;
@@ -412,6 +417,7 @@ void WebSocketTransport::onTextMessageReceived(const QString &message)
         m_requestedDownloadDigest.clear();
         m_uploadBytes.clear();
         m_connectionDesired = false;
+        Q_EMIT connectionProblem(ConnectionProblem::AuthenticationRejected);
         setState(ConnectionState::Offline);
         return;
     }

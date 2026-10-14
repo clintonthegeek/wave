@@ -10,6 +10,12 @@ target_link_libraries(tst_seams PRIVATE Wave::Core Qt6::Core Qt6::Test)
 add_test(NAME tst_seams COMMAND tst_seams)
 set_tests_properties(tst_seams PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(tst_profiles tst_profiles.cpp ../app/ProfileCatalog.cpp ../app/ProfileCatalog.h
+    ../app/ConnectionProfile.h)
+target_link_libraries(tst_profiles PRIVATE Wave::Store Qt6::Sql Qt6::Test)
+add_test(NAME tst_profiles COMMAND tst_profiles)
+set_tests_properties(tst_profiles PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 # Structural guard: the three seam headers must not include each other. They
 # share vocabulary headers (Types.h, Position.h, Operation.h, Refusal.h) which
 # carry no behaviour; a seam that needs another seam's header is a seam that has

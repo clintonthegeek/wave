@@ -24,6 +24,15 @@ enum class ConnectionState : std::uint8_t {
     Suspended,
 };
 
+/// User-safe connection diagnostics. Implementations omit credentials and
+/// server refusal detail; finer failures are mapped to these safe categories.
+enum class ConnectionProblem : std::uint8_t {
+    EndpointUnavailable,
+    AuthenticationRejected,
+    UnsupportedEndpoint,
+    IncompatibleProtocol,
+};
+
 QString connectionStateId(ConnectionState state);
 
 /// What the caller believes the history hash is at a given point. `verify` false
@@ -236,6 +245,7 @@ Q_SIGNALS:
                          const HistoryHash &served);
 
     void connectionStateChanged(ConnectionState state);
+    void connectionProblem(Wave::ConnectionProblem problem);
 
     /// The conversation ids this actor may currently read. The host sends this
     /// once a session exists, and again when the set changes. Ids only: no title,

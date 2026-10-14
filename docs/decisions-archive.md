@@ -3643,6 +3643,22 @@ create, add/rename/remove, toggle, stale refusal, typed-node preservation,
 restart and playback. Both builds and all 25 socket-enabled CTest targets pass.
 T-1006 is next.
 
+## 2026-10-14 — T-1007: isolate account sessions behind profiles (in progress)
+
+The profile UI is app composition policy, so profile persistence and session
+reconstruction stay in `src/app`; `waveshell` receives only a switch-account
+gesture and generic transport status. A stable UUID selects each profile's
+separate event cache, local queue/read state and document-producer stores. The
+settings record contains only profile metadata; server passwords and the
+transport's session token stay transient. Existing CLI/environment automation
+continues to use its original data root without merging the legacy demo store.
+
+The empty-profile Alice login, two-profile switch/restart, profile-specific
+producer identity and secret-absence checks pass. Full dev CTest is 26/26 and
+both build presets pass. The task remains open for native-display review: only
+the isolated Xvfb form and account flow could be driven here, so native display
+dimensions/scaling have not been observed.
+
 ## 2026-10-14 — T-1006: create and manage private replies in the window
 
 The GUI now creates an anchored child and initial invites as one existing
