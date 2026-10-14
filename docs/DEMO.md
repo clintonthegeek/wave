@@ -36,6 +36,11 @@ It runs on Linux and uses `flock` to prevent two supervisors using the same data
 All other listener ports are chosen automatically. It does not edit DNS,
 `/etc/hosts`, system services, or your normal Wave configuration.
 
+For a single-provider secure-service check that uses the installed server and
+separate WSS client processes, follow the **Verify the packaged WSS/restart
+path** procedure in the [pilot runbook](PILOT-RUNBOOK.md#verify-the-packaged-wssrestart-path).
+It provisions disposable accounts and does not use the federation demo state.
+
 On another machine, install Qt (Core, Gui, Widgets, Sql with SQLite driver,
 Network and WebSockets; Test for dev tests), KDE Frameworks 6 (ECM, CoreAddons,
 I18n and IconThemes), ICU, Argon2 development headers, CMake, a C++20 compiler,
@@ -46,14 +51,15 @@ QXmpp; a stock QXmpp package is insufficient for the demonstrated S2S path.
 
 ```bash
 ./scripts/build-qxmpp-patched.sh
+./scripts/build-collabtext-pinned.sh
 cmake --preset dev \
   -DQXmppQt6_DIR="$PWD/build-deps/qxmpp/lib/cmake/QXmppQt6" \
-  -Dcollabtext_DIR=/absolute/path/to/pinned/package/lib/cmake/collabtext
+  -Dcollabtext_DIR="$PWD/build-deps/collabtext/lib/cmake/collabtext"
 cmake --build --preset dev -j 10
 ```
 
-The CollabText path is a placeholder for your installed package, not a bundled
-installer. If ccache cannot write its normal cache in a restricted environment,
+The CollabText helper verifies and builds the adopted pinned Core commit. If
+ccache cannot write its normal cache in a restricted environment,
 prefix the build command with `CCACHE_DIR=/tmp/wave-ccache`.
 
 ## Ten-minute walkthrough

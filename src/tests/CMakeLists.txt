@@ -278,3 +278,9 @@ target_include_directories(tst_gadgets PRIVATE
 )
 add_test(NAME tst_gadgets COMMAND tst_gadgets)
 set_tests_properties(tst_gadgets PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# T-1101: an independently launched transport client used by the disposable
+# service/restart smoke test. It is intentionally a separate process from the
+# server and never shares the desktop client's local state.
+add_executable(t1101-client t1101-client.cpp)
+target_link_libraries(t1101-client PRIVATE Wave::Core Wave::Wire Qt6::Core Qt6::Network)

@@ -1381,7 +1381,7 @@ boundaries.
   are requested; do not use real services or call the runbook a supported remote
   install until those choices and T-1101's secure routing gate are resolved.
 
-- [~] **T-1101 — Package a secure, reproducible single-provider service.**
+- [x] **T-1101 — Package a secure, reproducible single-provider service.**
   *Requires:* T-1100. Add the documented supported launch/configuration path,
   supervision and secure remote-client routing. Validate client TLS and avoid
   command-line password provisioning. Supply secret-free sample configuration;
@@ -1401,11 +1401,14 @@ boundaries.
   Release and temporary-prefix install pass; the runtime bundle resolves pinned
   QXmpp from its relative lib directory, and staged-root `systemd-analyze verify`
   passes. A clean CollabText Core helper build and Wave release build against its
-  installed package both pass. Still required: separate client-process WSS
-  workflow and service restart/history verification. Do not close this task on
-  the unit suite alone.
+  installed package both pass. A separate client-process WSS workflow then
+  created history, restarted the installed release service on the same
+  state/endpoint and independently read the same id/body/frontier as Alice and
+  Bob. `status` confirmed the canonical id/frontier after shutdown. T-1101
+  Done-when passes for the disposable sandbox; this is not deployment to a real
+  host.
 
-- [ ] **T-1102 — Back up and restore the complete pilot state.**
+- [~] **T-1102 — Back up and restore the complete pilot state.**
   *Requires:* T-1101. Follow the T-1100 inventory. Prefer a coherent stopped-service
   backup first; use SQLite-aware copying and include immutable blobs, credentials,
   receipts and producer state. Restore to isolated directories/ports. Prevent
@@ -1415,6 +1418,11 @@ boundaries.
   duplicate events or counters. Document protection/restoration of secrets.
   *Escalate:* online point-in-time backup or cross-host cloning needs a consistency
   design; never copy a live WAL database and call it a complete backup.
+  *In-progress evidence (2026-10-14):* T-1101 passed its installed-release
+  separate-process WSS and restart/history gate. T-1102 plan must exercise a
+  stopped whole-tree archive, restore into isolated state, and compare canonical
+  history/receipts, private ACLs, blob digests and producer state. No live
+  database copy or cross-host identity clone is authorized by this task.
 
 - [ ] **T-1103 — Prove retained-data upgrades and safe failure.**
   *Requires:* T-1102. Create versioned fixtures from the supported pilot baseline;

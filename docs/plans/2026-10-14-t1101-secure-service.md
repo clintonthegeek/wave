@@ -1,6 +1,6 @@
 # T-1101 — Package a secure, reproducible single-provider service
 
-**Status:** In progress · **Date:** 2026-10-14
+**Status:** Complete for disposable sandbox · **Date:** 2026-10-14
 **Governing:** T-1101 in [`TASKLIST.md`](../../TASKLIST.md),
 [T-1100's data contract](2026-10-14-t1100-pilot-data-contract.md), the
 [pilot runbook](../PILOT-RUNBOOK.md), ADR 0019, and the Stage-10 requirements in
@@ -113,6 +113,13 @@ T-1106.
 - `scripts/build-collabtext-pinned.sh` builds and installs the exact adopted
   Core commit from a clean source checkout; the release Wave build succeeds
   against that newly installed package.
-- T-1101 remains open until trusted WSS succeeds in a separate client process,
-  and history survives service restart. The user has not chosen a real pilot
-  endpoint; all validation remains local and disposable.
+- `scripts/t1101-smoke.py` ran with the installed release `wave-server` and
+  two separate `t1101-client` processes. It created a conversation through
+  verified WSS, stopped/restarted the service on the same port/data path, and
+  both Alice and Bob read the same id/body at frontier 3. A subsequent
+  `wave-server status` reported the same canonical id/frontier. Random account
+  passwords were environment-only; the test certificate and data were confined
+  to mode-0700 `/tmp` state.
+- T-1101's Done-when now passes in the disposable sandbox. Real pilot
+  host/domain/audience/retention choices remain pending; no real endpoint was
+  used. External deployment remains T-1106's gated work.

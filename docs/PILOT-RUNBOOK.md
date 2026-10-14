@@ -1,9 +1,9 @@
 # Wave single-provider pilot runbook
 
 This runbook has two scopes. The **local sandbox** is runnable now and keeps
-all traffic on one machine. T-1101 is adding a packaged TLS listener and service
-unit; until its separate-client WSS and restart gate passes, use the loopback
-procedure below only. Do not expose the plaintext development listener.
+all traffic on one machine. T-1101's packaged TLS listener and separate-client
+WSS/restart gate pass in a disposable sandbox; no real endpoint has been
+deployed. Do not expose the plaintext development listener.
 
 T-1100's state inventory and policy questions are in the
 [pilot data-contract plan](plans/2026-10-14-t1100-pilot-data-contract.md).
@@ -119,6 +119,52 @@ backup artifact. A missing account is provisioned with `create-user`; an
 existing address is left unchanged. Recover a rejected client contribution in
 the client UI's **Local → Recover saved work…** flow. Do not delete its profile
 or `local.db` while it contains pending/rejected work.
+
+### Verify the packaged WSS/restart path
+
+This process-level check provisions two random-password accounts in a new
+private `/tmp` directory, generates a one-day localhost test certificate,
+starts `wave-server serve`, and runs Alice's and Bob's independent client
+processes over verified WSS. Alice creates the conversation, adds Bob and
+appends a known body. The runner stops and restarts the service on the same
+port/data path, then each client fetches the accepted history; `wave-server
+status` confirms the same id at sequence 3. It never uses `.demo/`, user
+profiles, public DNS or a real service. Build the debug client helper and an
+installed release server first:
+
+```bash
+cmake --preset dev
+cmake --build --preset dev -j 10
+PACKAGE_ROOT=$(mktemp -d /tmp/wave-t1101-package.XXXXXX)
+cmake --install build-release --prefix "$PACKAGE_ROOT"
+./scripts/t1101-smoke.py \
+  --server-binary "$PACKAGE_ROOT/bin/wave-server" \
+  --client-binary "$PWD/build-dev/bin/t1101-client"
+```
+
+Success prints `PASS` lines for account creation, verified WSS writes,
+same-port restart, both clients' `frontier 3`, and canonical server status.
+On failure it prints `Failure evidence retained at <path>`; inspect only that
+disposable `server.log` and state tree. Add `--keep` to retain that evidence on
+success too. Remove `PACKAGE_ROOT` and retained test directories after review.
+
+Common fail-closed diagnostics are:
+
+| Condition | Message |
+|---|---|
+| `serve` has no certificate or key | `cannot serve: WAVE_CLIENT_TLS_CERT and WAVE_CLIENT_TLS_KEY are required` |
+| Bind setting is not an IP address | `cannot serve: WAVE_CLIENT_BIND_ADDRESS must be an IP address` |
+| TLS key cannot be read | `cannot serve: cannot read WAVE_CLIENT_TLS_KEY` |
+| Certificate/key is invalid | `cannot serve: WAVE_CLIENT_TLS_CERT or WAVE_CLIENT_TLS_KEY is invalid` |
+| TLS support is unavailable | `cannot serve: TLS is unavailable in this Qt build` |
+| Provisioning password omitted | `no: set WAVE_ADMIN_PASSWORD (passwords are not accepted in arguments)` |
+| Login password omitted | `no: set WAVE_PASSWORD (passwords are not accepted in arguments)` |
+
+The process helper also fails on certificate rejection, authentication refusal,
+missing accepted content, a changed endpoint, a changed conversation id, or a
+frontier other than 3. A public bind, domain/certificate issuance, systemd
+enablement or real-host install remains outside this local smoke test and
+requires the pilot choices in T-1100.
 
 ## 2. State paths and access
 

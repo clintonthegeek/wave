@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–9 passed; the user accepted the visible private-reply parent relationship gap for T-1301 and passed T-1009. T-1100 is complete; T-1101 now has a TLS `serve` path, remote-plaintext refusal, install/service files and a pinned CollabText helper, but its separate-client WSS/restart proof is still open. Real pilot host/domain/audience/retention choices remain mandatory before any real service; stage-10 restore/operator proofs remain for T-1102–T-1106.
+Stages 0–9 passed; the user accepted the visible private-reply parent relationship gap for T-1301 and passed T-1009. T-1100 and the disposable-sandbox gate for T-1101 are complete, including verified WSS clients across a service restart. T-1102 is in progress under its restore proof plan; real pilot host/domain/audience/retention choices remain mandatory before deployment, with operator acceptance still in T-1106.
 
 
 ## Boundaries that govern the next work

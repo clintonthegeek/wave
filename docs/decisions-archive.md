@@ -3843,3 +3843,23 @@ CollabText Core from the exact pinned commit in a clean temporary checkout and
 installed it under `build-deps/collabtext`. A fresh Wave release configure/build
 against that installed package passed. T-1101 still needs the separate desktop
 client process and retained-history-after-restart proof.
+
+## 2026-10-14 — T-1101: close the disposable secure-service gate
+
+The packaged release server and two separately launched client processes
+completed verified WSS account provisioning, conversation creation, restart on
+the same state and endpoint, and history reads by Alice and Bob at the same
+frontier. `wave-server status` confirmed the canonical id/frontier after the
+clients finished. This closes T-1101's sandbox Done-when; it says nothing about
+deployment to a real host. T-1102 is now active because coherent backup/restore
+must preserve the full state inventory rather than relying on status/open alone.
+
+## 2026-10-14 — T-1102: bind restore work to observable invariants
+
+The restore gate requires more than archive extraction: exact accepted history,
+attachments, private access, retained duplicate receipts, and producer counter
+continuity. The plan uses an offline whole-tree archive and a distinct restore
+root/port, keeping the original stopped to avoid concurrent use of provider
+identity state. Online snapshots and cross-host identity cloning remain outside
+the task until their consistency model is designed; local disposable proof can
+proceed without pilot-domain, retention or host choices.
