@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–8 passed; the [local demo kit](DEMO.md) is available. T-909 repaired real paragraph clicks, hover width/recursion and the replica draft refusal that logged editors out; its three-client gesture test passes offscreen and on a native virtual desktop. The required dev suite passes 25/25 and release builds; no actionable task remains in the current queue.
+Stages 0–8 passed; the [local demo kit](DEMO.md) and [architecture/product review](ARCHITECTURE-AND-PRODUCT-REVIEW.md) are available. The last behavioral baseline is T-909: real three-client gestures, 25/25 required tests and dev/release builds. T-910 distinguishes delivered APIs from incomplete UX and recommends product completion, a supported pilot and deliberate embedding/federation work; no new implementation queue is adopted.
 
 
 ## Boundaries that govern the next work

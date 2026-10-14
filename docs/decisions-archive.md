@@ -3465,3 +3465,22 @@ to alternate local ports with a temporary shim while the user's demo held
 5269. The demo subsequently stopped, so the final suite ran without the
 shim. No test touched or reset `.demo/`; the user's accepted conversations
 remain intact. Existing clients must be restarted to load the fixed binaries.
+
+## 2026-10-13 — T-910: assess the product beyond the completed engineering queue
+
+The user requested a broad report after using the demo. The architecture/product
+review separates shipped workflows, tested capabilities, proposed directions
+and unverified code-review risks. It explains that client transport is a
+replaceable Wave seam, XMPP is provider control/discovery, and HTTPS carries
+provider data under one immutable home authority. Groupware embedding is
+promising but the public shell currently exports a whole MainWindow, not a
+supported reusable conversation widget. Recommendations do not amend the
+roadmap or silently authorize new model changes.
+
+Current code suggests separate follow-ups for formatted-body click handling
+and recoverable text after asynchronous root-contribution refusal; neither
+is claimed as a reproduced failure. The report reuses T-909's scoped behavioral
+evidence without calling a documentation review a new product gate. Qt and
+Matrix primary documentation support the external comparisons. Older core
+README and WaveTransport comments still predicted XmppTransport and a future
+CRDT; these were reconciled with accepted ADR 0019 and delivered Stage 4.

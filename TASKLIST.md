@@ -1027,3 +1027,15 @@ reclamation or offline outgoing queue is claimed by this gate.
   drop without logging Bob out (protocol §9.4); unauthorized refusals remain.
   Shell 186/186, full required dev CTest 25/25 (108.61 s), dev/release builds pass.
   See the [plan](docs/plans/2026-10-13-t909-document-gestures.md).
+
+- [x] **T-910 — Assess the delivered architecture and product gaps.** **Done 2026-10-13.**
+  Produce a source-backed report covering actual capabilities, transport and
+  identity boundaries, federation, groupware embedding, limitations and
+  prioritized next steps; reconcile stale seam descriptions.
+  *Done when:* the report distinguishes shipped UX, tested APIs, code-review
+  risks and proposals, links its evidence, and is committed and pushed.
+  *Evidence:* [source-backed review](docs/ARCHITECTURE-AND-PRODUCT-REVIEW.md)
+  covers all requested directions, distinguishes verified behavior from two
+  code-review follow-ups, and cites binding contracts and primary external
+  documentation; local document links and `git diff --check` pass. No runtime
+  behavior changed; T-909 remains the last behavioral baseline.

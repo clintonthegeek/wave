@@ -6,6 +6,9 @@ Wave's interaction model: a named shared object whose paragraphs, replies,
 participants and embedded data change together. It does not implement Google's
 original Wave protocol, import its server, or reproduce its browser UI.
 
+For a deeper assessment of transport flexibility, federation, embedding and
+next priorities, read the [architecture and product review](ARCHITECTURE-AND-PRODUCT-REVIEW.md).
+
 Start with the [local demo](DEMO.md). It supplies the infrastructure that the
 ordinary executables expect an operator to configure.
 

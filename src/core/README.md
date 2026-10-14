@@ -1,8 +1,7 @@
 # wavecore — the six seams
 
 This directory is the only thing the conversation model is allowed to be built
-against. It contains the protocol's vocabulary, six interfaces, and trivial
-implementation of each.
+against. It contains the protocol's vocabulary, six interfaces, and implementation-independent value contracts.
 
 ## The rule
 
@@ -21,14 +20,19 @@ interfaces cost almost nothing now and a rewrite later.
 
 ## The six
 
-| Header | The seam | Implements now | Next |
-|---|---|---|---|
-| `wave/WaveTransport.h` | operations and events in and out of the authoritative host | `LocalTransport` (Wave::Store) | `WebSocketTransport` (T-202), `XmppTransport` (T-705) |
-| `wave/Document.h` | block content and positions within a block | `WholeDocumentDocument` | CRDT-backed (T-401) |
-| `wave/FederationAdapter.h` | invalidation notices between providers | `LocalFederationAdapter` | XMPP (T-706) |
-| `wave/ConversationSource.h` | what the GUI reads: the wave list, one open conversation, read state, and change notices (T-101, ADR 0007) | `StoreConversationSource` (Wave::Store) | a snapshot-backed source at stage 5 |
-| `wave/AttachmentTransfer.h` | asynchronous bounded attachment upload/download under the authenticated conversation ACL (T-801, ADR 0021) | `LocalAttachmentTransfer` | `WebSocketTransport` |
-| `wave/ConversationSearch.h` | actor-scoped current and historical search queries (T-802, ADR 0022) | `EventSearchIndex` (Wave::Store) | `WebSocketTransport` |
+| Header | The seam | Current implementations |
+|---|---|---|
+| `wave/WaveTransport.h` | operations/events and drafts between client and authoritative host | `LocalTransport`, `WebSocketTransport`, durable `QueuedWaveTransport` decorator |
+| `wave/Document.h` | block content and identities within a block | adopted `CollabTextDocument` adapter; retained whole-body readers |
+| `wave/FederationAdapter.h` | invalidation notices between providers | `LocalFederationAdapter`, provider XMPP implementation |
+| `wave/ConversationSource.h` | conversation views, list, local read state and change notices | `StoreConversationSource` over verified projections/cache |
+| `wave/AttachmentTransfer.h` | bounded asynchronous authorized immutable-byte transfer | `LocalAttachmentTransfer`, `WebSocketTransport` |
+| `wave/ConversationSearch.h` | actor-scoped current/historical search queries | `EventSearchIndex`, `WebSocketTransport` |
+
+Provider history and forwarded writes use the separate mutually authenticated
+HTTPS service. XMPP supplies discovery and control notices; it is not a client
+`XmppTransport`. [ADR 0019](../../docs/adr/0019-provider-authority-and-xmpp-data-boundary.md)
+supersedes that earlier proposed implementation.
 
 `ConversationFilter.h` sits beside the read side rather than being a seam: it is
 the navigation filter rule, it takes and returns `ConversationSummary`, and it
@@ -59,7 +63,7 @@ must not. Read those before adding a method.
   factories, neither of them "make me one" (§1.2).
 - **`body_format` is a closed registry.** There is no way to name a format the
   spec does not define (§4.5.3).
-- **The five headers do not include each other.** `tst_seam_independence` fails
+- **The six seam headers do not include each other.** `tst_seam_independence` fails
   the required test suite if one of them ever does; they share `Types.h`,
   `Position.h`, `Operation.h` and `Refusal.h`, which are vocabulary and carry no
   behaviour. An implementation may include the interface it implements, and the
@@ -98,17 +102,18 @@ socket even by accident.
 
 ## Evolution and local limits
 
-ADR 0006 resolves the order ownership mismatch: Document is content-only; the
-manifest/projection owns ordering. The current seam has no incremental edit/delta
-API. Stage-4 T-406 must specify neutral capabilities, delta replay, compatibility
-replacement and fallback reading before an engine is integrated. Unknown position
-tokens remain intact and resolve as Stale; a version prefix does not prove that
-engine encodings survive an upgrade. A token this adapter understands, whose
-anchor node is gone, resolves as Detached and renders on the block. It is not
-rewritten to null (ADR 0009).
+Document is content-only; the manifest/projection owns order (ADR 0006).
+Stage 4 delivered neutral document updates, durable producer identities,
+identity-based positions and the CollabText adapter. Unknown position tokens
+remain intact and resolve as Stale; an understood identity whose referent is
+lost resolves as Detached onto its block (ADR 0009). Engine substitution must
+preserve accepted history, update and position reader contracts.
 
-LocalTransport currently submits synchronously to SQLite. Optimistic rendering
-and asynchronous network delivery are still stage-2 work. Submission ids are
-UUIDs, persisted unchanged for retry; final batch results are retained separately
-from canonical events. Reconciliation never rolls back a host failure or applies
-a conflicting inverse automatically.
+The writer supplies immediate local intent. The local authority can settle
+synchronously; the hosted path is asynchronous. The durable transport decorator
+persists exact immutable batches and catches up verified history before retry.
+Canonical acceptance remains the home's responsibility. Reconciliation never
+invents a host receipt or applies a conflicting inverse automatically.
+
+See [the architecture/product review](../../docs/ARCHITECTURE-AND-PRODUCT-REVIEW.md)
+for shipped UX versus API capabilities and current deployment limitations.

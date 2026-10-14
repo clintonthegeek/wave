@@ -71,7 +71,9 @@ struct DraftPreview
 ///
 /// Implementations: `LocalTransport` (stage 1, arrives with T-006 because a
 /// local transport is defined by the store it commits to), `WebSocketTransport`
-/// (stage 2, T-202), `XmppTransport` (stage 7, T-705). ADR 0002's whole point.
+/// (stage 2, T-202), with durable queueing below the seam. ADR 0019 keeps
+/// provider XMPP discovery/notices separate from client transport and from the
+/// mutually authenticated HTTPS provider history/write service.
 ///
 /// ## What may appear behind this interface
 ///
