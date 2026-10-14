@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. T-1000 fixed formatted-paragraph clicks while preserving drag selection and link behavior; real-provider gesture coverage, 25/25 required tests and dev/release builds pass. Next is T-1001, rejected-contribution recovery, under the [product-completion execution plan](plans/2026-10-13-product-completion.md); later stages still require their recorded user/operator gates.
+Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. T-1001 is in progress: late root rejection now restores its text, and focused root/reply regressions pass. Durable recovery after restart needs a shell-safe local recovery seam/schema; the proposed boundary and migration are in the [task plan](plans/2026-10-13-t1001-rejected-contribution-recovery.md) pending the user's choice.
 
 
 ## Boundaries that govern the next work

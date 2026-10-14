@@ -665,6 +665,7 @@ void ConversationPane::onSubmissionResolved(const ConversationId &conversation, 
     // copy this function declined to drop. Found by the stage-2 gate.
     const QString key = conversation.value;
     const bool hadContribution = m_pending.contains(key) && !m_pending.value(key).isEmpty();
+    const QList<PendingContribution> contributions = m_pending.value(key);
     const QList<PendingReply> replies = m_pendingReplies.value(key);
     const bool hadEdit = m_pendingEdits.contains(key);
 
@@ -707,10 +708,13 @@ void ConversationPane::onSubmissionResolved(const ConversationId &conversation, 
         m_replyingTo = replies.first().anchor;
     }
 
-    // A refused contribution is not put back into the composer. The field was cleared
-    // when it was sent, and the text now lives only in the optimistic copy this
-    // function just withdrew. A refused *reply* is the case restored above, because
-    // it still knows its anchor.
+    // A root contribution has no anchor-specific editor to reopen. Put its authored
+    // text back in the composer after withdrawing the optimistic copy; the user must
+    // choose whether to edit, retry or discard it. The durable local recovery surface
+    // is a separate concern: ADR 0017 keeps queue records below the shell boundary.
+    if (contributions.size() == 1)
+        m_composer->restoreText(contributions.first().body);
+
     m_composer->reportError(reason);
 }
 

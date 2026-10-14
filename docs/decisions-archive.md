@@ -3524,3 +3524,20 @@ limited to hand-built render data. The user's demo owns `::1:5269`, so the full
 CTest pass rerouted only test-process calls to 45269 with the existing local
 socket shim; it left the demo untouched. Native capture, 188 shell assertions,
 25 CTest targets and dev/release builds pass.
+
+## 2026-10-13 — T-1001: separate immediate recovery from durable recovery UI
+
+The late asynchronous root-rejection path reproduced in code: after withdrawing
+the optimistic copy, the pane had no remaining user-visible text. The pane now
+restores a single rejected root contribution into the composer, following the
+existing user-controlled retry path; focused shell regressions pass for late
+root and reply refusal/rejection behavior. Queue persistence failure already
+returns a non-retryable visible failure and never submits the uncommitted batch.
+
+Restart recovery is not expressible through an existing shell API. ADR 0016
+requires terminal user content to remain locally recoverable; ADR 0017 forbids
+exposing the stored outgoing queue to the GUI. The task plan proposes a
+transport-neutral, actor-scoped local recovery seam and a versioned `local.db`
+migration that preserves the existing cursor, producer, undo and queue records.
+That schema/interface decision remains open for the user before implementation;
+T-1001 stays in progress.

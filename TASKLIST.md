@@ -1099,7 +1099,7 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   *Escalate:* only if click-versus-selection needs a product choice; prepare two
   working gesture examples and state the conflict before asking the user.
 
-- [ ] **T-1001 — Recover rejected and unsaved contributions.**
+- [~] **T-1001 — Recover rejected and unsaved contributions.**
   *Requires:* T-1000. *Read:* ADR 0016, `ConversationPane::onSubmissionFailed`,
   queue settlement and reply/edit recovery.
   Drive an asynchronous rejected/refused root contribution, queue-persistence
@@ -1111,6 +1111,7 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   0016 requires it; accepted history contains neither duplicates nor lost intent.
   *Escalate:* if recovery cannot be expressed by the current local conflict schema,
   write the proposed local-storage change and migration before implementation.
+  *Plan:* [rejected contribution recovery](docs/plans/2026-10-13-t1001-rejected-contribution-recovery.md).
 
 - [ ] **T-1002 — Prove typed content survives ordinary editing.**
   *Requires:* T-1001. *Read:* Stage-4 formatting plan, Document/BlockBody,

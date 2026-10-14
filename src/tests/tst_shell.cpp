@@ -1384,6 +1384,7 @@ void TestShell::aLateRefusalWithdrawsThePendingBlock()
     QVERIFY2(window.conversationPane()->body()->blockCount() == 1,
              qPrintable(QStringLiteral("after a late refusal the body shows %1 blocks; the pending one was not withdrawn")
                             .arg(window.conversationPane()->body()->blockCount())));
+    QCOMPARE(window.conversationPane()->composer()->text(), QStringLiteral("in flight"));
     QVERIFY2(!window.conversationPane()->composer()->errorText().isEmpty(),
              "a late refusal was withdrawn silently, so the user was never told their contribution did not land");
 }
