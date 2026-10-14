@@ -3929,3 +3929,20 @@ event text do not enter logs. The runbook maps connection, auth, queue, storage
 and recovery symptoms to safe checks and actions; it does not tell operators to
 edit or clear database rows. Dev and Release builds pass and full CTest passes
 27/27. T-1105 is next; no retry, retention or protocol-limit policy changed.
+
+## 2026-10-14 — T-1105: record the selected pilot target and measurable blockers
+
+The user selected a target of 25 users, 1,000 conversations, 1,000 text events
+per conversation, and 1,000 × 10 MiB attachments. The harness default of 128
+bytes per text event is only a provisional assumption because the preset did
+not specify text size. The user is unsure of latency and restore thresholds;
+we leave those values unset and do not infer a support envelope from smaller
+synthetic samples.
+
+At selection time the workspace volume had 15,829,893,120 bytes free. The local
+probe conservatively estimates 19,408,969,728 bytes including reserve and
+refuses before creating data. The WSS probe's 50,000 history/user-unit and 512
+MiB attachment bounds are also below target, and its additional participants
+are not authenticated sessions. We preserve the target unchanged and keep
+T-1105 open until the full workload can be run with 25 authenticated clients
+on adequate scratch storage and the user supplies acceptable limits.

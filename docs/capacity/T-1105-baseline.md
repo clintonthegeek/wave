@@ -77,8 +77,28 @@ history cache was empty, and the two clients shared one process. The local
 transport timings do not represent WSS. The WSS run is not a remote-network,
 independent-user, outage/restore or fresh-operator test. The profiler runs use
 gprof instrumentation and are not latency runs. The 5-member shape
-has only two authenticated users. No pilot scale or acceptance thresholds have
-been selected, so these numbers do not establish a support promise.
+has only two authenticated users. These numbers do not establish a support
+promise.
+
+## Selected pilot target and current gate
+
+The user selected 25 users, 1,000 conversations, 1,000 text events per
+conversation and 1,000 attachments of 10 MiB each. The selection did not
+specify text body size; 128 bytes is provisionally assumed to match the probe
+preset. The user is unsure of acceptable p95 edit, live-update and catch-up
+latencies and maximum restore time, so this report sets no thresholds.
+
+The local probe estimates 19,408,969,728 bytes for this workload with its
+safety reserve. The workspace volume had 15,829,893,120 bytes free. The exact
+local command in offscreen mode exited 2 at its preflight check before writing
+workload data. `/tmp` is a nearly full tmpfs, and no alternate volume is
+available. The WSS probe also rejects this shape: its limits are 50,000
+history/user units and 512 MiB of attachment payload. Its `--users` option adds
+membership records; it does not create authenticated client sessions beyond
+Alice and Bob. The selected target is therefore unmeasured and no support
+envelope is claimed. Run it on a volume with adequate free space after extending
+the WSS harness to exercise 25 authenticated sessions, then compare results
+with user-approved limits.
 
 Reproduce after building both presets with `-j 10`:
 

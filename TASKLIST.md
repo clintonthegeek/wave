@@ -1474,10 +1474,20 @@ boundaries.
   *Done when:* before/after measurements and correctness tests support any change;
   a documented supported envelope fits the user's pilot workload. If no bottleneck
   appears, publish limits and evidence without speculative rewrites.
-  *Escalate:* missing target workload, history compaction, receipt deletion, blob
+  *Escalate:* history compaction, receipt deletion, blob
   erasure or CRDT reclamation needs explicit planning; do not invent thresholds
   or delete retained history to improve benchmarks.
-  *In-progress evidence (2026-10-14):* reproducible local-store/shell and
+  *In-progress evidence (2026-10-14):* the user selected a target of 25 users,
+  1,000 conversations, 1,000 text events per conversation, and 1,000 attachments
+  of 10 MiB each. Body size is provisionally 128 bytes, matching the probe
+  preset. They are unsure of latency/restore acceptance limits, so none are
+  invented. The local probe estimates 19,408,969,728 bytes including its safety
+  reserve versus 15,829,893,120 bytes free; it safely refuses before writing.
+  The WSS probe caps history at 50,000 conversation-event/user units and blobs
+  at 512 MiB total; extra users are membership records, not authenticated
+  sessions. The selected end-to-end target remains unmeasured and T-1105 stays
+  open pending adequate scratch storage, a WSS harness for 25 authenticated
+  clients, and accepted performance limits. Reproducible local-store/shell and
   authenticated loopback-WSS probes are available under `src/tools/` and
   `scripts/t1105-network.py`; raw Release runs and their limits are in
   [`docs/capacity/T-1105-baseline.md`](docs/capacity/T-1105-baseline.md).
@@ -1487,8 +1497,8 @@ boundaries.
   uninstrumented local runs show append timings overlapping the previous range;
   two matched WSS runs verify all 72 seeded plus 20 live events, with small
   loopback latency samples that do not establish a capacity promise. Dev/Release
-  builds and full CTest pass 27/27. The user still needs to select pilot scale
-  and acceptable limits before this task can close.
+  builds and full CTest pass 27/27. Pilot scale is selected, but acceptable
+  limits remain undecided and this host cannot exercise the selected scale.
 
 - [ ] **T-1106 — Run a fresh-operator pilot and restore gate.**
   *Requires:* T-1100–T-1105. Prepare the exact installation/backup/restore script and
