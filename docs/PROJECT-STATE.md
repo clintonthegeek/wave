@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. The user completed the Stage-9 walkthrough and T-1010/T-1011 now address caret retention, narrow layout, private-reply discovery and rejected-queue recovery visibility. Automated verification is in progress; Stage 9 remains open for the user's focused retest of those repaired flows.
+Stages 0–9 passed; the user retested and accepted the T-1010/T-1011 repairs at 1080×1920. A private child still lacks a clear visible parent relationship cue; this is queued for Stage-12 UX planning under T-1301. T-1100 is next: define the single-provider pilot operating and data contract.
 
 
 ## Boundaries that govern the next work

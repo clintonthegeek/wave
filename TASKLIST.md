@@ -1267,7 +1267,7 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   Dev/release builds and loopback-enabled CTest 26/26 pass. Capture environment
   and limitations are recorded in the plan; no full accessibility audit claimed.
 
-- [~] **T-1009 — Run the Stage-9 user workflow gate.**
+- [x] **T-1009 — Run the Stage-9 user workflow gate.**
   *Requires:* T-1000–T-1008. *Read:* plan §Stage 9 gate.
   Prepare an isolated fresh-account walkthrough, builds, real-window automation,
   screenshots and a user test script; then ask the user to try the completed flow.
@@ -1297,9 +1297,13 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   attachment; the privacy step was not completed. The gate stays open while
   T-1010 and T-1011 repair the reported blockers and the user reruns the affected
   checks. Live-edit attribution and the broader canvas/checklist-authoring
-  direction are later discussion topics, not defects.
+  direction are later discussion topics. On 2026-10-14 the user retested the
+  repairs and passed the workflow. Accepted UX limitation: a private child is
+  not visually marked as belonging to its parent except for the parent’s
+  indicator that opens it; add clearer parent/child context to T-1301. This does
+  not block the Stage-9 gate.
 
-- [~] **T-1010 — Keep paragraph editing usable during updates and at narrow sizes.**
+- [x] **T-1010 — Keep paragraph editing usable during updates and at narrow sizes.**
   *Requires:* T-1009 user evidence. *Read:* T-1008 plan and
   `ConversationBody::renderThreads`/`ConversationPane::renderBody`.
   Preserve the focused text editor, insertion caret and typing focus when
@@ -1324,9 +1328,10 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   [`actions-wide`](docs/images/t1010/t1010-actions-wide.png),
   [`portrait edit`](docs/images/t1010/t1010-portrait-edit.png), and
   [`narrow edit`](docs/images/t1010/t1010-narrow-edit.png). Dev CTest passes
-  26/26 with loopback enabled; release configure/build passes. User retest remains.
+  26/26 with loopback enabled; release configure/build passes. User retest at
+  1080×1920 passed.
 
-- [~] **T-1011 — Make private replies and blocked local work discoverable.**
+- [x] **T-1011 — Make private replies and blocked local work discoverable.**
   *Requires:* T-1009 user evidence. *Read:* ADR 0027, T-1001 plan and the
   T-1006 private-reply dialog.
   Give root paragraphs a plainly named private-reply action and make unresolved
@@ -1345,7 +1350,9 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   action opens the actor-scoped recovery dialog; the restart/recovery regression
   proves discarding a predecessor retains dependants for explicit recovery.
   Dev CTest passes 26/26 with loopback enabled; release configure/build passes.
-  User retest remains.
+  The user passed private-reply creation and recovery. The missing visible
+  parent/child relationship cue is accepted for this gate and queued under
+  T-1301.
 
 ## Stage 10 — A supportable single-provider pilot
 
@@ -1511,7 +1518,8 @@ prerequisites. Do not implement every option or reopen rejected alternatives.
   *Requires:* T-1300. Use dogfood observations to compare formatting commands,
   selection-anchored replies, richer checklists, checklist insertion among existing
   paragraphs, simple inline widgets, the broader conversation-canvas redesign,
-  authorship/awareness during live edits, and one scoped agenda/summary robot.
+  a clear visible cue linking private children to their parent, authorship/
+  awareness during live edits, and one scoped agenda/summary robot.
   Separate existing-format UI from new typed schemas or external services.
   *Done when:* the user prioritizes concrete workflows, permissions and sample
   outputs, and the chosen work has replay/privacy/concurrency gates. Never add

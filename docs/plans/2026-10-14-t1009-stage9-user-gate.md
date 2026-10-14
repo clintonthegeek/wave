@@ -1,6 +1,6 @@
 # T-1009 — Stage-9 hands-on workflow gate
 
-**Status:** In progress · **Date:** 2026-10-14
+**Status:** Passed · **Date:** 2026-10-14
 **Governing:** T-1009 and Stage 9 in [ROADMAP](../../ROADMAP.md), the
 [Stage-9 execution gate](2026-10-13-product-completion.md#stage-9-gate),
 and the current [`DEMO.md`](../DEMO.md) operator guidance.
@@ -10,8 +10,8 @@ and the current [`DEMO.md`](../DEMO.md) operator guidance.
 Give the user a repeatable, empty single-provider setup with four newly created
 accounts and isolated client data roots. The user creates all conversations and
 content through the desktop UI. Gather their observations separately from
-existing automated and native-window evidence; keep this task open until the
-user reports the result.
+existing automated and native-window evidence; close only after the user reports
+the result and any blocking defects are repaired and retested.
 
 ## Prepared environment
 
@@ -108,10 +108,17 @@ not reported. Preserve this evidence separately from agent tests:
   indication during live edits is explicitly an open product question, not yet a
   bug report.
 
-T-1010 and T-1011 capture the actionable defects. Keep T-1009 open until those
-repairs are tested and the user completes focused retests of editing, private
-reply creation and Bob's recovery path. Do not reset or modify the retained
-`/tmp/wave-stage9-rkad0c01` run; it is the user's review evidence.
+T-1010 and T-1011 capture the actionable defects. Do not reset or modify the
+retained `/tmp/wave-stage9-rkad0c01` run; it is the user's review evidence.
+
+## User retest — 2026-10-14
+
+The user reports that the repaired flows work and passes Stage 9. They add one
+accepted limitation: a private reply has no visible indication of its parent
+relationship except that clicking the indicator in the parent opens the child.
+This is a discoverability/canvas improvement for T-1301, not a gate blocker.
+The earlier checklist and attachment evidence gaps remain historical details of
+the initial walkthrough; the user considers the overall demo a pass.
 
 ## Escalation boundary
 

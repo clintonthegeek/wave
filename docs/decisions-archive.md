@@ -3758,3 +3758,13 @@ four dependent pending batches. This distinguished blocked local work from
 missing canonical events. Shell and multi-client tests cover the repairs; dev
 CTest 26/26 and release configure/build pass. Both tasks and the Stage-9 gate
 remain open for the user's focused native retest.
+
+## 2026-10-14 — T-1009: user passes the repaired Stage-9 workflow
+
+The user retested the demo after the T-1010/T-1011 fixes and reports that
+everything works. Stage 9 and both repair tasks are complete. Record the
+remaining private-thread discoverability gap as an accepted UX limitation: a
+child is not visibly identified as belonging to its parent except for the
+indicator in the parent that opens it. Queue a clearer relationship cue for
+T-1301's future conversation-canvas planning; it does not block the completed
+gate. T-1100 is next.
