@@ -1246,7 +1246,7 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   providers needs a separate contract; no silent credential-store choice.
   *Plan:* [`docs/plans/2026-10-14-t1007-account-profiles.md`](docs/plans/2026-10-14-t1007-account-profiles.md).
 
-- [ ] **T-1008 — Complete keyboard, selection and layout access.**
+- [x] **T-1008 — Complete keyboard, selection and layout access.** **Done 2026-10-14.**
   *Requires:* T-1007. *Read:* shell UI, T-909 and ONBOARDING traps.
   Make actions reachable through focus/keyboard, give meaningful accessible names,
   preserve a usable copy/select gesture, and repair narrow/high-DPI/long-paragraph
@@ -1258,6 +1258,14 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   object-name or label tests alone.
   *Escalate:* if a gesture choice remains ambiguous after working prototypes,
   prepare the alternatives for the Stage-9 user session.
+  *Plan:* [`docs/plans/2026-10-14-t1008-keyboard-selection-layout.md`](docs/plans/2026-10-14-t1008-keyboard-selection-layout.md).
+  *Evidence:* Enter edits a focused paragraph; Tab reveals and traverses its
+  actions; the stable block regains focus after a source refresh. Existing
+  formatted text selection/link, paragraph click/hover and remote deletion
+  regressions pass. Native XCB captures at 760×700 and 1440×900 logical sizes
+  and Qt scale 1.5 were inspected; the action row reflows to fit narrow panes.
+  Dev/release builds and loopback-enabled CTest 26/26 pass. Capture environment
+  and limitations are recorded in the plan; no full accessibility audit claimed.
 
 - [ ] **T-1009 — Run the Stage-9 user workflow gate.**
   *Requires:* T-1000–T-1008. *Read:* plan §Stage 9 gate.

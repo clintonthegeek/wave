@@ -714,6 +714,7 @@ private Q_SLOTS:
     void blockRowsAreAsTallAsTheirTextAndNoTaller();
     void anIndentedRowIsNotTallerThanItsText();
     void rowChromeStaysHiddenUntilTheRowIsRevealed();
+    void paragraphActionsAreKeyboardReachableAndRestoreFocusByIdentity();
     void consecutiveParagraphsByTheSameAuthorShareOneGutter();
     void aReplyBetweenParagraphsNamesTheAuthorAgain();
     void insertBelowPlacesTheParagraphAfterThatBlock();
@@ -3817,6 +3818,85 @@ void TestShell::rowChromeStaysHiddenUntilTheRowIsRevealed()
                  && body->insertButtonFor(block)->isVisible()
                  && body->deleteButtonFor(block)->isVisible(),
              "revealing a row did not show Reply, Insert below, and Delete together");
+}
+
+void TestShell::paragraphActionsAreKeyboardReachableAndRestoreFocusByIdentity()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Roadmap"), {QStringLiteral("clinton@waves.local")}, Seq{9}, false),
+    });
+    shell.source.setContent(id, {QStringLiteral(
+        "keyboard paragraph: the shared document remains readable while it wraps across a narrow pane, "
+        "and paragraph actions stay on their own row below the text so they cannot squeeze the reading "
+        "column. This sample is deliberately long enough to exercise wrapping at a smaller window size.")});
+    window->openConversationIn(ConversationId{id});
+    window->show();
+    QCoreApplication::processEvents();
+
+    ConversationBody *body = window->conversationPane()->body();
+    const BlockId block{QStringLiteral("00000000-4000-4000-8000-000000000000")};
+    QWidget *row = body->findChild<QWidget *>(QStringLiteral("blockRow"));
+    QVERIFY2(row, "the paragraph must be represented by a focusable sibling row");
+    QVERIFY2(row->focusPolicy() != Qt::NoFocus,
+             "keyboard users need a tab stop on each live paragraph");
+    QVERIFY2(row->accessibleName().contains(QStringLiteral("keyboard paragraph")),
+             "the paragraph focus target needs a meaningful accessible name");
+
+    window->activateWindow();
+    window->raise();
+    QTRY_VERIFY2(window->isActiveWindow(),
+                 "the shown test window must be active before native keyboard focus is exercised");
+    row->setFocus(Qt::TabFocusReason);
+    QTRY_COMPARE(QApplication::focusWidget(), row);
+    QTRY_VERIFY(body->replyButtonFor(block)->isVisible());
+    QVERIFY2(body->replyButtonFor(block)->focusPolicy() != Qt::NoFocus,
+             "revealed paragraph actions must participate in keyboard focus traversal");
+    QVERIFY2(!body->replyButtonFor(block)->accessibleName().isEmpty(),
+             "the Reply action needs a spoken name independent of its visual label");
+
+    const QString captureDir = qEnvironmentVariable("WAVE_T1008_CAPTURE_DIR");
+    if (!captureDir.isEmpty()) {
+        QVERIFY2(QDir().mkpath(captureDir), "the requested capture directory could not be created");
+        window->resize(760, 700);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(window->width() >= 700);
+        auto *captureText = body->findChild<QLabel *>(QStringLiteral("blockBody"));
+        auto *captureActions = body->findChild<QWidget *>(QStringLiteral("blockActions"));
+        QVERIFY2(captureText && captureActions,
+                 "the narrow capture requires both paragraph text and its action row");
+        QTRY_VERIFY2(captureActions->mapTo(body, QPoint()).y()
+                         >= captureText->mapTo(body, QPoint()).y() + captureText->height(),
+                     "at narrow width, paragraph controls must remain below the complete wrapped text");
+        QVERIFY2(window->grab().save(QDir(captureDir).filePath(QStringLiteral("t1008-narrow.png"))),
+                 "the narrow native window capture could not be saved");
+        window->resize(1440, 900);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY2(captureActions->mapTo(body, QPoint()).y()
+                         >= captureText->mapTo(body, QPoint()).y() + captureText->height(),
+                     "at wide width, paragraph controls must remain below the complete text");
+        QVERIFY2(window->grab().save(QDir(captureDir).filePath(QStringLiteral("t1008-wide.png"))),
+                 "the wide native window capture could not be saved");
+    }
+
+    QTest::keyClick(row, Qt::Key_Tab);
+    QTRY_VERIFY(QApplication::focusWidget()
+                    && QApplication::focusWidget()->objectName() == QStringLiteral("createPrivateReplyButton"));
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+    QCOMPARE(QApplication::focusWidget() ? QApplication::focusWidget()->objectName() : QString(),
+             QStringLiteral("blockDeleteButton"));
+    row->setFocus(Qt::TabFocusReason);
+    QTRY_COMPARE(QApplication::focusWidget(), row);
+    QPointer<QWidget> oldRow = row;
+    shell.source.announceContentChange(id);
+    QTRY_VERIFY(oldRow.isNull());
+    QTRY_VERIFY(QApplication::focusWidget()
+                    && QApplication::focusWidget()->objectName() == QStringLiteral("blockRow"));
+    QCOMPARE(QApplication::focusWidget()->property("blockId").toString(), block.value);
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+    QTRY_VERIFY(body->editingBlock().has_value() && *body->editingBlock() == block);
 }
 
 namespace

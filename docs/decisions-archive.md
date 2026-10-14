@@ -11,6 +11,22 @@ what was superseded.
 
 ---
 
+## 2026-10-14 — T-1008: keyboard actions and responsive paragraph controls
+
+Hover is useful as a pointer shortcut, but cannot be the only way to reach a
+paragraph action. A live paragraph is now a tab stop: Enter edits it, focus shows
+its controls, and Tab traverses them. A remote rebuild restores focus by stable
+block id. The paragraph and actions remain flat siblings; the action row reflows
+from three columns to two or one as width requires, keeping labels below the
+complete wrapped text. This avoids coupling the document reading width to its
+controls, including under Qt scale factor 1.5.
+
+Native XCB captures at narrow/wide sizes and 1×/1.5× were visually inspected;
+the full loopback-enabled dev CTest suite passed 26/26 and both builds passed.
+The 1.5× screenshots exercise Qt scaling on a virtual display, not a physical
+high-DPI panel. The changes supply practical keyboard access evidence, not a
+formal accessibility audit. T-1009 remains the hands-on user gate for Stage 9.
+
 ## 2026-10-14 — T-1007 complete: account connection gate passes
 
 The account task's own completion criteria are satisfied: users can create an
