@@ -22,6 +22,7 @@
 #include "wave/shell/ShellWindow.h"
 
 #include "wave/ConversationWriter.h"
+#include "wave/AttachmentBlobStore.h"
 #include "wave/EventStore.h"
 #include "wave/LocalStore.h"
 #include "wave/LocalTransport.h"
@@ -29,6 +30,7 @@
 #include "wave/QueuedWaveTransport.h"
 #include "wave/StoreConversationRecovery.h"
 #include "wave/StoreConversationSource.h"
+#include "wave/WholeDocumentDocument.h"
 
 #include "ConversationBody.h"
 #include "ConversationComposer.h"
@@ -664,6 +666,7 @@ private Q_SLOTS:
 
 // --- editing a block, T-105 ---
     void clickingABlockOpensAnEditorOnIt();
+    void refusingTypedBodyEditRetainsDraftAndOriginalContent();
     void clickingAFormattedBlockOpensAnEditorOnIt();
     void formattedTextCanBeSelectedAndAPlainLinkClickDoesNotEdit();
     void theEditorStartsWithTheBlocksOwnText();
@@ -2230,6 +2233,186 @@ void TestShell::clickingABlockOpensAnEditorOnIt()
     QCOMPARE(editor->toPlainText(), QStringLiteral("edited via the real text label"));
     QTest::keyClick(editor, Qt::Key_Escape);
     QVERIFY2(!body->editingBlock(), "Escape must close the real clicked editor");
+}
+
+void TestShell::refusingTypedBodyEditRetainsDraftAndOriginalContent()
+{
+    QTemporaryDir directory;
+    QVERIFY2(directory.isValid(), "temporary typed-content data directory must be available");
+    const Actor actor{QStringLiteral("alice@example.net")};
+    EventStore store(QDir(directory.path()).filePath(QStringLiteral("wave.db")));
+    store.setDocumentFactory([](const ConversationId &) {
+        return std::make_unique<WholeDocumentDocument>();
+    });
+    const auto storeFailure = store.open();
+    QVERIFY2(!storeFailure, storeFailure ? qPrintable(storeFailure->reason)
+                                         : "canonical event store must open");
+    LocalStore local(directory.path());
+    const auto localFailure = local.open();
+    QVERIFY2(!localFailure, localFailure ? qPrintable(localFailure->reason)
+                                         : "local actor state must open");
+    LogCache cache(store);
+    LocalTransport transport(store, &cache);
+    transport.setActor(actor);
+    cache.setSource(&transport);
+    AttachmentBlobStore attachments(QDir(directory.path()).filePath(QStringLiteral("attachments")));
+    QVERIFY2(!attachments.open(), "typed attachment storage must open");
+    transport.setAttachmentBlobStore(&attachments);
+
+    ConversationWriter writer(&transport);
+    writer.setActor(actor);
+    writer.setTextUpdateFactory([&cache](const ConversationId &conversation, const BlockId &block,
+                                         Revision revision, const QString &body) {
+        return cache.createTextReplacementUpdate(conversation, block, revision, body);
+    });
+    StoreConversationSource source(store, &cache, &transport, local);
+    source.setActor(actor);
+    MainWindow window(&source, &writer);
+    window.setLocalActor(actor);
+
+    const auto conversation = writer.createConversation(Host{QStringLiteral("example.net")},
+                                                         QStringLiteral("Typed content"));
+    QVERIFY2(conversation.has_value(), qPrintable(writer.lastError()));
+    cache.watch(*conversation);
+
+    const QByteArray attachmentBytes("typed attachment fixture");
+    const auto reference = AttachmentReference::fromBytes(QStringLiteral("text/plain"),
+                                                           QStringLiteral("fixture.txt"),
+                                                           attachmentBytes);
+    QVERIFY2(reference.has_value(), "attachment bytes must produce canonical metadata");
+    QVERIFY2(!attachments.stage(*reference, attachmentBytes),
+             "the accepted typed body must reference verified staged bytes");
+    ChecklistData checklist;
+    checklist.label = QStringLiteral("Tasks");
+    checklist.items.append(ChecklistItem{QStringLiteral("00000000000000000000000000000001"),
+                                         QStringLiteral("review"), false});
+    TypedNode before;
+    before.kind = TypedNodeKind::Text;
+    before.text = QStringLiteral("before ");
+    TypedNode attachment;
+    attachment.kind = TypedNodeKind::Attachment;
+    attachment.attachment = *reference;
+    TypedNode middle;
+    middle.kind = TypedNodeKind::Text;
+    middle.text = QStringLiteral(" between ");
+    TypedNode checklistNode;
+    checklistNode.kind = TypedNodeKind::Checklist;
+    checklistNode.checklist = checklist;
+    TypedNode after;
+    after.kind = TypedNodeKind::Text;
+    after.text = QStringLiteral(" after");
+    const BlockBody structured = BlockBody::fromNodes(
+        BodyFormat::waveBlocksJson(), {before, attachment, middle, checklistNode, after});
+    const QString structuredCanonical = structured.canonicalBody();
+    const BlockId structuredBlock{QStringLiteral("00000000-4000-4000-8000-000000000101")};
+
+    InsertBlock insertStructured;
+    insertStructured.block = structuredBlock;
+    insertStructured.parentThread = ThreadId{QStringLiteral("root")};
+    insertStructured.positionIntent = InsertIntent::end();
+    insertStructured.body = structuredCanonical;
+    insertStructured.bodyFormat = BodyFormat::waveBlocksJson();
+    QList<OperationOutcome> outcomes;
+    const auto outcomeConnection = connect(&transport, &WaveTransport::batchResolved, &window,
+        [&outcomes](const ConversationId &, const QString &, const QList<OperationOutcome> &resolved) {
+            outcomes = resolved;
+        });
+    transport.submit(OperationBatch::create(*conversation, {Operation{insertStructured}}));
+    QVERIFY2(outcomes.size() == 1 && std::holds_alternative<Applied>(outcomes.first()),
+             outcomes.size() == 1 && std::holds_alternative<Rejected>(outcomes.first())
+                 ? qPrintable(std::get<Rejected>(outcomes.first()).detail)
+                 : "the real host must accept the structured typed block");
+    disconnect(outcomeConnection);
+    cache.catchUp();
+
+    const auto plainBlock = writer.appendToRoot(*conversation, QStringLiteral("ordinary text"));
+    QVERIFY2(plainBlock.has_value(), qPrintable(writer.lastError()));
+    cache.catchUp();
+    const auto plainView = source.conversation(*conversation);
+    QVERIFY2(plainView.has_value(), "the plain-text fallback control must be readable from the source");
+    std::optional<Revision> plainRevision;
+    for (const ThreadSummary &thread : plainView->threads)
+        for (const BlockSummary &block : thread.blocks)
+            if (block.id == *plainBlock)
+                plainRevision = block.revision;
+    QVERIFY2(plainRevision.has_value(), "the plain-text fallback control must have a current revision");
+    QVERIFY2(writer.replaceBody(*conversation, *plainBlock, *plainRevision,
+                                QStringLiteral("ordinary text edited")),
+             qPrintable(writer.lastError()));
+    QVERIFY2(writer.submission() == ConversationWriter::Submission::Applied,
+             "a text-only unsupported delta must retain its safe whole-body fallback");
+    const QList<Event> afterPlainEdit = store.eventsAfter(*conversation, NoSeq);
+    const auto *plainReplacement = std::get_if<ReplaceBody>(&afterPlainEdit.last().operation);
+    QVERIFY2(plainReplacement && plainReplacement->body == QStringLiteral("ordinary text edited")
+                 && plainReplacement->bodyFormat == BodyFormat::textPlain(),
+             "only the plain-text control may submit the compatibility replacement");
+    cache.catchUp();
+
+    window.resize(1100, 700);
+    window.show();
+    QVERIFY2(QTest::qWaitForWindowExposed(&window), "the real typed-content window must be exposed");
+    window.openConversationIn(*conversation);
+    auto *pane = window.conversationPane();
+    auto *body = pane->body();
+    const auto findLabel = [body](const BlockId &block) -> QLabel * {
+        for (QLabel *label : body->findChildren<QLabel *>(QStringLiteral("blockBody"))) {
+            if (label->parentWidget()->property("blockId").toString() == block.value)
+                return label;
+        }
+        return nullptr;
+    };
+    QLabel *structuredLabel = findLabel(structuredBlock);
+    QVERIFY2(structuredLabel, "mixed text, attachment and checklist content must render in the real window");
+    const qsizetype acceptedEvents = store.eventsAfter(*conversation, NoSeq).size();
+    QTest::mouseClick(structuredLabel, Qt::LeftButton);
+    auto *editor = body->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
+    QVERIFY2(editor && editor->isVisible(), "clicking typed block text must open the normal in-place editor");
+    editor->selectAll();
+    const QString draft = QStringLiteral("edited around the attachment and checklist");
+    QTest::keyClicks(editor, draft);
+    QTest::keyClick(editor, Qt::Key_Return);
+    if (QGuiApplication::platformName() == QStringLiteral("xcb"))
+        QVERIFY2(window.grab().save(QStringLiteral("docs/images/typed-content-edit-guard.png")),
+                 "the shown native refusal and retained-draft capture must save");
+
+    QCOMPARE(store.eventsAfter(*conversation, NoSeq).size(), acceptedEvents);
+    QVERIFY2(pane->editingBlock() == structuredBlock,
+             "an unsafe whole-body edit must keep the same block editor open for recovery");
+    QCOMPARE(body->editingText(), draft);
+    QVERIFY2(pane->composer()->errorText().contains(QStringLiteral("typed"), Qt::CaseInsensitive)
+                 || pane->composer()->errorText().contains(QStringLiteral("preserv"), Qt::CaseInsensitive),
+             qPrintable(QStringLiteral("the refusal must explain why the content stayed unchanged: %1")
+                            .arg(pane->composer()->errorText())));
+    const auto structuredView = source.conversation(*conversation);
+    QVERIFY2(structuredView.has_value(), "the accepted typed conversation must remain readable");
+    const auto findSummary = [](const ConversationView &view, const BlockId &block) -> const BlockSummary * {
+        for (const ThreadSummary &thread : view.threads)
+            for (const BlockSummary &candidate : thread.blocks)
+                if (candidate.id == block)
+                    return &candidate;
+        return nullptr;
+    };
+    const BlockSummary *structuredSummary = findSummary(*structuredView, structuredBlock);
+    QVERIFY2(structuredSummary, "the typed block must remain in its original thread");
+    QVERIFY2(structuredSummary->attachments.size() == 1 && structuredSummary->checklist.has_value(),
+             "the typed attachment and checklist must both remain independently readable");
+    const QList<Event> canonicalHistory = store.eventsAfter(*conversation, NoSeq);
+    const auto originalTypedInsert = std::find_if(canonicalHistory.cbegin(), canonicalHistory.cend(),
+        [&structuredBlock](const Event &event) {
+            const auto *insert = std::get_if<InsertBlock>(&event.operation);
+            return insert && insert->block == structuredBlock;
+        });
+    QVERIFY2(originalTypedInsert != canonicalHistory.cend(),
+             "the host history must retain the original typed-body insertion");
+    const auto *originalTypedBody = std::get_if<InsertBlock>(&originalTypedInsert->operation);
+    QVERIFY2(originalTypedBody, "the preserved body must still be represented by its typed insertion");
+    QCOMPARE(originalTypedBody->bodyFormat, BodyFormat::waveBlocksJson());
+    QCOMPARE(originalTypedBody->body, structuredCanonical);
+    editor = body->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
+    QVERIFY2(editor && editor->isVisible(), "the restored draft must have a live editor widget for Escape");
+    QTest::keyClick(editor, Qt::Key_Escape);
+    QVERIFY2(!pane->editingBlock(), "Escape must clear only the retained local draft");
+
 }
 
 void TestShell::clickingAFormattedBlockOpensAnEditorOnIt()

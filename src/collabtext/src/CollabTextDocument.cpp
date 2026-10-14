@@ -559,7 +559,7 @@ DocumentUpdateResult CollabTextDocument::createTextUpdate(const BlockId &block,
     if (found.value()->typedBody)
         return {DocumentUpdateStatus::Unsupported, {}, QStringLiteral("typed non-text body does not accept text updates")};
     if (!m_writerIdentity)
-        return {DocumentUpdateStatus::Unsupported, {}, QStringLiteral("no durable writer identity is configured")};
+        return {DocumentUpdateStatus::Unsupported, {}, QStringLiteral("no durable writer identity is configured"), true};
     if (start < 0 || removeLength < 0 || start > std::numeric_limits<int>::max()
         || removeLength > std::numeric_limits<int>::max())
         return {DocumentUpdateStatus::Rejected, {}, QStringLiteral("text edit range is outside the supported range")};

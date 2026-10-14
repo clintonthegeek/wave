@@ -829,6 +829,20 @@ void ConversationPane::presentStaleEdit(const BlockId &block, Revision expected,
                                 : i18n("Someone else changed this block first. Nothing was overwritten."));
 }
 
+void ConversationPane::presentRefusedEdit(const BlockId &block, const QString &body,
+                                          const QString &reason)
+{
+    beginEditing(block);
+    const bool opened = m_editing.has_value() && *m_editing == block;
+    if (opened) {
+        m_body->setEditingText(body);
+        publishLocalDraft(block, body, m_body->editingCursor());
+    }
+    m_composer->reportError(opened
+        ? i18n("%1 Your draft is back in the editor; no change was saved.", reason)
+        : reason);
+}
+
 std::optional<Revision> ConversationPane::revisionFor(const BlockId &block) const
 {
     if (!m_view.has_value())
@@ -972,7 +986,7 @@ void ConversationPane::commitEdit(const BlockId &block, const QString &body)
         return;
     }
     if (!accepted || m_writer->submission() != ConversationWriter::Submission::Applied) {
-        m_composer->reportError(m_writer->lastError());
+        presentRefusedEdit(edit.block, edit.body, m_writer->lastError());
         return;
     }
 

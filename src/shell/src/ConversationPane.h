@@ -400,6 +400,7 @@ private:
     /// host's. The editor comes back with `body`, aimed at whatever revision the view
     /// holds now, so a retry is not sent against the revision that just failed.
     void presentStaleEdit(const BlockId &block, Revision expected, const QString &body);
+    void presentRefusedEdit(const BlockId &block, const QString &body, const QString &reason);
 
     /// A submission for `conversation` has been answered. Withdraws the optimistic
     /// block and reports `reason`, or clears the error when it is empty.

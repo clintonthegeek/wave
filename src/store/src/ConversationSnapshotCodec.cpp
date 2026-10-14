@@ -9,7 +9,7 @@ namespace Wave
 {
 namespace
 {
-constexpr quint16 kVersion = 1;
+constexpr quint16 kVersion = 2;
 constexpr quint32 kMaxRows = 100'000;
 constexpr qsizetype kMaxBytes = 16 * 1024 * 1024;
 const QByteArray kMagic = QByteArrayLiteral("WVCS");
@@ -26,6 +26,18 @@ void writeBlock(QDataStream &s, const BlockSummary &b)
       << quint32(b.formattedRuns.size());
     for (const auto &run : b.formattedRuns)
         s << run.text << run.linkTarget << run.bold << run.italic;
+    s << quint32(b.attachments.size());
+    for (const AttachmentReference &attachment : b.attachments)
+        s << attachment.digest() << attachment.mediaType() << attachment.size() << attachment.name();
+    s << b.checklist.has_value();
+    if (b.checklist) {
+        s << b.checklist->label << quint32(b.checklist->items.size());
+        for (const ChecklistItem &item : b.checklist->items)
+            s << item.id << item.text << item.checked;
+    }
+    s << b.unsupportedBody << b.canonicalBody << quint32(b.subConversations.size());
+    for (const SubConversationLink &link : b.subConversations)
+        s << link.conversation.value << link.position.token();
 }
 
 bool readBlock(QDataStream &s, BlockSummary &b)
@@ -48,6 +60,54 @@ bool readBlock(QDataStream &s, BlockSummary &b)
         if (s.status() != QDataStream::Ok)
             return false;
         b.formattedRuns.append(std::move(run));
+    }
+    s >> count;
+    if (s.status() != QDataStream::Ok || count > kMaxRows)
+        return false;
+    b.attachments.reserve(count);
+    for (quint32 i = 0; i < count; ++i) {
+        QString digest;
+        QString mediaType;
+        qint64 size = -1;
+        QString name;
+        s >> digest >> mediaType >> size >> name;
+        const auto attachment = AttachmentReference::create(digest, mediaType, size, name);
+        if (s.status() != QDataStream::Ok || !attachment)
+            return false;
+        b.attachments.append(*attachment);
+    }
+    bool hasChecklist = false;
+    s >> hasChecklist;
+    if (s.status() != QDataStream::Ok)
+        return false;
+    if (hasChecklist) {
+        ChecklistData checklist;
+        s >> checklist.label >> count;
+        if (s.status() != QDataStream::Ok || checklist.label.isEmpty() || count == 0 || count > 200)
+            return false;
+        checklist.items.reserve(count);
+        for (quint32 i = 0; i < count; ++i) {
+            ChecklistItem item;
+            s >> item.id >> item.text >> item.checked;
+            if (s.status() != QDataStream::Ok || item.id.isEmpty() || item.text.isEmpty())
+                return false;
+            checklist.items.append(std::move(item));
+        }
+        b.checklist = std::move(checklist);
+    }
+    quint32 linkCount = 0;
+    s >> b.unsupportedBody >> b.canonicalBody >> linkCount;
+    if (s.status() != QDataStream::Ok || linkCount > kMaxRows)
+        return false;
+    b.subConversations.reserve(linkCount);
+    for (quint32 i = 0; i < linkCount; ++i) {
+        QString conversation;
+        QByteArray position;
+        s >> conversation >> position;
+        if (s.status() != QDataStream::Ok || conversation.isEmpty())
+            return false;
+        b.subConversations.append(SubConversationLink{ConversationId{conversation},
+                                                       Position::fromToken(position)});
     }
     return true;
 }

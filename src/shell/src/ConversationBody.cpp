@@ -558,7 +558,8 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     } else {
         body->setText(block.unsupportedBody.isEmpty()
                           ? block.body
-                          : i18n("Unsupported document content"));
+                          : block.unsupportedBody);
+        body->setTextFormat(Qt::PlainText);
     }
 
     author->installEventFilter(this);

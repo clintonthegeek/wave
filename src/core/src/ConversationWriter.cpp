@@ -375,9 +375,12 @@ bool ConversationWriter::replaceBody(const ConversationId &conversation,
                                                                  expectedRevision, body);
         if (update.status == DocumentUpdateStatus::Applied && !update.update.isEmpty())
             return applyTextUpdate(conversation, block, update.update);
-        if (update.status != DocumentUpdateStatus::Unsupported) {
-            m_error = update.detail.isEmpty() ? QStringLiteral("could not create document update")
-                                               : update.detail;
+        if (update.status != DocumentUpdateStatus::Unsupported || !update.plainTextReplacementAllowed) {
+            m_error = update.status == DocumentUpdateStatus::Unsupported
+                    && !update.plainTextReplacementAllowed
+                ? QStringLiteral("typed content cannot be preserved by the plain-text editor")
+                : (update.detail.isEmpty() ? QStringLiteral("could not create document update")
+                                           : update.detail);
             m_lastSubmission = Submission::Refused;
             return false;
         }

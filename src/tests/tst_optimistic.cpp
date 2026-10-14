@@ -783,7 +783,8 @@ void tst_optimistic::concurrentTextEditsThroughTwoWindowsSurviveEitherArrivalOrd
         QVERIFY2(made.has_value(), "the host could not create the concurrent-edit conversation");
         const ConversationId wave = *made;
         admitSam(wave);
-        const auto block = hostWriter()->appendToRoot(wave, QStringLiteral("shared 🧭"));
+        const auto block = hostWriter()->appendToRoot(
+            wave, QStringLiteral("before bold and link after"));
         QVERIFY2(block.has_value(), "the host could not seed the shared paragraph");
 
         Client clinton(QDir(m_dir.path()).filePath(title + QStringLiteral("-client-c")), kClinton,
@@ -805,10 +806,69 @@ void tst_optimistic::concurrentTextEditsThroughTwoWindowsSurviveEitherArrivalOrd
                                       && sam.window.conversationPane()->body()->blockCount() == 1; }),
                  "both real windows did not render the shared paragraph");
 
+        const auto formattedRuns = [block = *block, &wave](Client &client) {
+            const auto view = client.source.conversation(wave);
+            if (!view)
+                return QList<InlineFormatRun>{};
+            for (const ThreadSummary &thread : view->threads)
+                for (const BlockSummary &summary : thread.blocks)
+                    if (summary.id == block)
+                        return summary.formattedRuns;
+            return QList<InlineFormatRun>{};
+        };
+        const auto hasBoldAndLink = [&formattedRuns](Client &client) {
+            bool bold = false;
+            bool link = false;
+            for (const InlineFormatRun &run : formattedRuns(client)) {
+                bold = bold || (run.text == QStringLiteral("bold") && run.bold);
+                link = link || (run.text == QStringLiteral("link")
+                                && run.linkTarget == QStringLiteral("https://example.net/marks"));
+            }
+            return bold && link;
+        };
+        const auto viewHasBoldAndLink = [block = *block](const ConversationView &view) {
+            for (const ThreadSummary &thread : view.threads) {
+                for (const BlockSummary &summary : thread.blocks) {
+                    if (summary.id != block)
+                        continue;
+                    bool bold = false;
+                    bool link = false;
+                    for (const InlineFormatRun &run : summary.formattedRuns) {
+                        bold = bold || (run.text == QStringLiteral("bold") && run.bold);
+                        link = link || (run.text == QStringLiteral("link")
+                            && run.linkTarget == QStringLiteral("https://example.net/marks"));
+                    }
+                    return bold && link;
+                }
+            }
+            return false;
+        };
+        const auto hasBold = [&formattedRuns](Client &client) {
+            for (const InlineFormatRun &run : formattedRuns(client))
+                if (run.text == QStringLiteral("bold") && run.bold)
+                    return true;
+            return false;
+        };
+        const auto bold = clinton.cache.projectionFor(wave).document().createFormatMutation(
+            *block, 7, 11, InlineFormatKind::Bold, {},
+            QUuid::createUuid().toString(QUuid::WithoutBraces).toLower());
+        const auto link = clinton.cache.projectionFor(wave).document().createFormatMutation(
+            *block, 16, 20, InlineFormatKind::Link, QStringLiteral("https://example.net/marks"),
+            QUuid::createUuid().toString(QUuid::WithoutBraces).toLower());
+        QVERIFY2(bold && link, "the two-client fixture must mint identity-bounded bold and link spans");
+        QVERIFY2(clinton.writer.applyFormatMutation(wave, *block, *bold),
+                 qPrintable(clinton.writer.lastError()));
+        QVERIFY2(waitFor([&] { return hasBold(clinton) && hasBold(sam); }),
+                 "the host-accepted bold mark must reach both real clients before link creation");
+        QVERIFY2(clinton.writer.applyFormatMutation(wave, *block, *link),
+                 qPrintable(clinton.writer.lastError()));
+        QVERIFY2(waitFor([&] { return hasBoldAndLink(clinton) && hasBoldAndLink(sam); }),
+                 "the host-accepted link mark must converge before the concurrent edit fixture");
+
         auto *clintonPane = clinton.window.conversationPane();
         auto *samPane = sam.window.conversationPane();
-        const QString clintonText = QStringLiteral("shared 🧭 - clinton contribution");
-        const QString samText = QStringLiteral("shared 🧭 - sam contribution");
+        const QString clintonText = QStringLiteral("before bold and link after - clinton contribution");
+        const QString samText = QStringLiteral("before bold and link after - sam contribution");
         clintonPane->beginEditing(*block);
         samPane->beginEditing(*block);
         auto *clintonEditor = clinton.window.findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
@@ -873,6 +933,8 @@ void tst_optimistic::concurrentTextEditsThroughTwoWindowsSurviveEitherArrivalOrd
                      return containsBoth(clintonBody) && samBody == clintonBody;
                  }),
                  "both real windows did not converge with both concurrent contributions");
+        QVERIFY2(hasBoldAndLink(clinton) && hasBoldAndLink(sam),
+                 "unrelated text edits must preserve identity-bounded bold and link runs in both clients");
         const QString mergedBody = clintonPane->displayedBody(*block);
 
         Client fresh(QDir(m_dir.path()).filePath(title + QStringLiteral("-fresh")), kSam,
@@ -890,7 +952,11 @@ void tst_optimistic::concurrentTextEditsThroughTwoWindowsSurviveEitherArrivalOrd
         }
         const auto beforeConcurrent = fresh.source.conversation(wave, committed.at(before - 1).seq);
         QVERIFY2(beforeConcurrent.has_value(), "the fresh source could not replay the pre-edit cut");
-        QCOMPARE(beforeConcurrent->threads.first().blocks.first().body, QStringLiteral("shared 🧭"));
+        QCOMPARE(beforeConcurrent->threads.first().blocks.first().body,
+                 QStringLiteral("before bold and link after"));
+        QVERIFY2(viewHasBoldAndLink(*beforeConcurrent),
+                 "the historical cut must preserve bold and link marks before concurrent text changes");
+        QVERIFY2(hasBoldAndLink(fresh), "fresh event replay must retain the accepted format state");
         fresh.window.openConversationIn(wave);
         QVERIFY2(waitFor([&] {
                      return fresh.window.conversationPane()->displayedBody(*block) == mergedBody;
@@ -921,9 +987,21 @@ void tst_optimistic::concurrentTextEditsThroughTwoWindowsSurviveEitherArrivalOrd
         const auto restartedView = restartedSource.conversation(wave);
         QVERIFY2(restartedView.has_value(), "the reopened source could not materialize canonical history");
         QCOMPARE(restartedView->threads.first().blocks.first().body, mergedBody);
+        QVERIFY2(viewHasBoldAndLink(*restartedView),
+                 "reopened canonical history must retain both format marks");
         const auto restartedCut = restartedSource.conversation(wave, committed.at(before - 1).seq);
         QVERIFY2(restartedCut.has_value(), "the reopened source could not materialize its historical cut");
-        QCOMPARE(restartedCut->threads.first().blocks.first().body, QStringLiteral("shared 🧭"));
+        QCOMPARE(restartedCut->threads.first().blocks.first().body,
+                 QStringLiteral("before bold and link after"));
+        bool boldAtCut = false;
+        bool linkAtCut = false;
+        for (const InlineFormatRun &run : restartedCut->threads.first().blocks.first().formattedRuns) {
+            boldAtCut = boldAtCut || (run.text == QStringLiteral("bold") && run.bold);
+            linkAtCut = linkAtCut || (run.text == QStringLiteral("link")
+                && run.linkTarget == QStringLiteral("https://example.net/marks"));
+        }
+        QVERIFY2(boldAtCut && linkAtCut,
+                 "historical playback cuts must reconstruct the original bold and link identities");
     };
 
     exerciseOrder(QStringLiteral("clinton-first"), true);

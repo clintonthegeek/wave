@@ -143,6 +143,21 @@ void TestCollabTextDocument::malformedAndUnsupportedUpdatesLeaveBodyUntouched()
     readOnly.createBlock(kBlock, BlockBody::plainText(QStringLiteral("steady")), FirstRevision);
     const auto unsupported = readOnly.createTextUpdate(kBlock, 0, 0, QStringLiteral("x"));
     QCOMPARE(unsupported.status, DocumentUpdateStatus::Unsupported);
+    QVERIFY2(unsupported.plainTextReplacementAllowed,
+             "plain text may use the historical whole-body fallback when no delta writer exists");
+
+    TypedNode futureNode;
+    futureNode.kind = TypedNodeKind::Checklist;
+    futureNode.checklist = ChecklistData{QStringLiteral("Tasks"),
+        {ChecklistItem{QStringLiteral("11111111111111111111111111111111"),
+                       QStringLiteral("review"), false}}};
+    CollabTextDocument typedReadOnly(kConversation, 1);
+    typedReadOnly.createBlock(kBlock, BlockBody::fromNodes(BodyFormat::waveBlocksJson(), {futureNode}),
+                              FirstRevision);
+    const auto typedUnsupported = typedReadOnly.createTextUpdate(kBlock, 0, 0, QStringLiteral("x"));
+    QCOMPARE(typedUnsupported.status, DocumentUpdateStatus::Unsupported);
+    QVERIFY2(!typedUnsupported.plainTextReplacementAllowed,
+             "structured content must never authorize a plain-text replacement fallback");
 
     const auto malformed = readOnly.applyAcceptedUpdate(kBlock, QByteArrayLiteral("wdlt1:abc="));
     QCOMPARE(malformed.status, DocumentUpdateStatus::Rejected);

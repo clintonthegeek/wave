@@ -132,6 +132,11 @@ struct DocumentUpdateResult
     /// applied and must be published or when a caller is relaying accepted bytes.
     QByteArray update;
     QString detail;
+    /// An `Unsupported` local text update may fall back to §4.6 whole-body
+    /// replacement only when the engine confirms the current body is plain
+    /// text. Structured content must never be flattened by that compatibility
+    /// path (ADR 0028).
+    bool plainTextReplacementAllowed = false;
 };
 
 /// A locally generated zero-width identity marker and its durable update.

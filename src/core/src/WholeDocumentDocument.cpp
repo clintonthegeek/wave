@@ -98,8 +98,10 @@ DocumentUpdateResult WholeDocumentDocument::createTextUpdate(const BlockId &bloc
     Q_UNUSED(start)
     Q_UNUSED(removeLength)
     Q_UNUSED(insertText)
-    return {contains(block) ? DocumentUpdateStatus::Unsupported : DocumentUpdateStatus::BlockMissing,
-            {}, QStringLiteral("whole-body Document does not support shared text updates")};
+    const auto current = body(block);
+    return {current ? DocumentUpdateStatus::Unsupported : DocumentUpdateStatus::BlockMissing,
+            {}, QStringLiteral("whole-body Document does not support shared text updates"),
+            current && current->format() == BodyFormat::textPlain()};
 }
 
 DocumentMarkerUpdateResult WholeDocumentDocument::createMarkerUpdate(const BlockId &block,

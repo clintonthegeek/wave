@@ -3588,3 +3588,16 @@ discard metadata writes; after rollback and reopen, the source and dependency ar
 still available, and an explicit discard survives another reopen. Both build
 presets pass and the full loopback-enabled CTest suite passes 25/25. T-1001 is
 complete; T-1002 is next.
+
+## 2026-10-14 — T-1002: refuse unsafe plain-text fallback for typed bodies
+
+The first real-window edit exposed a concrete data-loss path: the text editor
+flattened a typed body, then an unsupported CRDT update fell through to a
+`text/plain` replacement. ADR 0028 makes fallback permission an explicit,
+local-only capability decided by the document implementation. The writer now
+refuses before submission when the body is structured, and the shell keeps the
+draft in the same editor with a useful reason. Snapshot codec v2 retains typed
+summary fields; old disposable snapshots rebuild from canonical history.
+Evidence covers native editing, exact accepted bytes, attachments/checklists,
+formatting through both concurrent arrival orders and replay, both build
+presets, and the complete 25/25 socket-enabled CTest suite. T-1003 is next.

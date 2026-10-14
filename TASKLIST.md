@@ -1126,7 +1126,7 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   out of host history. Out-of-order root settlement and orphan-prevention tests
   pass. Dev/release builds and the full socket-enabled CTest suite pass 25/25.
 
-- [ ] **T-1002 — Prove typed content survives ordinary editing.**
+- [x] **T-1002 — Prove typed content survives ordinary editing.** **Done 2026-10-14.**
   *Requires:* T-1001. *Read:* Stage-4 formatting plan, Document/BlockBody,
   protocol §4.5.3, spec 0005 and `ConversationWriter` text/typed paths.
   Exercise text beside emphasis, link, attachment and checklist nodes. Repair
@@ -1137,6 +1137,17 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   the real editor shows a reason rather than silently dropping content.
   *Escalate:* a new format, engine encoding or formatting concurrency policy needs
   an ADR/spec/reader plan approved by the user; do not invent it to pass the test.
+  *Plan:* [`docs/plans/2026-10-14-t1002-typed-content-editing.md`](docs/plans/2026-10-14-t1002-typed-content-editing.md).
+  *Evidence:* the pre-fix real-window reproduction appended a destructive
+  `text/plain` replacement for a typed block. ADR 0028 adds an explicit local
+  capability for safe plain-text fallback; the real click/type/Enter test now
+  proves refusal adds no event, preserves exact accepted body bytes, restores
+  the draft with an explanation, and keeps attachment/checklist content visible.
+  Snapshot cold reopen retains attachment/checklist fields. Two-client tests
+  preserve bold/link marks in both arrival orders, replay, history cut and
+  reopened event store. Native 1100×700 capture inspected at
+  `docs/images/typed-content-edit-guard.png`; dev/release builds pass and
+  socket-enabled full CTest passes 25/25.
 
 - [ ] **T-1003 — Make save, pending and cancel behavior explicit.**
   *Requires:* T-1002. *Read:* ADRs 0016–0017 and current pause-save behavior.

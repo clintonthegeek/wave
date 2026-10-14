@@ -15,6 +15,7 @@
 
 #include "wave/Bind.h"
 #include "wave/Canonical.h"
+#include "wave/AttachmentBlobStore.h"
 #include "wave/ConversationProjection.h"
 #include "wave/ConversationWriter.h"
 #include "wave/EventStore.h"
@@ -73,6 +74,7 @@ public:
           dir(seed.path())
         , store(dir.filePath(QStringLiteral("wave.db")))
         , local(dir.path())
+        , blobs(dir.filePath(QStringLiteral("attachments")))
         , cache(store)
         , transport(store, &cache)
         , source(store, &cache, &transport, local)
@@ -92,7 +94,13 @@ public:
             m_broken = true;
             return;
         }
+        if (const auto failure = blobs.open()) {
+            qWarning("attachment store open failed: %s", qPrintable(failure->reason));
+            m_broken = true;
+            return;
+        }
         transport.setActor(actorFor(QStringLiteral("clinton")));
+        transport.setAttachmentBlobStore(&blobs);
         source.setActor(actorFor(QStringLiteral("clinton")));
     }
 
@@ -100,6 +108,7 @@ public:
     EventStore &eventStore() { return store; }
     LocalTransport &localTransport() { return transport; }
     LocalStore &localStore() { return local; }
+    AttachmentBlobStore &attachmentStore() { return blobs; }
     LogCache &logCache() { return cache; }
     StoreConversationSource &conversationSource() { return source; }
 
@@ -114,6 +123,7 @@ private:
     QTemporaryDir dir;
     EventStore store;
     LocalStore local;
+    AttachmentBlobStore blobs;
     /// T-204: the read model, constructed here and shared with the transport and the source,
     /// so the fixture has one projection rather than two.
     LogCache cache;
@@ -1009,8 +1019,44 @@ void tst_store_source::conversationSnapshotIsActorScopedAndRebuiltWhenCorruptOrS
     QVERIFY2(seedConversation(fixture, QStringLiteral("ab"), QStringLiteral("Snapshot"), 2),
              "seed conversation must commit through the host path");
     const ConversationId id = conversationId(QStringLiteral("ab"));
+    const QByteArray attachmentBytes("snapshot attachment bytes");
+    const auto attachmentReference = AttachmentReference::fromBytes(
+        QStringLiteral("text/plain"), QStringLiteral("snapshot.txt"), attachmentBytes);
+    QVERIFY2(attachmentReference.has_value(), "snapshot attachment fixture must have valid immutable metadata");
+    QVERIFY2(!fixture.attachmentStore().stage(*attachmentReference, attachmentBytes),
+             "snapshot attachment bytes must be staged before the accepted reference");
+    ChecklistData checklist;
+    checklist.label = QStringLiteral("Snapshot tasks");
+    checklist.items.append(ChecklistItem{QStringLiteral("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+                                         QStringLiteral("verify typed cache"), true});
+    TypedNode textNode;
+    textNode.kind = TypedNodeKind::Text;
+    textNode.text = QStringLiteral("typed text beside nodes ");
+    TypedNode attachmentNode;
+    attachmentNode.kind = TypedNodeKind::Attachment;
+    attachmentNode.attachment = *attachmentReference;
+    TypedNode checklistNode;
+    checklistNode.kind = TypedNodeKind::Checklist;
+    checklistNode.checklist = checklist;
+    const BlockBody typedBody = BlockBody::fromNodes(
+        BodyFormat::waveBlocksJson(), {textNode, attachmentNode, checklistNode});
+    InsertBlock typedInsert = insertPayload(blockId(QStringLiteral("004")), std::nullopt,
+                                             typedBody.canonicalBody());
+    typedInsert.bodyFormat = BodyFormat::waveBlocksJson();
+    QVERIFY2(applyBatch(fixture.localTransport(), id, {Operation{typedInsert}}),
+             "the host must accept the typed fixture before testing local snapshot recovery");
     const auto original = fixture.conversationSource().conversation(id);
     QVERIFY2(original.has_value(), "current member must read the seeded conversation");
+    const auto hasTypedNodes = [](const ConversationView &view) {
+        for (const ThreadSummary &thread : view.threads)
+            for (const BlockSummary &block : thread.blocks)
+                if (block.id == blockId(QStringLiteral("004")))
+                    return block.attachments.size() == 1 && block.checklist.has_value()
+                        && block.checklist->label == QStringLiteral("Snapshot tasks")
+                        && block.checklist->items.first().text == QStringLiteral("verify typed cache");
+        return false;
+    };
+    QVERIFY2(hasTypedNodes(*original), "the projected view must expose attachment and checklist nodes");
 
     Seq savedSeq{0};
     QByteArray savedHash;
@@ -1030,6 +1076,7 @@ void tst_store_source::conversationSnapshotIsActorScopedAndRebuiltWhenCorruptOrS
     const auto cold = coldSource.conversation(id);
     QVERIFY2(cold.has_value(), "verified local snapshot must open with no transport or live projection");
     QVERIFY2(*cold == *original, "cold snapshot view must equal the accepted projection view");
+    QVERIFY2(hasTypedNodes(*cold), "a restored local snapshot must preserve its typed attachment and checklist");
 
     // The cache is keyed by local actor as well as conversation. A different
     // actor cannot accidentally consume this device view.
@@ -1053,13 +1100,13 @@ void tst_store_source::conversationSnapshotIsActorScopedAndRebuiltWhenCorruptOrS
 
     // A valid old snapshot is stale as soon as accepted history advances.
     QVERIFY2(applyBatch(fixture.localTransport(), id,
-                       {Operation{insertPayload(blockId(QStringLiteral("003")), std::nullopt,
+                       {Operation{insertPayload(blockId(QStringLiteral("005")), std::nullopt,
                                                 QStringLiteral("new accepted block"))}}),
              "new host event must commit");
     const auto afterAdvance = fixture.conversationSource().conversation(id);
     QVERIFY2(afterAdvance.has_value(), "stale snapshot must fall back to the newer accepted prefix");
     QCOMPARE(afterAdvance->headActivity, fixture.eventStore().lastSeq(id));
-    QCOMPARE(afterAdvance->threads.first().blocks.size(), 3);
+    QCOMPARE(afterAdvance->threads.first().blocks.size(), 4);
 }
 
 void tst_store_source::returnsNothingForAConversationTheActorCannotSee()

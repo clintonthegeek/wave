@@ -165,7 +165,7 @@ private Q_SLOTS:
     thread.blocks.append(block);
     body.renderThreads({thread});
     QCOMPARE(body.displayedBody(block.id),
-             QStringLiteral("Unsupported document content"));
+             raw);
     QVERIFY2(!body.startEditing(block.id),
              "unknown historical gadget content must not open the text editor");
     QCOMPARE(
