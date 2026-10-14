@@ -73,6 +73,15 @@ source, then allow dependent batches only after the replacement settles. A
 crash at any point must show either the old recovery item or its linked retry,
 never neither and never two actionable copies.
 
+This is not hypothetical queue behavior. The protocol §7.4 explicitly says
+later dependent batches remain local conflicts, and the passing integration
+fixtures `aTerminalHostRejectionBlocksLaterQueuedBatches` and
+`aTerminalHostRefusalBlocksLaterQueuedBatches` assert a terminal first batch
+plus a later `Pending` batch with no new host event. They prove the safety stop;
+they do not implement or specify how a user resolves the stop. There is no
+fixture for a recovery edit, explicit discard, replacement ordering or restart
+during that handoff.
+
 The implementation plan after the decision must define the discard case too.
 Discarding a rejected batch cannot automatically release later work that may
 refer to its absent block. Either mark dependent batches as blocked recovery
@@ -87,6 +96,14 @@ category safe to display; disposition `open`, `replaced-by(newBatchId)` or
 `discarded`; plus explicit local dependency links. A detailed migration and
 interface specification must amend ADR 0016/0017 and name compatibility/replay
 rules before implementation. Do not route GUI code through Store types.
+
+The decision packet should make these two user flows passable on paper before
+implementation: (1) reject a root contribution with a queued reply depending
+on its block, edit/retry the contribution under a new batch id, then deliver
+the reply after the replacement is accepted; (2) discard that contribution and
+keep the dependent reply visibly recoverable without uploading it. Include
+restart after every local transaction boundary and assert the host log has one
+root/reply chain or neither, never an orphan reply or duplicate root.
 
 ## Open decision for user
 
