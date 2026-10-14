@@ -3900,3 +3900,14 @@ the Stage-9 workflow and accepted the unmarked private-parent relationship as
 a later T-1301 UX decision. T-1103 remains open because the complete CTest run
 currently stalls in the optimistic demo's modal file-picker automation; its
 other 26 targets pass. Do not interpret the partial suite as a release gate.
+
+## 2026-10-14 — T-1103 follow-up: make the headless file chooser deterministic
+
+The failure was in the GUI test driver: a fixed delay called `accept()` before
+Qt had populated the chooser's selected path, so the modal dialog remained open.
+The test now sets its directory and filename edit, waits for that filename to
+appear, and rejects after a bounded timeout. This keeps the production dialog
+and attachment UX unchanged while making the failure actionable instead of a
+five-minute hang. The complete loopback-enabled suite now passes 27/27, closing
+the T-1103 local retained-data gate. The preceding note's statement that the
+full-suite gate remained open is superseded by this result.

@@ -1430,7 +1430,7 @@ boundaries.
   This is disposable localhost evidence, not an online backup or operator/pilot
   deployment; those scope limits remain.
 
-- [~] **T-1103 — Prove retained-data upgrades and safe failure.**
+- [x] **T-1103 — Prove retained-data upgrades and safe failure.**
   *Requires:* T-1102. Create versioned fixtures from the supported pilot baseline;
   state supported client/provider combinations. Exercise schema/reader upgrades
   only on copies, with preflight backup, unsupported-version refusal and an
@@ -1447,9 +1447,13 @@ boundaries.
   `3bf0660` provider fixture opened under the candidate server with root/private
   history, ACL, blob, receipt and producer continuity intact; the untouched
   archive recovered under the baseline server. Compatibility evidence and
-  limits are in the T-1103 plan and pilot runbook. The full required CTest gate
-  is still open because `tst_optimistic::demoTextClicksHoverAndRemoteReplyDeletion`
-  blocks in its modal attachment file chooser; all other 26 targets passed.
+  limits are in the T-1103 plan and pilot runbook. After hardening the test's
+  modal file-picker driver to wait for its filename field, the full required
+  loopback-enabled CTest suite passed 27/27. Dev and Release builds, installed
+  package identity checks and baseline-to-installed-candidate upgrade/recovery
+  all passed; see the T-1103 plan for exact commands and evidence. This closes
+  the local retained-data gate only; real pilot deployment/acceptance remains
+  T-1106.
 
 - [ ] **T-1104 — Make pending work and service failures diagnosable.**
   *Requires:* T-1103. Expose existing queue/conflict state and bounded service

@@ -1,6 +1,6 @@
 # T-1103 — Retained-data upgrades and safe refusal
 
-**Status:** In progress · **Date:** 2026-10-14
+**Status:** Complete · **Date:** 2026-10-14
 **Governing:** T-1103 in [`TASKLIST.md`](../../TASKLIST.md), Stage 10 in
 [`ROADMAP.md`](../../ROADMAP.md), schema [spec 0002](../specs/0002-wave-0.1-sqlite-schema.md),
 and T-1100's [persistent-state contract](2026-10-14-t1100-pilot-data-contract.md).
@@ -119,11 +119,18 @@ identity inspection are required.
   root/child hashes, attachment bytes, receipt replay, ACL isolation and
   producer-counter continuation; the untouched archive reopened under the
   baseline binary. No schema migration was required in this release transition.
-- All 26 other CTest targets passed with loopback enabled. The full command
-  `QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure`
-  still fails in `tst_optimistic::demoTextClicksHoverAndRemoteReplyDeletion`:
-  its attachment-picker helper does not complete the modal file-dialog
-  interaction, and QtTest's five-minute watchdog aborts it. This target passed
-  in the earlier 26/26 T-1102 run, but presently blocks the full-suite gate.
-  Reproduce or fix the harness issue, then rerun the complete suite before
-  closing T-1103. Do not treat the separately passing 26 targets as a full pass.
+- The optimistic GUI test's file chooser is a real modal Qt widget, but the test
+  previously accepted it after a fixed 150 ms while its filename selection was
+  still empty. The driver now sets the chooser directory and filename control,
+  then waits for the expected selection before acceptance. This changes only
+  automation and makes the test deterministic without changing production
+  dialogs.
+- Final validation passed: `cmake --build --preset dev -j 10`,
+  `cmake --preset release`, `cmake --build --preset release -j 10`, temporary
+  package identity inspection, installed baseline-to-candidate upgrade and
+  baseline recovery, and `QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev
+  --output-on-failure` (27/27, loopback enabled). `git diff --check` passed.
+
+This closes the local Stage-10 retained-data gate only. It does not claim that
+the currently tested build is a tagged release or authorize cross-build desktop
+client/provider pairings beyond the rows in the runbook matrix.

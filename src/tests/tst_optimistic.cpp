@@ -118,11 +118,36 @@ void acceptFileDialogWithPath(const QString &path)
             if (!fileDialog || !fileDialog->isVisible())
                 continue;
             *dialog = fileDialog;
-            fileDialog->selectFile(path);
+            const QFileInfo target(path);
+            const QString selectedPath = target.absoluteFilePath();
+            fileDialog->setDirectory(target.absolutePath());
+            fileDialog->selectFile(target.fileName());
+            if (QLineEdit *fileNameEdit = fileDialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit")))
+                fileNameEdit->setText(target.fileName());
             *scheduled = true;
-            QTimer::singleShot(150, fileDialog, [fileDialog] {
-                static_cast<QDialog *>(fileDialog)->accept();
-            });
+            auto *selectionTimer = new QTimer(fileDialog);
+            selectionTimer->setInterval(25);
+            auto selectionAttempts = std::make_shared<int>(0);
+            QObject::connect(selectionTimer, &QTimer::timeout, fileDialog,
+                [selectionTimer, fileDialog, selectionAttempts, selectedPath] {
+                    ++*selectionAttempts;
+                    const QStringList selected = fileDialog->selectedFiles();
+                    QLineEdit *fileNameEdit = fileDialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+                    const bool selectedPathMatches = !selected.isEmpty()
+                        && QFileInfo(selected.first()).absoluteFilePath() == selectedPath;
+                    const bool fileNameMatches = fileNameEdit
+                        && fileNameEdit->text() == QFileInfo(selectedPath).fileName();
+                    if (selectedPathMatches || fileNameMatches) {
+                        selectionTimer->stop();
+                        selectionTimer->deleteLater();
+                        static_cast<QDialog *>(fileDialog)->accept();
+                    } else if (*selectionAttempts >= 120) {
+                        selectionTimer->stop();
+                        selectionTimer->deleteLater();
+                        static_cast<QDialog *>(fileDialog)->reject();
+                    }
+                });
+            selectionTimer->start();
             return;
         }
         if (*attempts > 400) {
