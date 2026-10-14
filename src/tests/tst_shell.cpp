@@ -936,10 +936,10 @@ void TestShell::connectionProblemsAreActionableAndAccountSwitchIsExplicit()
     MainWindow window(&source);
     window.setAuthorityStatusSource(&transport, AuthorityLocation::Server);
     transport.reportProblem(ConnectionProblem::AuthenticationRejected);
-    QVERIFY2(window.statusBar()->currentMessage().contains(QStringLiteral("server refused sign-in"), Qt::CaseInsensitive),
+    QVERIFY2(window.statusBar()->currentMessage().startsWith(QStringLiteral("The server refused sign-in"), Qt::CaseInsensitive),
              "a constant server refusal must become safe, actionable sign-in guidance");
     transport.setConnectionState(ConnectionState::Offline);
-    QVERIFY2(window.statusBar()->currentMessage().contains(QStringLiteral("server refused sign-in"), Qt::CaseInsensitive),
+    QVERIFY2(window.statusBar()->currentMessage().startsWith(QStringLiteral("The server refused sign-in"), Qt::CaseInsensitive),
              "the disconnected-state refresh must not erase authentication guidance");
     transport.setConnectionState(ConnectionState::Online);
     QVERIFY2(!window.statusBar()->currentMessage().contains(QStringLiteral("server refused sign-in"), Qt::CaseInsensitive),

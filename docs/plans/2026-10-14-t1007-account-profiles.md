@@ -75,6 +75,11 @@ neither password nor bearer token is persisted.
 - A fresh GUI profile authenticated as the existing demo Alice account against
   `wave-demo-host`; the authenticated window showed the seeded Welcome and
   private-child conversations. The password was absent from `profiles.ini`.
+- An actual GUI wrong-password attempt displayed the generic recovery message;
+  Switch account accepted the correct password and opened the same account. Both
+  entered passwords were absent from `profiles.ini`. The error capture at
+  [`t1007-auth-recovery-xvfb.png`](../images/t1007-auth-recovery-xvfb.png)
+  confirms the whole message fits in the status bar.
 - A GUI flow created Alice and Bob local profiles, switched accounts, and
   restarted into Bob. Their separate `wave.db` files appeared beneath distinct
   UUID profile roots. `tst_profiles` also opens two `LocalStore`s and proves
@@ -95,8 +100,9 @@ neither password nor bearer token is persisted.
   The native display is inaccessible in this environment (`xdpyinfo` cannot
   open `DISPLAY=:1`), so the planned native-display capture and scaling review
   remain outstanding.
-- Dev and release builds pass; the full socket-enabled dev suite passes 26/26.
-  `git diff --check` is clean.
+- Dev and release builds pass; the final full dev CTest run passes 26/26. The
+  unreachable-endpoint test stops its expected reconnect loop after observing
+  the generic problem. `git diff --check` is clean.
 
 ## Remaining gate
 

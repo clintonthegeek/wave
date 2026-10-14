@@ -423,6 +423,7 @@ void TestSocket::anUnreachableEndpointReportsAGenericProblem()
     transport->connectToHost();
     QVERIFY2(waitFor([&] { return unavailable; }),
              "a refused TCP connection must report a generic, user-safe endpoint problem");
+    transport->disconnectFromHost(); // Stop its expected reconnect loop from affecting later cases.
 }
 
 void TestSocket::aFrameBeforeALoginIsRefused()

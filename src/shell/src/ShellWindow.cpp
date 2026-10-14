@@ -663,9 +663,7 @@ void MainWindow::updateStatus()
             message += i18n(" — %1 changes waiting to sync", *pending);
         }
     }
-    if (!m_connectionProblemText.isEmpty())
-        message += i18n(" — %1", m_connectionProblemText);
-    statusBar()->showMessage(message);
+    statusBar()->showMessage(m_connectionProblemText.isEmpty() ? message : m_connectionProblemText);
 }
 
 QString MainWindow::statusText() const

@@ -3659,6 +3659,21 @@ both build presets pass. The task remains open for native-display review: only
 the isolated Xvfb form and account flow could be driven here, so native display
 dimensions/scaling have not been observed.
 
+## 2026-10-14 — T-1007 follow-up: make rejected login recoverable
+
+The GUI was exercised with a rejected password against the disposable demo
+provider. Its actionable status text had been clipped after a long local-cache
+diagnostic; it now takes priority until a successful connection clears it. The
+same profile can be reopened from Local → Switch account and retried with the
+correct password, and neither password appears in settings. The error capture
+is stored as `docs/images/t1007-auth-recovery-xvfb.png`.
+
+The unreachable-endpoint socket test initially kept its expected reconnect loop
+alive until fixture teardown, which caused later socket cases to fail
+intermittently. It now disconnects after observing the generic problem. The
+socket suite passes 30/30 and full dev CTest passes 26/26. Native-display review
+is still required before T-1007 closes.
+
 ## 2026-10-14 — T-1006: create and manage private replies in the window
 
 The GUI now creates an anchored child and initial invites as one existing
