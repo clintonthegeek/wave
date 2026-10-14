@@ -3484,3 +3484,23 @@ evidence without calling a documentation review a new product gate. Qt and
 Matrix primary documentation support the external comparisons. Older core
 README and WaveTransport comments still predicted XmppTransport and a future
 CRDT; these were reconciled with accepted ADR 0019 and delivered Stage 4.
+
+## 2026-10-13 — T-911: adopt product work before further architectural expansion
+
+The user explicitly asked to turn the T-910 assessment into an executable queue
+and roadmap, ordered from the clearest useful work to questions needing deeper
+planning/testing. Stages 9–11 now order reliability and complete existing-format
+workflows, a supportable single-provider pilot, then operational federation.
+Stage 12 is planning-only: groupware direction, richer authoring/robots, undo/
+review/drafts, identity/awareness/personal state, and long-term authority/privacy/
+data lifecycle require the user's concrete choices and new governing contracts.
+
+Task cards give prerequisites, scope, acceptance and specific escalation
+triggers. The shared execution plan requires actual gestures and native review,
+separates automation from user evidence, and includes mandatory user/operator
+gates after each implementation stage. Routine repairs remain authorized;
+external deployment, irreversible data policy and unresolved model changes are
+not inferred from broad headings. Current history is preserved, and future pilot
+data gets a prospective preservation/upgrade contract rather than repeating
+alpha-era no-data exceptions. No production architecture decision is changed
+by adopting this queue. AGENTS/current state/onboarding now point to T-1000.

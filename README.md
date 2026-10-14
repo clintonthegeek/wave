@@ -64,7 +64,7 @@ current results; per-suite counts in older notes are historical snapshots.
 
 ```
 AGENTS.md                  the contract — read first, always
-ROADMAP.md                 stages 0–8 and their gates
+ROADMAP.md                 stages 0–12 and their gates
 TASKLIST.md                the queue; [ ] → [~] → [x], never deleted
 wave-impetus.md            the strategy
 docs/ONBOARDING.md         start here if the project is new to you

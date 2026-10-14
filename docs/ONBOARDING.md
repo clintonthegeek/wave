@@ -42,6 +42,10 @@ pinned CollabText-backed `Document`. Provider replication, private ACLs and the
 selected typed extensions have completed their recorded gates. The user-facing
 local kit and practical scope are documented in [DEMO.md](DEMO.md) and
 [WHAT-WE-BUILT.md](WHAT-WE-BUILT.md); current follow-up status lives in the queue.
+Stages 9–12 now order the product-completion work. Start at the first eligible
+open task in TASKLIST and read the [execution plan](plans/2026-10-13-product-completion.md)
+for real-window evidence, hands-on user gates and exact escalation triggers.
+Do not implement Stage-12 proposals before the user chooses their contracts.
 The exact gates are indexed
 in [current state](PROJECT-STATE.md), the [task queue](../TASKLIST.md)
 and the [stage-4 plan](plans/2026-10-10-t406-collabtext-integration.md).

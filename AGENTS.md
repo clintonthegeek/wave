@@ -7,7 +7,8 @@
 > Stages 0–8 passed their gates. The server owns the canonical log, and
 > the open wave is a document (ADR 0008). A within-block anchor is an identity
 > (ADRs 0009–0015); private sub-conversation lifecycle is bound by ADR 0018.
-> **Local demo:** [`docs/DEMO.md`](docs/DEMO.md). No actionable task remains in the current queue. New here: read
+> **Next task: T-1000 (Stage 9).** Read the [product-completion execution plan](docs/plans/2026-10-13-product-completion.md).
+> **Local demo:** [`docs/DEMO.md`](docs/DEMO.md). New here: read
 > [`docs/ONBOARDING.md`](docs/ONBOARDING.md).
 
 ---
@@ -228,7 +229,7 @@ wave/
 ├── AGENTS.md              this file — the contract
 ├── CLAUDE.md              pointer here
 ├── wave-impetus.md        the strategy. Read it.
-├── ROADMAP.md             stages 0–8 and their gates
+├── ROADMAP.md             stages 0–12 and their gates
 ├── TASKLIST.md            the queue. Status lives here only.
 ├── reference/             gitignored spec mirror + a tracked annotated index
 ├── scripts/

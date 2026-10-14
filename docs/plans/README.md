@@ -20,3 +20,7 @@ edge cases, and the checks that show the user-visible gate passed. Distinguish
 existing behavior from proposed behavior, and record the command or artifact
 that proved completion. Keep task status in `TASKLIST.md` and the current
 handoff in `PROJECT-STATE.md`; a plan is neither of those.
+
+For post-engine work, begin with the [product-completion execution plan](2026-10-13-product-completion.md).
+It supplies the shared acceptance and user-escalation rules for Stages 9–12;
+individual non-trivial tasks still need concrete call-site and test plans.

@@ -1,6 +1,7 @@
 # ROADMAP
 
-Stages 0–8. Each one produces a **coherent, demonstrable program** — never
+Stages 0–12. Stages 0–8 established the engine; Stages 9–11 complete and
+operate the product, and Stage 12 prepares user-led decisions. Each implementation stage produces a **coherent, demonstrable program** — never
 infrastructure waiting for a UI that might never arrive. Each stage ends with a
 gate: a thing you can open and use.
 
@@ -267,6 +268,86 @@ Stage 8 closes only after T-806 releases the complete reader set together on
 protocol 3 and passes its shared-conversation consumer demo; individual feature
 tests alone do not pass this gate.
 
+
+## Stage 9 — Trustworthy everyday workflows
+
+**Deliverable:** a user can use existing capabilities without seed scripts,
+operation payloads or environment variables. Reliability precedes extra controls:
+formatted paragraph gestures, rejected-text recovery and typed-content preservation
+come first; then accurate save/pending/cancel state, attachments, checklist
+creation, private-reply creation, account connection and keyboard/layout access.
+
+**Order:** T-1000–T-1009, with explicit dependencies in TASKLIST. Read the
+[execution plan](docs/plans/2026-10-13-product-completion.md) before implementation.
+Use existing schemas, operations and security policy. Do not smuggle in generic
+undo, nested children, arbitrary gadgets or a new formatting engine.
+
+**Gate:** a fresh account creates a conversation, edits/replies, uploads/downloads
+an exact file, creates/edits a checklist, and creates a private reply whose
+existence remains hidden from a parent-only reader. Network interruption and a
+rejected contribution preserve recoverable work; keyboard/narrow-window use stays
+usable. Agent-driven real-window evidence comes first, then the user runs the
+prepared script and confirms it works without developer intervention (T-1009).
+No user response means the gate remains open.
+
+## Stage 10 — A supportable single-provider pilot
+
+**Deliverable:** a documented, reproducible, securely routed service with coherent
+backup/restore, retained-data upgrade policy, diagnostics and measured capacity.
+Start from the normal executables on a controlled Linux pilot; the local demo's
+private configuration is not a production deployment contract.
+
+**Order:** T-1100–T-1106, after the Stage-9 user gate. Inventory all persistent
+state before packaging/backup work. Preserve real pilot history prospectively;
+old alpha-era statements about having no data are not permission to erase it.
+External machines/domains and retention expectations require user input; local
+sandbox preparation continues independently. Public endpoint/DNS/firewall changes
+require authorization for the actual deployment.
+
+**Gate:** a fresh user-designated operator follows the runbook to deploy, connect
+two users, recover an outage, and restore an isolated backup containing exact
+history, attachments, private ACLs and receipts. The user accepts the measured
+pilot envelope and recovery/upgrade limits (T-1106). Documentation or a localhost
+service alone does not pass this operator gate.
+
+## Stage 11 — Operational federation
+
+**Deliverable:** separately configured providers using the existing one-home,
+default-deny federation contract, with reproducible trust configuration,
+secret-free diagnostics, outage/privacy evidence and wire conformance fixtures.
+XMPP remains discovery/control; mutual-TLS HTTPS remains the provider data path.
+
+**Order:** T-1200–T-1204, after the Stage-10 operator gate. Test independent network
+configuration using normal executables before asking operators to deploy real
+services. Never auto-trust an invitation, relax certificate identity checks or
+sequence writes at a replica to hide home unavailability.
+
+**Gate:** the user/designated operators run invitation, edit, home outage,
+recovery/restart and private-membership flows on independently configured
+providers and accept the documented limits (T-1204). Lost notices must not lose
+history; uncertain retry must not duplicate events; unauthorized readers must
+receive no child metadata. Two instances of our implementation do not establish
+independent interoperability; conformance fixtures are preparation for that work.
+
+## Stage 12 — Decisions needing brainstorming and deeper testing
+
+**Deliverable:** user-selected directions and explicit deferred choices, not a
+mandate to implement every attractive idea. T-1300–T-1304 cover, in order:
+standalone/groupware integration; richer authoring and useful robots; change
+review/undo/draft recovery; identity/awareness/personal state; and long-term
+federation/privacy/data lifecycle.
+
+**Gate:** each decision card has concrete examples, current constraints,
+tradeoffs, a recommended option and the user's recorded choice. Disposable local
+prototypes may inform that choice. Production interface/model changes require a
+new ADR/spec and separately adopted implementation tasks. Silence is not approval.
+A deliberate deferral is a valid planning outcome; it does not deliver a feature.
+
+This stage is where embedded UI APIs, SSO, synchronized Done/read state,
+cross-provider live drafts, encryption, portable identity, home migration,
+failover, retention/erasure and CRDT reclamation belong until their use cases and
+contracts are settled. Routine Stage-9 fixes do not depend on deciding them.
+
 ---
 
 ## Sequencing rules
@@ -282,11 +363,20 @@ tests alone do not pass this gate.
    if it does not constrain anything.
 4. **Nothing from a later stage may leak backward as a dependency.** If stage 3
    needs a CRDT to work, that is a bug in stage 3.
+5. **Stages 9–11 require recorded user/operator gates.** Prepare working code,
+   automation, evidence and a runnable script before requesting hands-on review.
+   Keep the gate task open until the user replies and blockers are resolved.
+   If a prerequisite gate is pending, useful same-stage documentation/testing
+   may continue; the next implementation stage must not be started silently.
+6. **Stage 12 is planning only.** A selected direction needs its own task queue
+   and governing decisions before production implementation. Do not infer an
+   approval from a roadmap heading or elapsed time.
 
 ## Explicitly not planned
 
 - A wave-level grouping object above conversations (see ADR 0001).
 - Speaking the original Wave Federation Protocol on the wire.
 - Forking or linking the AGPL Apache Wave source.
-- Any web or mobile client. Desktop only.
+- Any production web or mobile client. Desktop remains the adopted product;
+  T-1300 may compare backend/frontend options but does not authorize another client.
 - Wave's data types, schemas, or indexed-document model.

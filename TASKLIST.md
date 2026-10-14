@@ -1039,3 +1039,343 @@ reclamation or offline outgoing queue is claimed by this gate.
   code-review follow-ups, and cites binding contracts and primary external
   documentation; local document links and `git diff --check` pass. No runtime
   behavior changed; T-909 remains the last behavioral baseline.
+
+- [x] **T-911 — Adopt an executable product-completion roadmap.** **Done 2026-10-13.**
+  Translate T-910 into ordered tasks, explicit prerequisites, acceptance evidence,
+  user-testing checkpoints and decision-only work at the end.
+  *Done when:* ROADMAP, this queue, current state and agent entry points agree;
+  a fresh agent can select the next task and identify when to request deeper
+  planning or user testing; links/order checks pass; changes are committed/pushed.
+  *Evidence:* 27 open task cards across Stages 9–12 name dependencies, scope,
+  acceptance and escalation; the shared execution plan supplies real-window and
+  user/operator gates. Local links, task-ID uniqueness/order, stage mappings,
+  current-state/AGENTS entry points and `git diff --check` pass. Documentation
+  only; no feature task or user gate is claimed complete.
+
+---
+
+## Stage 9 — Complete trustworthy everyday workflows
+
+**Execution contract:** [product-completion plan](docs/plans/2026-10-13-product-completion.md).
+Read it before claiming any task below. These tasks are authorized implementation
+within existing semantics; Stage 9 starts at T-1000. Historical tasks stay closed.
+Each card names focused acceptance; the plan supplies shared build, real-window,
+evidence and escalation requirements. Dependencies are mandatory, not suggestions.
+
+- [ ] **T-1000 — Reproduce and repair formatted-paragraph activation.**
+  *Requires:* T-911. *Read:* T-909, T-910, `ConversationBody` rendering/event filter.
+  Start with a real formatted block through the accepted writer/host path, not
+  an invented view. Drive the text/viewport click, keyboard focus and selection.
+  Resolve the label/browser-to-row event path without intercepting controls.
+  *Done when:* plain and formatted paragraphs open usable editors through actual
+  clicks; buttons and text selection follow the documented gesture; a regression
+  fails on the old defect if reproduced. If no defect reproduces, retain a real
+  gesture test and record exact evidence rather than inventing a fix.
+  *Escalate:* only if click-versus-selection needs a product choice; prepare two
+  working gesture examples and state the conflict before asking the user.
+
+- [ ] **T-1001 — Recover rejected and unsaved contributions.**
+  *Requires:* T-1000. *Read:* ADR 0016, `ConversationPane::onSubmissionFailed`,
+  queue settlement and reply/edit recovery.
+  Drive an asynchronous rejected/refused root contribution, queue-persistence
+  failure and a failed reply. Recover user-authored text in the existing local
+  draft/conflict mechanism; retries require user action and a new batch identity.
+  Never turn transient failure into a receipt or retry a rejected batch silently.
+  *Done when:* the actual user can copy/edit/retry recovered text; refusal reveals
+  no remote detail; the corresponding local conflict survives restart where ADR
+  0016 requires it; accepted history contains neither duplicates nor lost intent.
+  *Escalate:* if recovery cannot be expressed by the current local conflict schema,
+  write the proposed local-storage change and migration before implementation.
+
+- [ ] **T-1002 — Prove typed content survives ordinary editing.**
+  *Requires:* T-1001. *Read:* Stage-4 formatting plan, Document/BlockBody,
+  protocol §4.5.3, spec 0005 and `ConversationWriter` text/typed paths.
+  Exercise text beside emphasis, link, attachment and checklist nodes. Repair
+  existing preservation paths; refuse an unsupported destructive edit visibly
+  while retaining the user's draft. Do not flatten canonical typed content.
+  *Done when:* accepted edit/restart/playback preserve unrelated nodes and marks;
+  concurrent text edits converge; unsupported content remains exact and readable;
+  the real editor shows a reason rather than silently dropping content.
+  *Escalate:* a new format, engine encoding or formatting concurrency policy needs
+  an ADR/spec/reader plan approved by the user; do not invent it to pass the test.
+
+- [ ] **T-1003 — Make save, pending and cancel behavior explicit.**
+  *Requires:* T-1002. *Read:* ADRs 0016–0017 and current pause-save behavior.
+  Describe existing save states and implement accurate feedback for unsent,
+  durably queued, accepted, retryable and rejected work. Explain Enter,
+  Shift+Enter and Escape at the point of use; keep connection status separate.
+  *Done when:* real pause/Enter/Escape, disconnect and rejection gestures agree
+  with displayed state, retain text appropriately and never claim unsent text is
+  durable. Document that Escape cannot undo an already accepted edit.
+  *Escalate:* changing autosave timing semantics or introducing accepted-operation
+  undo belongs to T-1302, not this task.
+
+- [ ] **T-1004 — Complete attachment upload and download in the GUI.**
+  *Requires:* T-1003. *Read:* ADR 0021, spec 0005 §3, T-801.
+  Inject `AttachmentTransfer` at composition; add file selection, bounded upload,
+  explicit referencing commit and download/save actions. Prefer a standalone
+  attachment paragraph initially; do not replace adjacent typed content. Cancel
+  and failure remain visible. Ask before overwriting a destination file; never
+  auto-execute a download. No bytes or paths in canonical events.
+  *Done when:* Alice selects a file, Bob saves identical bytes through his provider,
+  reference/bytes survive restart and authorized playback, and revocation denies
+  a new read. Cancel, oversize and transfer failure leave no accepted broken
+  reference. Evidence includes native gestures and digest comparison.
+  *Escalate:* streaming/resume or a larger size limit needs a new contract; keep
+  the current bounded 25 MiB transfer for this task.
+
+- [ ] **T-1005 — Create and edit checklists without seed scripts.**
+  *Requires:* T-1004. *Read:* spec 0005 §6 and T-804.
+  Add a typed checklist creation flow and label/item add/rename/remove controls.
+  Preserve item identities when renaming, use existing revision-checked typed
+  replacements, and retain input on a stale revision. Do not add ordering or
+  per-item CRDT semantics beyond the accepted schema.
+  *Done when:* two users create/edit/toggle a checklist through the real window;
+  stale replacement is explained with recoverable input; restart/replay and
+  unrelated typed-node preservation pass. No direct store mutation from widgets.
+  *Escalate:* assigning tasks, due dates or concurrent per-item merging is a new
+  content contract, outside this checklist workflow.
+
+- [ ] **T-1006 — Create and manage a private reply through the GUI.**
+  *Requires:* T-1005. *Read:* ADR 0018, protocol §4.1.1, T-601–T-603.
+  Add an explicit private-reply action on a live root block, participant selection
+  and atomic child creation/invites. Use the parent's home even when invoked
+  through a replica; show the exact selected audience, with no implied parent
+  membership. Reuse child participant management and existing authorized links.
+  If the writer lacks a neutral capability, specify it before adding it.
+  *Done when:* Alice creates a child with Bob through actual gestures; Carol sees
+  no id/title/count/content on screen or wire; a child-only member gets no parent
+  data; remove/reconnect/replay and last-owner refusal retain correct scopes.
+  *Escalate:* nested children, invite acceptance, cross-home children or a parent
+  placeholder violate current policy and require a user-approved new ADR.
+
+- [ ] **T-1007 — Connect and switch accounts without environment variables.**
+  *Requires:* T-1006. *Read:* app composition root, credentials and cache ownership.
+  Provide endpoint/address/password entry with explicit local mode and actionable
+  connection/authentication feedback. For this first flow keep passwords in
+  memory only; persist non-secret profile metadata. Isolate caches and producer
+  state by account and server profile; do not merge or move existing demo data.
+  Preserve CLI/env automation. Never write a password into logs or plain settings.
+  *Done when:* an empty profile signs in to an existing account without shell setup;
+  wrong password/offline endpoint is recoverable; profile restart opens its own
+  cache; two accounts/endpoints never share private data or producer identities.
+  *Escalate:* account signup, remembered secrets, SSO or mapping one actor across
+  providers needs a separate contract; no silent credential-store choice.
+
+- [ ] **T-1008 — Complete keyboard, selection and layout access.**
+  *Requires:* T-1007. *Read:* shell UI, T-909 and ONBOARDING traps.
+  Make actions reachable through focus/keyboard, give meaningful accessible names,
+  preserve a usable copy/select gesture, and repair narrow/high-DPI/long-paragraph
+  layout issues. Preserve flat sibling rendering and stable thread identities.
+  *Done when:* the Stage-9 workflows can be performed without hover-only controls;
+  native captures at narrow and wide sizes show readable text and reachable actions;
+  focus survives remote updates, and existing click/hover/delete regressions pass.
+  Record platform/display settings; do not claim a full accessibility audit from
+  object-name or label tests alone.
+  *Escalate:* if a gesture choice remains ambiguous after working prototypes,
+  prepare the alternatives for the Stage-9 user session.
+
+- [ ] **T-1009 — Run the Stage-9 user workflow gate.**
+  *Requires:* T-1000–T-1008. *Read:* plan §Stage 9 gate.
+  Prepare an isolated fresh-account walkthrough, builds, real-window automation,
+  screenshots and a user test script; then ask the user to try the completed flow.
+  Keep automation evidence and the user's observations separate.
+  *Done when:* the user confirms the script works without seed scripts/developer
+  intervention and blocking defects are repaired/retested. Record any accepted
+  limitation explicitly; an absent user response leaves this task open.
+  *Escalate:* this is a required hands-on checkpoint. Explain what to launch and
+  what to try; do not substitute a green CTest run for the user's assessment.
+
+## Stage 10 — A supportable single-provider pilot
+
+Start only after T-1009's gate. This stage prepares a controlled pilot, not an
+open Internet service or a new hosting business. See the execution plan for
+retained-data and external-deployment boundaries.
+
+- [ ] **T-1100 — Bind the pilot operating and data contract.**
+  *Requires:* T-1009. Inventory actual stores, blobs, identity counters, receipts,
+  secret handling, listener/TLS configuration and dependencies. Write the pilot
+  topology, backup/restore set, version/schema policy, supported platform and
+  measured-limit plan. Use a local/sandbox Linux deployment as the default.
+  *Done when:* the runbook specifies paths, permissions, ports, stop/start order,
+  validation commands and recovery behavior; preserving real pilot data replaces
+  the earlier no-installed-data assumption prospectively. Obtain the user's pilot
+  machine/domain/audience and retention expectations before using real services.
+  *Escalate:* incompatible upgrade or retention policy needs an ADR and user choice;
+  a report is not permission to reset data or change canonical history.
+
+- [ ] **T-1101 — Package a secure, reproducible single-provider service.**
+  *Requires:* T-1100. Add the documented supported launch/configuration path,
+  supervision and secure remote-client routing. Validate client TLS and avoid
+  command-line password provisioning. Supply secret-free sample configuration;
+  fail closed on missing trust/certificates. Keep the current client/provider
+  transport split. Build dependencies must be pinned/reproducible.
+  *Done when:* a fresh sandbox machine/environment can provision two accounts,
+  connect from a separate client process over verified secure routing, restart
+  the service and retain history. Document exact setup and failure messages.
+  *Escalate:* ask before publishing endpoints, changing DNS/firewall or installing
+  on the user's real host; prepare the runnable sandbox result first.
+
+- [ ] **T-1102 — Back up and restore the complete pilot state.**
+  *Requires:* T-1101. Follow the T-1100 inventory. Prefer a coherent stopped-service
+  backup first; use SQLite-aware copying and include immutable blobs, credentials,
+  receipts and producer state. Restore to isolated directories/ports. Prevent
+  restored producer identity state from running concurrently with its original.
+  *Done when:* a fresh restored host serves exact accepted ids/hashes, attachments,
+  private ACLs and retained duplicate receipts; reconnecting clients do not mint
+  duplicate events or counters. Document protection/restoration of secrets.
+  *Escalate:* online point-in-time backup or cross-host cloning needs a consistency
+  design; never copy a live WAL database and call it a complete backup.
+
+- [ ] **T-1103 — Prove retained-data upgrades and safe failure.**
+  *Requires:* T-1102. Create versioned fixtures from the supported pilot baseline;
+  state supported client/provider combinations. Exercise schema/reader upgrades
+  only on copies, with preflight backup, unsupported-version refusal and an
+  explicit recovery route. Do not promise downgrade after irreversible migration.
+  *Done when:* supported upgrade preserves history/positions/blobs/receipts and
+  private visibility, incompatible binaries stop before damage, and recovery
+  restores the original backed-up deployment. Publish the compatibility matrix.
+  *Escalate:* any incompatible reader/codec/schema change requires the user to
+  choose migration/release policy before implementation.
+
+- [ ] **T-1104 — Make pending work and service failures diagnosable.**
+  *Requires:* T-1103. Expose existing queue/conflict state and bounded service
+  diagnostics without payloads/secrets/private metadata. Explain disk/queue limits,
+  offline/retry/refusal states and safe operator actions; keep refusal responses
+  constant. No remote telemetry by default.
+  *Done when:* forced disk/queue/connection/authentication failures have useful
+  local explanations, text remains recoverable, and logs do not disclose secrets
+  or unauthorized child identifiers. Runbook maps each symptom to a safe check.
+  *Escalate:* automatic conflict resubmission, receipt expiry or raising protocol
+  limits needs policy review, not a diagnostics shortcut.
+
+- [ ] **T-1105 — Measure capacity and repair demonstrated bottlenecks.**
+  *Requires:* T-1104. Build a reproducible synthetic workload with agreed pilot
+  scale; report environment, conversation/history/user/blob sizes, render/typing/
+  catch-up latency and memory. Inspect row rebuild and small history-page costs.
+  Profile first; make bounded optimizations behind existing seams.
+  *Done when:* before/after measurements and correctness tests support any change;
+  a documented supported envelope fits the user's pilot workload. If no bottleneck
+  appears, publish limits and evidence without speculative rewrites.
+  *Escalate:* missing target workload, history compaction, receipt deletion, blob
+  erasure or CRDT reclamation needs explicit planning; do not invent thresholds
+  or delete retained history to improve benchmarks.
+
+- [ ] **T-1106 — Run a fresh-operator pilot and restore gate.**
+  *Requires:* T-1100–T-1105. Prepare the exact installation/backup/restore script and
+  failure checklist, then have the user or a user-designated operator follow it.
+  *Done when:* that operator deploys, connects two users, recovers a service outage,
+  restores an isolated backup and checks a private branch/attachment without
+  undocumented agent intervention; the user accepts the pilot operating envelope.
+  *Escalate:* required operator checkpoint; blocked external access leaves the
+  task open, with sandbox evidence clearly labeled.
+
+## Stage 11 — Operational federation with the existing model
+
+Start only after T-1106. Preserve ADR 0019's one-home authority, HTTPS data path,
+XMPP control plane and default-deny peer policy.
+
+- [ ] **T-1200 — Make two-provider deployment reproducible outside the demo.**
+  *Requires:* T-1106. Extend the supported runbook for separate provider stacks,
+  canonical domains, independently configured TLS/XMPP trust and service routing.
+  Test in isolated network environments using normal executables rather than
+  demo-only library injection. Document cross-provider draft limitations.
+  *Done when:* fresh stacks discover/replicate/forward writes; home/replica/client
+  hashes agree; an untrusted third provider is denied; restart retains state.
+  *Escalate:* real domains, certificate issuance, DNS or network changes require
+  the user's deployment details and authorization before affecting external state.
+
+- [ ] **T-1201 — Improve provider configuration and trust diagnostics.**
+  *Requires:* T-1200. Add configuration validation and exact actionable local
+  diagnostics for endpoint/domain/certificate/XMPP/trust mismatch. Complete
+  explicit CA configuration where the normal executable lacks it; never relax
+  certificate identity checks or auto-trust invited domains.
+  *Done when:* incorrect certificate, unknown peer and discovery failure fail
+  closed with secret-free operator messages; valid separate-host configuration
+  follows the runbook; trust revocation blocks new requests.
+  *Escalate:* open federation, alternate identity or trust-on-first-use changes
+  the model and belongs to a later decision.
+
+- [ ] **T-1202 — Exercise federation outages and privacy on real networks.**
+  *Requires:* T-1201. Prepare controllable isolation/loss/restart cases and obtain
+  user authorization before disrupting real services. Test concurrent edits,
+  uncertain submit/retry, lost notices, home outage, replica restart, participant/
+  trust revocation and independent private memberships.
+  *Done when:* accepted history converges with no relay-created sequence or
+  duplicate event; pending work and stale cached reads are honest; wire captures
+  show no unauthorized child disclosure; document measured recovery behavior.
+  *Escalate:* permanent home loss, rehosting or failover cannot be solved within
+  this task; record the limit and take it to T-1304.
+
+- [ ] **T-1203 — Publish reproducible wire conformance fixtures.**
+  *Requires:* T-1202. Package protocol/service vectors and a runnable verifier for
+  identities, negotiation, ACL/refusal, receipts, hash/frontier checks and typed
+  readers. Use existing canonical formats, not a new general SDK design.
+  *Done when:* independent processes consume the fixtures; malformed/unauthorized
+  vectors fail as specified; the guide states that two copies of our server do
+  not prove interoperability with an independent implementation.
+  *Escalate:* ask for a target implementer before commissioning a second server
+  implementation; scope that separately instead of expanding this task forever.
+
+- [ ] **T-1204 — Obtain the operational federation gate.**
+  *Requires:* T-1200–T-1203. Give the user a complete two-provider test script,
+  deployment evidence and explicit limitations; have independently configured
+  operators/users run invitation, edit, outage/recovery and private-reply flows.
+  *Done when:* the user accepts the deployment/recovery result, unresolved blocking
+  issues are repaired, and exact topology/evidence are recorded. Independent wire
+  interoperability remains unclaimed until a different implementation is tested.
+  *Escalate:* required hands-on checkpoint; do not call sandbox-only results a
+  separately administered deployment.
+
+## Stage 12 — User-led decisions before further architecture
+
+These are **planning-only tasks**, ordered after the practical work. They authorize
+research, local disposable prototypes and reviewable options, not production
+changes. Each ends with the user's explicit decision; silence keeps it open.
+A selected direction becomes a new ADR/spec/implementation queue with its own
+prerequisites. Do not implement every option or reopen rejected alternatives.
+
+- [ ] **T-1300 — Choose standalone product versus groupware integration.**
+  *Requires:* T-1204. Prepare options for companion/deep-link integration, a Qt
+  embeddable view/controller, and backend reuse by another frontend. Inventory
+  current private-pane/public-window boundaries; prototype a disposable host
+  integration only if useful. Name target groupware, identity ownership and
+  concrete meeting/project workflow; account for packaging/license constraints.
+  *Done when:* the user selects a target/direction or explicitly defers it, and
+  the resulting component/auth/acceptance plan is recorded. No production shell
+  API change or new web/mobile client is implied by this planning task.
+
+- [ ] **T-1301 — Choose richer authoring and useful automation.**
+  *Requires:* T-1300. Use dogfood observations to compare formatting commands,
+  selection-anchored replies, richer checklists and one scoped agenda/summary
+  robot. Separate existing-format UI from new typed schemas or external services.
+  *Done when:* the user prioritizes concrete workflows, permissions and sample
+  outputs, and the chosen work has replay/privacy/concurrency gates. Never add
+  arbitrary executable gadgets or send content to an external model by default.
+
+- [ ] **T-1302 — Decide change review, undo and draft recovery policy.**
+  *Requires:* T-1301. Demonstrate current playback/save/cancel behavior; compare
+  local-buffer undo, actor-scoped accepted-edit undo, diffs/unread navigation and
+  crash-safe unsent drafts. Explain concurrent edits, identity/marker pins,
+  retention, device ownership and what cannot be undone.
+  *Done when:* the user chooses exact behaviors through examples and a small
+  hands-on prototype; an ADR/spec states inversion/visibility and restart gates.
+  Existing replay/invertibility is not permission to implement generic Undo.
+
+- [ ] **T-1303 — Plan identity, awareness and synchronized personal state.**
+  *Requires:* T-1302. Compare SSO/session handoff, remembered-secret storage,
+  cross-provider ephemeral awareness and cross-device Done/read preferences.
+  Treat these as separate proposals; define ownership, ACLs, expiry/withdrawal,
+  device revocation and offline behavior. Recommend only demonstrated needs.
+  *Done when:* the user selects/defer each proposal and agrees on threat model
+  and user-visible semantics before interfaces or canonical operations change.
+
+- [ ] **T-1304 — Decide long-term federation, privacy and data lifecycle.**
+  *Requires:* T-1303. Prepare separate tradeoffs for provider portability/home
+  migration, permanent-home recovery, independent interoperability, encryption,
+  retention/erasure/compaction and physical CRDT reclamation. State conflicts
+  with current authority, search, robots, replay, receipts and anchor contracts.
+  *Done when:* the user selects investigation priorities or explicitly retains
+  current limits; each selected change has a new ADR path and adversarial test
+  plan. No failover, protocol replacement, byte recall or compaction is authorized
+  merely by reaching this task.
