@@ -28,6 +28,7 @@ set(waveshell_PRIVATE_HEADERS
     src/ConversationListDelegate.h
     src/ConversationRow.h
     src/ConversationPane.h
+    src/ChecklistEditorDialog.h
     src/ConversationBody.h
     src/ParticipantIdentity.h
     src/ConversationComposer.h
@@ -52,6 +53,7 @@ add_library(waveshell STATIC
     src/ConversationListDelegate.cpp
     src/ConversationRow.cpp
     src/ConversationPane.cpp
+    src/ChecklistEditorDialog.cpp
     src/ConversationBody.cpp
     src/ConversationComposer.cpp
     src/ParticipantBar.cpp

@@ -3629,3 +3629,16 @@ Alice/Bob provider gestures verified identical saved bytes by SHA-256 and
 path/byte-free event data; oversized input and transfer failure submit no
 reference. Dev/release builds, shell tests 194/194, focused native workflow 3/3
 and full socket-enabled CTest 25/25 pass. T-1005 is next.
+
+## 2026-10-14 — T-1005: create and edit checklists in the window
+
+Checklist authoring fits the accepted `checklist/v1` schema and ordinary typed
+body operations; no gadget runtime or merge semantics are needed. A native
+dialog creates the initial label/items and edits preserve ids for renamed rows.
+Each update replaces only the checklist node inside the current typed body and
+uses the displayed block revision. If that compare-and-swap fails, the client
+retains the attempted values per conversation so the user can reopen and review
+them against the refreshed canonical state. Two authenticated clients verified
+create, add/rename/remove, toggle, stale refusal, typed-node preservation,
+restart and playback. Both builds and all 25 socket-enabled CTest targets pass.
+T-1006 is next.

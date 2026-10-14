@@ -213,6 +213,9 @@ public:
     /// about avoiding.
     void commitEdit(const BlockId &block, const QString &body);
     void toggleChecklistItem(const BlockId &block, const QString &itemId, bool checked);
+    void createChecklist();
+    void editChecklist(const BlockId &block);
+    void submitChecklist(const std::optional<BlockId> &block, const ChecklistData &data);
 
     /// Abandons an edit. Nothing was sent, so nothing is withdrawn.
     void cancelEdit(const BlockId &block);
@@ -323,6 +326,7 @@ private:
     ConversationWriter *m_writer = nullptr;
     AttachmentTransfer *m_attachmentTransfer = nullptr;
     QPushButton *m_attachFile = nullptr;
+    QPushButton *m_createChecklist = nullptr;
 
     struct RemoteDraft
     {
@@ -511,6 +515,17 @@ private:
         bool previous = false;
     };
     QHash<QString, PendingChecklistToggle> m_pendingChecklistToggles;
+    struct PendingChecklistEdit
+    {
+        BlockId block;
+        ChecklistData data;
+        QString batchId;
+    };
+    QHash<QString, PendingChecklistEdit> m_pendingChecklistEdits;
+    QHash<QString, ChecklistData> m_recoverableChecklistEdits;
+    QHash<QString, ChecklistData> m_recoverableChecklistCreations;
+    std::optional<ChecklistData> m_pendingChecklistCreation;
+    QString m_pendingChecklistCreationBatchId;
 
     /// A stale edit whose answer arrived while its conversation was not on screen.
     ///

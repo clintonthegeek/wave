@@ -3,6 +3,7 @@
 
 #include "ConversationBody.h"
 #include "ConversationComposer.h"
+#include "ChecklistEditorDialog.h"
 
 #include "wave/ConversationWriter.h"
 #include "wave/Document.h"
@@ -17,6 +18,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QDialog>
 #include <QCryptographicHash>
 #include <QMimeDatabase>
 #include <QPushButton>
@@ -25,6 +27,7 @@
 #include <QStackedWidget>
 #include <QVBoxLayout>
 #include <QPointer>
+#include <QUuid>
 
 #include <algorithm>
 
@@ -229,6 +232,11 @@ void ConversationPane::buildUi()
     m_attachFile->setCursor(Qt::PointingHandCursor);
     connect(m_attachFile, &QPushButton::clicked, this, &ConversationPane::chooseAttachmentFile);
     columnLayout->addWidget(m_attachFile, 0, Qt::AlignLeft);
+    m_createChecklist = new QPushButton(i18n("New checklist…"), column);
+    m_createChecklist->setObjectName(QStringLiteral("createChecklistButton"));
+    m_createChecklist->setToolTip(i18n("Add a shared checklist to this conversation."));
+    connect(m_createChecklist, &QPushButton::clicked, this, &ConversationPane::createChecklist);
+    columnLayout->addWidget(m_createChecklist, 0, Qt::AlignLeft);
     columnLayout->addWidget(m_composer, 0);
     columnLayout->addStretch(1);
 
@@ -239,6 +247,8 @@ void ConversationPane::buildUi()
     connect(m_body, &ConversationBody::editCommitted, this, &ConversationPane::commitEdit);
     connect(m_body, &ConversationBody::checklistItemToggled,
             this, &ConversationPane::toggleChecklistItem);
+    connect(m_body, &ConversationBody::checklistEditRequested,
+            this, &ConversationPane::editChecklist);
     connect(m_body, &ConversationBody::editCancelled, this, &ConversationPane::cancelEdit);
     connect(m_body, &ConversationBody::editingChanged, this,
             &ConversationPane::onEditingChanged);
@@ -400,6 +410,8 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
     m_composer->setConversation(appendable);
     if (m_attachFile)
         m_attachFile->setEnabled(m_writer != nullptr && m_atHead);
+    if (m_createChecklist)
+        m_createChecklist->setEnabled(m_writer != nullptr && m_atHead);
     m_stack->setCurrentWidget(m_openPage);
 
     // After the composer is told which conversation this is. `setConversation` on the
@@ -430,6 +442,8 @@ void ConversationPane::setWriter(ConversationWriter *writer)
     m_writer = writer;
     if (m_attachFile)
         m_attachFile->setEnabled(m_writer != nullptr && m_atHead);
+    if (m_createChecklist)
+        m_createChecklist->setEnabled(m_writer != nullptr && m_atHead);
     m_body->setCanWrite(writer != nullptr);
     // The composer holds its own pointer, because `isWritable()` is a question it must
     // answer without reaching into the pane. Two references to one writer, not two
@@ -454,6 +468,10 @@ void ConversationPane::setWriter(ConversationWriter *writer)
                     auto pendingEdit = m_pendingEdits.find(conversation.value);
                     if (pendingEdit != m_pendingEdits.end() && pendingEdit->block == block)
                         pendingEdit->batchId = batchId;
+                    auto pendingChecklist = m_pendingChecklistEdits.find(conversation.value);
+                    if (pendingChecklist != m_pendingChecklistEdits.end()
+                        && pendingChecklist->block == block)
+                        pendingChecklist->batchId = batchId;
                     if (m_view && m_view->id == conversation) {
                         if (m_autoSave && m_autoSave->conversation == conversation
                             && m_autoSave->block == block)
@@ -487,6 +505,9 @@ void ConversationPane::setWriter(ConversationWriter *writer)
                 });
         connect(m_writer, &ConversationWriter::optimisticBatchStarted, this,
                 [this](const ConversationId &conversation, const QString &batchId, bool isReply) {
+                    if (!isReply && m_pendingChecklistCreation
+                        && m_pendingChecklistCreationBatchId.isEmpty())
+                        m_pendingChecklistCreationBatchId = batchId;
                     if (isReply) {
                         auto &items = m_pendingReplies[conversation.value];
                         const auto pending = std::find_if(items.rbegin(), items.rend(),
@@ -552,6 +573,43 @@ void ConversationPane::onBatchSettled(const ConversationId &conversation, const 
                                       ConversationWriter::Submission verdict, const QString &reason)
 {
     const QString key = conversation.value;
+    if (m_pendingChecklistCreation && m_pendingChecklistCreationBatchId == batchId) {
+        const ChecklistData attempted = *m_pendingChecklistCreation;
+        m_pendingChecklistCreation.reset();
+        m_pendingChecklistCreationBatchId.clear();
+        if (verdict == ConversationWriter::Submission::Applied)
+            m_recoverableChecklistCreations.remove(key);
+        else
+            m_recoverableChecklistCreations.insert(key, attempted);
+        if (m_view && m_view->id == conversation) {
+            if (verdict == ConversationWriter::Submission::Applied) {
+                m_composer->reportStatus(i18n("Checklist added to the wave."));
+            } else {
+                m_composer->reportError(reason);
+                m_composer->reportStatus(i18n("Checklist not saved. Choose New checklist to reopen your draft."));
+            }
+        }
+        return;
+    }
+    auto checklistEdit = m_pendingChecklistEdits.find(key);
+    if (checklistEdit != m_pendingChecklistEdits.end()
+        && checklistEdit->batchId == batchId) {
+        const PendingChecklistEdit attempted = checklistEdit.value();
+        m_pendingChecklistEdits.erase(checklistEdit);
+        if (verdict == ConversationWriter::Submission::Applied)
+            m_recoverableChecklistEdits.remove(key);
+        else
+            m_recoverableChecklistEdits.insert(key, attempted.data);
+        if (m_view && m_view->id == conversation) {
+            if (verdict == ConversationWriter::Submission::Applied) {
+                m_composer->reportStatus(i18n("Checklist changes saved to the wave."));
+            } else {
+                m_composer->reportError(reason);
+                m_composer->reportStatus(i18n("Checklist not saved. Choose Edit checklist to reopen your draft."));
+            }
+        }
+        return;
+    }
     auto contributions = m_pending.find(key);
     if (contributions != m_pending.end()) {
         auto item = std::find_if(contributions->begin(), contributions->end(),
@@ -1190,6 +1248,153 @@ void ConversationPane::toggleChecklistItem(const BlockId &block, const QString &
         m_composer->reportError(m_writer->lastError());
     } else {
         m_composer->reportError(QString());
+    }
+}
+
+void ConversationPane::createChecklist()
+{
+    if (!m_atHead || !m_writer || !m_view) {
+        m_composer->reportError(i18n("Open a writable conversation before adding a checklist."));
+        return;
+    }
+    if (m_pendingChecklistCreation || m_writer->isBusy()) {
+        m_composer->reportError(i18n("Another change is still being checked by the host."));
+        return;
+    }
+    ChecklistEditorDialog dialog(m_recoverableChecklistCreations.value(m_view->id.value), this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    submitChecklist(std::nullopt, dialog.checklist());
+}
+
+void ConversationPane::editChecklist(const BlockId &block)
+{
+    if (!m_atHead || !m_writer || !m_view) {
+        m_composer->reportError(i18n("Open a writable conversation before editing this checklist."));
+        return;
+    }
+    const BlockSummary *summary = nullptr;
+    for (const ThreadSummary &thread : m_view->threads) {
+        const auto found = std::find_if(thread.blocks.cbegin(), thread.blocks.cend(),
+            [&block](const BlockSummary &candidate) { return candidate.id == block; });
+        if (found != thread.blocks.cend()) {
+            summary = &*found;
+            break;
+        }
+    }
+    if (!summary || !summary->checklist) {
+        m_composer->reportError(i18n("This checklist is no longer available."));
+        return;
+    }
+    if (m_pendingChecklistEdits.contains(m_view->id.value) || m_writer->isBusy()) {
+        m_composer->reportError(i18n("Another change is still being checked by the host."));
+        return;
+    }
+    const ChecklistData initial = m_recoverableChecklistEdits.value(m_view->id.value,
+                                                                    *summary->checklist);
+    ChecklistEditorDialog dialog(initial, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    submitChecklist(block, dialog.checklist());
+}
+
+void ConversationPane::submitChecklist(const std::optional<BlockId> &block,
+                                       const ChecklistData &data)
+{
+    if (!m_atHead || !m_writer || !m_view)
+        return;
+    QList<TypedNode> nodes;
+    const BlockSummary *summary = nullptr;
+    if (block) {
+        for (const ThreadSummary &thread : m_view->threads) {
+            const auto found = std::find_if(thread.blocks.cbegin(), thread.blocks.cend(),
+                [&block](const BlockSummary &candidate) { return candidate.id == *block; });
+            if (found != thread.blocks.cend()) {
+                summary = &*found;
+                break;
+            }
+        }
+        if (!summary || summary->canonicalBody.isEmpty()) {
+            m_recoverableChecklistEdits.insert(m_view->id.value, data);
+            m_composer->reportError(i18n("This checklist changed before your edit could be saved."));
+            m_composer->reportStatus(i18n("Your checklist draft is available from Edit checklist."));
+            return;
+        }
+        QString parseError;
+        auto parsed = BlockBody::fromCanonicalBody(BodyFormat::waveBlocksJson(),
+                                                    summary->canonicalBody, &parseError);
+        if (!parsed || parsed->hasUnsupportedNodes()) {
+            m_recoverableChecklistEdits.insert(m_view->id.value, data);
+            m_composer->reportError(i18n("This checklist body could not be safely edited."));
+            return;
+        }
+        nodes = parsed->nodes();
+        auto checklist = std::find_if(nodes.begin(), nodes.end(), [](const TypedNode &node) {
+            return node.kind == TypedNodeKind::Checklist && node.checklist.has_value();
+        });
+        if (checklist == nodes.end()) {
+            m_composer->reportError(i18n("This checklist is no longer available."));
+            return;
+        }
+        checklist->checklist = data;
+    } else {
+        TypedNode node;
+        node.kind = TypedNodeKind::Checklist;
+        node.checklist = data;
+        nodes.append(node);
+    }
+    const QString canonical = BlockBody::fromNodes(BodyFormat::waveBlocksJson(),
+                                                    std::move(nodes)).canonicalBody();
+    QString validationError;
+    if (!BlockBody::fromCanonicalBody(BodyFormat::waveBlocksJson(), canonical,
+                                      &validationError)) {
+        if (block)
+            m_recoverableChecklistEdits.insert(m_view->id.value, data);
+        else
+            m_recoverableChecklistCreations.insert(m_view->id.value, data);
+        m_composer->reportError(i18n("Checklist not saved: %1", validationError));
+        m_composer->reportStatus(i18n("Your checklist draft is still available to edit."));
+        return;
+    }
+
+    const ConversationId conversation = m_view->id;
+    if (!block) {
+        if (m_pendingChecklistCreation || m_writer->isBusy()) {
+            m_recoverableChecklistCreations.insert(conversation.value, data);
+            m_composer->reportError(i18n("Another change is still being checked by the host."));
+            m_composer->reportStatus(i18n("Your checklist draft is available from New checklist."));
+            return;
+        }
+        m_pendingChecklistCreation = data;
+        m_pendingChecklistCreationBatchId.clear();
+        const auto created = m_writer->appendTypedToRoot(conversation, canonical,
+                                                         BodyFormat::waveBlocksJson());
+        if (!created || m_writer->submission() == ConversationWriter::Submission::Refused) {
+            m_pendingChecklistCreation.reset();
+            m_pendingChecklistCreationBatchId.clear();
+            m_recoverableChecklistCreations.insert(conversation.value, data);
+            m_composer->reportError(m_writer->lastError());
+            m_composer->reportStatus(i18n("Checklist not saved. Choose New checklist to reopen your draft."));
+        } else {
+            m_composer->reportStatus(i18n("Checklist sent to the host."));
+        }
+        return;
+    }
+
+    if (m_writer->isBusy() || m_pendingChecklistEdits.contains(conversation.value)) {
+        m_recoverableChecklistEdits.insert(conversation.value, data);
+        m_composer->reportError(i18n("Another change is still being checked by the host."));
+        m_composer->reportStatus(i18n("Your checklist draft is available from Edit checklist."));
+        return;
+    }
+    m_pendingChecklistEdits.insert(conversation.value, PendingChecklistEdit{*block, data, {}});
+    const bool submitted = m_writer->replaceTypedBody(conversation, *block, summary->revision,
+                                                       canonical, BodyFormat::waveBlocksJson());
+    if (!submitted || m_writer->submission() == ConversationWriter::Submission::Refused) {
+        m_pendingChecklistEdits.remove(conversation.value);
+        m_recoverableChecklistEdits.insert(conversation.value, data);
+        m_composer->reportError(m_writer->lastError());
+        m_composer->reportStatus(i18n("Checklist not saved. Choose Edit checklist to reopen your draft."));
     }
 }
 

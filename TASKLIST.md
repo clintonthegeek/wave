@@ -1193,7 +1193,7 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   194/194, focused GUI workflow passes 3/3 and full socket-enabled CTest passes
   25/25. Native capture: `docs/images/t1004-attachment-download.png`.
 
-- [ ] **T-1005 — Create and edit checklists without seed scripts.**
+- [x] **T-1005 — Create and edit checklists without seed scripts.**
   *Requires:* T-1004. *Read:* spec 0005 §6 and T-804.
   Add a typed checklist creation flow and label/item add/rename/remove controls.
   Preserve item identities when renaming, use existing revision-checked typed
@@ -1204,6 +1204,14 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   unrelated typed-node preservation pass. No direct store mutation from widgets.
   *Escalate:* assigning tasks, due dates or concurrent per-item merging is a new
   content contract, outside this checklist workflow.
+  *Plan:* [`docs/plans/2026-10-14-t1005-checklist-creation-ui.md`](docs/plans/2026-10-14-t1005-checklist-creation-ui.md).
+  *Evidence:* Native checklist dialog creates a typed root block; checklist
+  controls add, rename and remove items while preserving ids on rename. Alice and
+  Bob exercise create/edit/toggle through real provider-backed panes. A stale
+  revision leaves canonical state unchanged and reopens with the attempted
+  values; unrelated typed text, restart and historical playback are preserved.
+  Dev/release builds and socket-enabled CTest 25/25 pass. Capture:
+  `docs/images/t1005-checklist-editor.png`.
 
 - [ ] **T-1006 — Create and manage a private reply through the GUI.**
   *Requires:* T-1005. *Read:* ADR 0018, protocol §4.1.1, T-601–T-603.

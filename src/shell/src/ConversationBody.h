@@ -236,6 +236,7 @@ Q_SIGNALS:
     /// shown and only the pane knows which read produced it.
     void editCommitted(const Wave::BlockId &block, const QString &body);
     void checklistItemToggled(const Wave::BlockId &block, const QString &itemId, bool checked);
+    void checklistEditRequested(const Wave::BlockId &block);
 
     /// The user's current block text/caret, not a durable edit.
     void editingChanged(const Wave::BlockId &block, const QString &body, int cursor);

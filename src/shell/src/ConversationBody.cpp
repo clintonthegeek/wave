@@ -586,7 +586,20 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
         label->setObjectName(QStringLiteral("checklistLabel"));
         label->setTextFormat(Qt::PlainText);
         label->setWordWrap(true);
-        checklistLayout->addWidget(label);
+        auto *heading = new QWidget(checklist);
+        auto *headingLayout = new QHBoxLayout(heading);
+        headingLayout->setContentsMargins(0, 0, 0, 0);
+        headingLayout->addWidget(label, 1);
+        auto *editChecklist = new QPushButton(i18n("Edit checklist…"), heading);
+        editChecklist->setObjectName(QStringLiteral("editChecklistButton"));
+        editChecklist->setProperty("blockId", block.id.value);
+        editChecklist->setEnabled(!m_readOnly && m_canWrite);
+        editChecklist->setToolTip(i18n("Add, rename or remove checklist items."));
+        connect(editChecklist, &QPushButton::clicked, this, [this, blockId = block.id] {
+            Q_EMIT checklistEditRequested(blockId);
+        });
+        headingLayout->addWidget(editChecklist);
+        checklistLayout->addWidget(heading);
         for (const ChecklistItem &item : block.checklist->items) {
             auto *itemRow = new QWidget(checklist);
             auto *itemLayout = new QHBoxLayout(itemRow);

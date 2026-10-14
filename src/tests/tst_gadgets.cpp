@@ -18,13 +18,21 @@
 
 #include <KLocalizedString>
 #include <QCheckBox>
+#include <QApplication>
+#include <QDialog>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLineEdit>
+#include <QInputDialog>
+#include <QListWidget>
+#include <QPushButton>
 #include <QTemporaryDir>
+#include <QTimer>
+#include <QPixmap>
 #include <QtTest>
 
 #include <algorithm>
@@ -54,6 +62,56 @@ const BlockSummary *findBlock(const ConversationView &view,
       return &*found;
   }
   return nullptr;
+}
+
+void fillChecklistDialog(const QString &label, const QStringList &items,
+                         const QString &renameFirst = {}, bool removeSecond = false)
+{
+  QTimer::singleShot(0, [label, items, renameFirst, removeSecond] {
+    auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+    if (!dialog)
+      return;
+    if (auto *editor = dialog->findChild<QLineEdit *>(
+            QStringLiteral("checklistLabelEditor")))
+      editor->setText(label);
+    auto *add = dialog->findChild<QPushButton *>(
+        QStringLiteral("checklistAddItemButton"));
+    auto *list = dialog->findChild<QListWidget *>(
+        QStringLiteral("checklistItemsEditor"));
+    if (!renameFirst.isEmpty() && list && list->count() > 0) {
+      list->setCurrentRow(0);
+      QTimer::singleShot(0, [renameFirst] {
+        auto *input = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+        if (!input)
+          return;
+        if (auto *editor = input->findChild<QLineEdit *>())
+          editor->setText(renameFirst);
+        input->accept();
+      });
+      if (auto *rename = dialog->findChild<QPushButton *>(
+              QStringLiteral("checklistRenameItemButton")))
+        rename->click();
+    }
+    if (removeSecond && list && list->count() > 1) {
+      list->setCurrentRow(1);
+      if (auto *remove = dialog->findChild<QPushButton *>(
+              QStringLiteral("checklistRemoveItemButton")))
+        remove->click();
+    }
+    for (const QString &text : items) {
+      QTimer::singleShot(0, [text] {
+        auto *input = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+        if (!input)
+          return;
+        if (auto *editor = input->findChild<QLineEdit *>())
+          editor->setText(text);
+        input->accept();
+      });
+      if (add)
+        add->click();
+    }
+    dialog->accept();
+  });
 }
 } // namespace
 
@@ -185,6 +243,7 @@ private Q_SLOTS:
     ConversationId conversation;
     Seq createdAt;
     Seq editedAt;
+    std::optional<BlockId> addedChecklistBlock;
 
     {
       EventStore store(eventPath);
@@ -287,8 +346,10 @@ private Q_SLOTS:
                                    .toObject()
                                    .value(QStringLiteral("valid"))
                                    .toObject();
+      const QJsonObject adjacentText{{QStringLiteral("type"), QStringLiteral("text")},
+                                    {QStringLiteral("text"), QStringLiteral("Keep this note")}};
       const QString body = QString::fromUtf8(
-          QJsonDocument(QJsonArray{node}).toJson(QJsonDocument::Compact));
+          QJsonDocument(QJsonArray{adjacentText, node}).toJson(QJsonDocument::Compact));
       InsertBlock insert;
       insert.block = block;
       insert.parentThread = ThreadId{QStringLiteral("root")};
@@ -427,6 +488,33 @@ private Q_SLOTS:
                "replacement");
       editedAt = store.lastSeq(conversation);
 
+      source.setActor(alice);
+      const auto latestAliceView = source.conversation(conversation);
+      QVERIFY2(latestAliceView.has_value(), "Alice must re-read the accepted toggle");
+      alicePane.setConversation(latestAliceView);
+      auto *editOriginal = alicePane.body()->findChild<QPushButton *>(
+          QStringLiteral("editChecklistButton"));
+      QVERIFY2(editOriginal, "the native checklist must expose its edit action");
+      const QString originalItemId = aliceSummary->checklist->items.first().id;
+      fillChecklistDialog(QStringLiteral("Release tasks"), {QStringLiteral("Announce")},
+                          QStringLiteral("Review build"), true);
+      editOriginal->click();
+      QVERIFY2(waitFor([&] { return store.lastSeq(conversation) > editedAt; }),
+               "renaming, removing and adding checklist items must submit a typed replacement");
+      editedAt = store.lastSeq(conversation);
+      source.setActor(alice);
+      const auto editedAliceView = source.conversation(conversation);
+      QVERIFY2(editedAliceView.has_value(), "Alice must read her accepted checklist edit");
+      const BlockSummary *editedSummary = findBlock(*editedAliceView, block);
+      QVERIFY2(editedSummary && editedSummary->checklist,
+               "the edited checklist must remain a registered typed node");
+      QCOMPARE(editedSummary->checklist->label, QStringLiteral("Release tasks"));
+      QCOMPARE(editedSummary->checklist->items.size(), 2);
+      QCOMPARE(editedSummary->checklist->items.first().id, originalItemId);
+      QCOMPARE(editedSummary->checklist->items.first().text, QStringLiteral("Review build"));
+      QVERIFY2(editedSummary->canonicalBody.contains(QStringLiteral("Keep this note")),
+               "editing a checklist must preserve the adjacent typed text node");
+
       // Bob still holds revision one. His stale native toggle is refused, and
       // the renderer restores the host state instead of inventing a merge.
       bobChecks.at(1)->click();
@@ -439,6 +527,75 @@ private Q_SLOTS:
                    ->isChecked(),
                true);
       QCOMPARE(store.lastSeq(conversation), editedAt);
+
+      ChecklistData bobAttempt = *findBlock(*bobView, block)->checklist;
+      bobAttempt.label = QStringLiteral("Bob's unsaved checklist");
+      bobPane.submitChecklist(block, bobAttempt);
+      QVERIFY2(waitFor([&] {
+                 return bobPane.composer()->statusText().contains(QStringLiteral("reopen your draft"));
+               }), qPrintable(QStringLiteral("a stale replacement must leave the attempted checklist available to reopen; status: %1; error: %2")
+                                  .arg(bobPane.composer()->statusText(), bobPane.composer()->errorText())));
+      source.setActor(bob);
+      const auto refreshedBobView = source.conversation(conversation);
+      QVERIFY2(refreshedBobView.has_value(), "Bob must refresh after the host reports a stale revision");
+      bobPane.setConversation(refreshedBobView);
+      bool recoveredDialog = false;
+      QTimer::singleShot(0, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        auto *labelEditor = dialog ? dialog->findChild<QLineEdit *>(
+                                        QStringLiteral("checklistLabelEditor")) : nullptr;
+        auto *itemsEditor = dialog ? dialog->findChild<QListWidget *>(
+                                        QStringLiteral("checklistItemsEditor")) : nullptr;
+        recoveredDialog = labelEditor && itemsEditor
+            && labelEditor->text() == QStringLiteral("Bob's unsaved checklist")
+            && itemsEditor->count() == bobAttempt.items.size();
+        if (dialog)
+          dialog->reject();
+      });
+      auto editButtons = bobPane.body()->findChildren<QPushButton *>(
+          QStringLiteral("editChecklistButton"));
+      QVERIFY2(!editButtons.isEmpty(), "Bob must still have an edit affordance for the checklist");
+      editButtons.first()->click();
+      QVERIFY2(recoveredDialog,
+               "the reopened editor must contain Bob's rejected label and item data");
+
+      auto *newChecklist = alicePane.findChild<QPushButton *>(
+          QStringLiteral("createChecklistButton"));
+      QVERIFY2(newChecklist && newChecklist->isEnabled(),
+               "a writable head view must offer checklist creation");
+      fillChecklistDialog(QStringLiteral("Launch"),
+                          {QStringLiteral("Review build"), QStringLiteral("Ship release")});
+      newChecklist->click();
+      QVERIFY2(waitFor([&] { return store.lastSeq(conversation) > editedAt; }),
+               "creating a checklist through the native dialog must append a typed block");
+      editedAt = store.lastSeq(conversation);
+      source.setActor(alice);
+      const auto createdChecklistView = source.conversation(conversation);
+      QVERIFY2(createdChecklistView.has_value(), "Alice must see her newly created checklist");
+      alicePane.setConversation(createdChecklistView);
+      for (const ThreadSummary &thread : createdChecklistView->threads) {
+        for (const BlockSummary &candidate : thread.blocks) {
+          if (candidate.checklist && candidate.id != block) {
+            addedChecklistBlock = candidate.id;
+            QCOMPARE(candidate.checklist->label, QStringLiteral("Launch"));
+            QCOMPARE(candidate.checklist->items.size(), 2);
+            QCOMPARE(candidate.checklist->items.at(1).text, QStringLiteral("Ship release"));
+          }
+        }
+      }
+      QVERIFY2(addedChecklistBlock.has_value(),
+               "the native creation flow must add an independent checklist block");
+      source.setActor(bob);
+      const auto bobCreatedChecklistView = source.conversation(conversation);
+      QVERIFY2(bobCreatedChecklistView.has_value(), "Bob must read the created checklist");
+      const BlockSummary *bobCreatedChecklist = findBlock(*bobCreatedChecklistView,
+                                                           *addedChecklistBlock);
+      QVERIFY2(bobCreatedChecklist && bobCreatedChecklist->checklist,
+               "the second authenticated user must receive the typed checklist");
+      QCOMPARE(bobCreatedChecklist->checklist->label, QStringLiteral("Launch"));
+      const QString capturePath = qEnvironmentVariable("WAVE_CHECKLIST_CAPTURE");
+      if (!capturePath.isEmpty())
+        QVERIFY2(alicePane.grab().save(capturePath), "the native checklist capture must save");
 
       const QList<Event> log = store.eventsUpTo(conversation, editedAt);
       bool foundGadget = false;
@@ -463,6 +620,17 @@ private Q_SLOTS:
     QVERIFY2(!reopened.open(),
              "the canonical log must rebuild after host restart");
     QCOMPARE(reopened.lastSeq(conversation), editedAt);
+    const auto finalPlayback =
+        ConversationProjection::replayTo(reopened, conversation, editedAt);
+    const BlockProjection *finalChecklistBlock = finalPlayback.block(block);
+    QVERIFY2(finalChecklistBlock != nullptr,
+             "playback at the final sequence must reconstruct the edited checklist");
+    const auto finalChecklistBody = BlockBody::fromCanonicalBody(
+        finalChecklistBlock->bodyFormat, finalChecklistBlock->body);
+    QVERIFY2(finalChecklistBody.has_value(),
+             "the final checklist edit must replay as a typed body");
+    QCOMPARE(finalChecklistBody->nodes().last().checklist->label,
+             QStringLiteral("Release tasks"));
     const auto beforeEdit =
         ConversationProjection::replayTo(reopened, conversation, createdAt);
     const BlockProjection *historicalBlock = beforeEdit.block(block);
@@ -472,7 +640,7 @@ private Q_SLOTS:
         historicalBlock->bodyFormat, historicalBlock->body);
     QVERIFY2(historicalBody.has_value(),
              "the earlier typed body must remain parseable");
-    QCOMPARE(historicalBody->nodes().first().checklist->items.first().checked,
+    QCOMPARE(historicalBody->nodes().last().checklist->items.first().checked,
              false);
 
     LocalStore localState(directory.path());
@@ -492,6 +660,12 @@ private Q_SLOTS:
                                      "checklist block after restart");
     QCOMPARE(aliceBlock->checklist, bobBlock->checklist);
     QCOMPARE(aliceBlock->checklist->items.first().checked, true);
+    const BlockSummary *aliceAddedChecklist = findBlock(*aliceView, *addedChecklistBlock);
+    const BlockSummary *bobAddedChecklist = findBlock(*bobView, *addedChecklistBlock);
+    QVERIFY2(aliceAddedChecklist && bobAddedChecklist,
+             "restart must reconstruct Alice's new checklist for both participants");
+    QCOMPARE(aliceAddedChecklist->checklist, bobAddedChecklist->checklist);
+    QCOMPARE(aliceAddedChecklist->checklist->items.size(), 2);
 
     ConversationBody aliceBody;
     ConversationBody bobBody;
@@ -500,10 +674,10 @@ private Q_SLOTS:
     QCOMPARE(
         aliceBody.findChildren<QCheckBox *>(QStringLiteral("checklistItem"))
             .size(),
-        2);
+        4);
     QCOMPARE(bobBody.findChildren<QCheckBox *>(QStringLiteral("checklistItem"))
                  .size(),
-             2);
+             4);
     source.setActor(outsider);
     QVERIFY2(!source.conversation(conversation),
              "a non-member must receive no checklist body");
