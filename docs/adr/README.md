@@ -30,7 +30,12 @@ advice.** If your change contradicts one, stop and follow the
 | [0022](0022-conversation-search-seam.md) | Search uses a separate actor-scoped read seam | accepted |
 | [0023](0023-full-unicode-search-folding.md) | Search uses ICU full Unicode case-folding in the store | accepted |
 | [0024](0024-robot-credential-sessions.md) | Robots authenticate through scoped service credentials | accepted |
+| [0025](0025-semantic-playback-read-seam.md) | Semantic playback is an authorized read seam | accepted |
+| [0026](0026-provider-service-requires-protocol-3.md) | Provider service requires protocol 3 | accepted |
 | [0027](0027-rejected-batch-recovery-and-dependency-barriers.md) | Rejected batches recover through explicit replacement/discard barriers | accepted |
+| [0028](0028-typed-body-text-replacement-safety.md) | Typed bodies cannot fall back to plain-text replacement | accepted |
+| [0029](0029-batch-durability-progress-signal.md) | Batch durability has a payload-free, batch-correlated signal | accepted |
+| [0030](0030-replicas-forward-anchored-child-creation-to-home.md) | Replicas forward anchored child creation to the parent home | accepted |
 
 ## How to write one
 

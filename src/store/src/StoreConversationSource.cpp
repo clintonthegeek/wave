@@ -256,7 +256,7 @@ using VisibleChildLinks = QHash<QString, QList<SubConversationLink>>;
 /// a conversation the actor currently reads. Parent membership was checked by
 /// the caller before this query, so the resulting links require both ACLs.
 VisibleChildLinks visibleChildLinks(EventStore &store, const Actor &actor,
-                                    const ConversationId &parent)
+                                    const ConversationId &parent, const LogCache *cache)
 {
     VisibleChildLinks links;
     const auto conversations = store.conversationsFor(actor);
@@ -265,6 +265,8 @@ VisibleChildLinks visibleChildLinks(EventStore &store, const Actor &actor,
 
     for (const ConversationId &child : *conversations) {
         if (child == parent)
+            continue;
+        if (cache && cache->membershipKnown() && !cache->isAuthorized(child))
             continue;
         const QList<Event> firstEvent = store.eventsUpTo(child, Seq{1});
         if (firstEvent.isEmpty())
@@ -276,6 +278,18 @@ VisibleChildLinks visibleChildLinks(EventStore &store, const Actor &actor,
             SubConversationLink{child, create->anchor->anchor.position});
     }
     return links;
+}
+
+std::optional<ConversationAnchor> authorizedConversationAnchor(
+    EventStore &store, const Actor &actor, const ConversationId &conversation)
+{
+    if (!store.actorMayRead(conversation, actor))
+        return std::nullopt;
+    const QList<Event> firstEvent = store.eventsUpTo(conversation, Seq{1});
+    if (firstEvent.isEmpty())
+        return std::nullopt;
+    const auto *create = std::get_if<CreateConversation>(&firstEvent.first().operation);
+    return create ? create->anchor : std::nullopt;
 }
 
 /// The ordered thread and block metadata for one conversation, read from the live
@@ -514,6 +528,12 @@ StoreConversationSource::StoreConversationSource(EventStore &store,
     if (m_transport) {
         connect(m_transport, &WaveTransport::pendingWorkChanged,
                 this, &ConversationSource::pendingChangesChanged);
+        connect(m_transport, &WaveTransport::membershipAnnounced, this,
+                [this](const QList<ConversationId> &) {
+                    // The server membership set is authoritative immediately, even if a
+                    // revoked conversation's cached log still contains the old member row.
+                    Q_EMIT conversationsChanged();
+                });
         connect(m_transport, &WaveTransport::batchResolved, this,
                 [this](const ConversationId &conversation, const QString &,
                        const QList<OperationOutcome> &outcomes) {
@@ -795,7 +815,8 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
         m_error.clear();
         return std::nullopt;
     }
-    const VisibleChildLinks childLinks = visibleChildLinks(m_store, m_actor, id);
+    const VisibleChildLinks childLinks = visibleChildLinks(m_store, m_actor, id, m_cache);
+    const auto subConversationAnchor = authorizedConversationAnchor(m_store, m_actor, id);
 
     // local.db is a disposable rendering cache. Current membership is checked
     // above and the snapshot is bound to the exact accepted prefix before any
@@ -814,6 +835,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
         if (currentHash && *currentHash == HistoryHash{snapshotHash}
             && decodeConversationSnapshot(**payload, m_actor, id, snapshotSeq, snapshotHash, restored)) {
             restored.archived = m_local.isArchivedIn(m_actor, id);
+            restored.subConversationAnchor = subConversationAnchor;
             m_error.clear();
             return restored;
         }
@@ -833,6 +855,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
 
     ConversationView view;
     view.id = state.conversation;
+    view.subConversationAnchor = subConversationAnchor;
     view.title = state.title;
     view.creator = state.creator;
     view.lastActivity = state.seqHighWater;
@@ -914,7 +937,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
         m_error.clear();
         return std::nullopt;
     }
-    const VisibleChildLinks childLinks = visibleChildLinks(m_store, m_actor, id);
+    const VisibleChildLinks childLinks = visibleChildLinks(m_store, m_actor, id, m_cache);
 
     // The head, through the live projection: no fold, no copy, and the answer is the same one the
     // ordinary read gives. That is the whole of "the head is this method", and it is why a scrub
@@ -950,6 +973,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
     // rather than a property of which branch was taken — which is the only way it stays true when
     // a third branch is added later.
     const Seq cut = upTo.value < visible->value ? upTo : *visible;
+    const auto subConversationAnchor = authorizedConversationAnchor(m_store, m_actor, id);
 
     ConversationProjection replayed(QSqlDatabase{}, ProjectionState{}, m_store.createDocument(id));
     replayed.applyAll(m_store.eventsUpTo(id, cut));
@@ -958,6 +982,7 @@ std::optional<ConversationView> StoreConversationSource::conversation(const Conv
 
     ConversationView view;
     view.id = state.conversation;
+    view.subConversationAnchor = subConversationAnchor;
     view.title = state.title;
     view.creator = state.creator;
     // `seqHighWater` here is the highest seq *in this fold*, so `lastActivity` answers "how far
@@ -1115,6 +1140,9 @@ QString StoreConversationSource::describe() const
 std::optional<Seq> StoreConversationSource::visibleSeqFor(const ConversationId &conversation) const
 {
     if (!m_store.isOpen())
+        return std::nullopt;
+
+    if (m_cache && m_cache->membershipKnown() && !m_cache->isAuthorized(conversation))
         return std::nullopt;
 
     if (!m_cache) {

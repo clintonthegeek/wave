@@ -25,6 +25,8 @@
 #include <QPlainTextEdit>
 #include <QTextCursor>
 #include <QPushButton>
+#include <QToolButton>
+#include <QIcon>
 #include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QTimer>
@@ -575,6 +577,19 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
     else
         rowLayout->addWidget(body, 1);
 
+    if (depth == 0 && !block.deleted && !m_readOnly && m_canWrite
+        && m_canCreatePrivateReply) {
+        auto *privateReply = new QToolButton(row);
+        privateReply->setObjectName(QStringLiteral("createPrivateReplyButton"));
+        privateReply->setIcon(QIcon::fromTheme(QStringLiteral("mail-message-new")));
+        privateReply->setToolTip(i18n("Create a private reply anchored to this paragraph…"));
+        privateReply->setAccessibleName(i18n("Create a private reply anchored to this paragraph"));
+        connect(privateReply, &QToolButton::clicked, this, [this, blockId = block.id] {
+            Q_EMIT privateReplyRequested(blockId);
+        });
+        rowLayout->addWidget(privateReply, 0, Qt::AlignTop);
+    }
+
     if (block.checklist && block.unsupportedBody.isEmpty() && !block.deleted) {
         if (block.body.isEmpty())
             body->hide();
@@ -1005,6 +1020,11 @@ void ConversationBody::setCanWrite(bool canWrite)
     m_canWrite = canWrite;
     for (QCheckBox *item : findChildren<QCheckBox *>(QStringLiteral("checklistItem")))
         item->setEnabled(m_canWrite && !m_readOnly);
+}
+
+void ConversationBody::setCanCreatePrivateReply(bool canCreate)
+{
+    m_canCreatePrivateReply = canCreate;
 }
 
 void ConversationBody::setChecklistItemsEnabled(bool enabled)

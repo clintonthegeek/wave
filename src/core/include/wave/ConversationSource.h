@@ -233,6 +233,9 @@ struct ConversationView
     ConversationId id;
     QString title;
     Actor creator;
+    /// Present only to a current member when this conversation is an anchored
+    /// private child. It lets the shell enforce ADR 0018's one-level limit.
+    std::optional<ConversationAnchor> subConversationAnchor;
 
     /// §3.1's current member set. Membership, not roles — and **ordered**: join
     /// order, oldest member first.

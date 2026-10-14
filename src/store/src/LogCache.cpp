@@ -310,6 +310,10 @@ void LogCache::onMembership(const QList<ConversationId> &conversations)
 {
     // The host's list replaces ours. Keeping a conversation it omitted would subscribe
     // to something this actor may not read, and that refusal drops the session.
+    m_membershipKnown = true;
+    m_authorized.clear();
+    for (const ConversationId &conversation : conversations)
+        m_authorized.insert(conversation.value);
     m_watched = conversations;
     catchUp();
 }

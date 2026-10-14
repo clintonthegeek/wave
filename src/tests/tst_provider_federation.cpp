@@ -688,51 +688,6 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
                          [](const auto &notice) { return notice.seq == Seq{6}; }),
              "beta did not receive the second committed invalidation after its forwarded edit");
 
-    const ConversationId child{QString(32, QLatin1Char('2'))
-                               + QStringLiteral("@alpha.localhost")};
-    const Actor carolActor{QStringLiteral("carol@beta.localhost")};
-    alphaTransport.setActor(owner);
-    alphaTransport.submit(OperationBatch::create(
-        child,
-        {Operation{CreateConversation{
-                       child, Host{QStringLiteral("alpha.localhost")},
-                       QStringLiteral("Child only"),
-                       ConversationAnchor{invitation.conversation,
-                                         Anchor{alphaBlock.block, Position::null()}}}},
-         Operation{AddParticipant{carolActor, Role::Participant}}}));
-    QVERIFY2(openingOutcomes.size() == 2
-                 && std::holds_alternative<Applied>(openingOutcomes.last()),
-             "alpha could not commit the private child and beta's child-only member");
-    QTRY_COMPARE_WITH_TIMEOUT(betaReplica.committedSeq(child), Seq{2}, 10000);
-    QVERIFY2(replicaSync.canServeReplica(child),
-             "beta did not inventory the child through its current child-only member");
-    QVERIFY2(alphaStore.actorMayRead(invitation.conversation, bobActor),
-             "alpha's parent ACL lost beta's parent member while creating the child");
-    QVERIFY2(betaReplica.actorMayRead(invitation.conversation, bobActor),
-             "beta's parent-only member lost its parent conversation access");
-    QVERIFY2(!betaReplica.actorMayRead(child, bobActor),
-             "replication made a parent-only beta member a child member");
-    QVERIFY2(betaReplica.actorMayRead(child, carolActor),
-             "the child-only beta member did not receive the child replica");
-    QVERIFY2(!betaReplica.actorMayRead(invitation.conversation, carolActor),
-             "child membership leaked the parent conversation to the child-only actor");
-
-    Wire::Request gammaChildRequest;
-    gammaChildRequest.conversation = child;
-    gammaChildRequest.history = HistoryExpectation::verifyAgainst(Canonical::genesisHash());
-    bool gammaChildDone = false;
-    std::optional<Wire::Frame> gammaChildHistory;
-    QString gammaChildError;
-    gammaClient.history(gammaChildRequest,
-        [&](std::optional<Wire::Frame> frame, QString error) {
-            gammaChildHistory = std::move(frame);
-            gammaChildError = std::move(error);
-            gammaChildDone = true;
-        });
-    QTRY_VERIFY_WITH_TIMEOUT(gammaChildDone, 10000);
-    QVERIFY2(!gammaChildHistory && !gammaChildError.isEmpty(),
-             "the third provider received the private child history");
-
     int duplicateNoticeCatchups = 0;
     connect(&replicaSync, &Server::ProviderReplicaSync::caughtUp, &replicaSync,
             [&duplicateNoticeCatchups, &invalidation](const ConversationId &conversation, Seq) {
@@ -809,6 +764,58 @@ void TestProviderFederation::independentProvidersDiscoverExchangePresenceAndDeli
     QCOMPARE(*fetchedFederatedBytes, federatedAttachmentBytes);
     QCOMPARE(betaBlobs.read(*federatedReference),
              std::optional<QByteArray>(federatedAttachmentBytes));
+
+    const ConversationId child{QString(32, QLatin1Char('2'))
+                               + QStringLiteral("@alpha.localhost")};
+    const Actor carolActor{QStringLiteral("carol@beta.localhost")};
+    betaOutcomes.clear();
+    betaSocket.submit(OperationBatch::create(
+        child,
+        {Operation{CreateConversation{
+                       child, Host{QStringLiteral("alpha.localhost")},
+                       QStringLiteral("Child only"),
+                       ConversationAnchor{invitation.conversation,
+                                         Anchor{alphaBlock.block, Position::null()}}}},
+         Operation{AddParticipant{carolActor, Role::Participant}}}));
+    QTRY_COMPARE_WITH_TIMEOUT(betaOutcomes.size(), 1, 10000);
+    QVERIFY2(betaOutcomes.first().size() == 2
+                 && std::holds_alternative<Applied>(betaOutcomes.first().first())
+                 && std::holds_alternative<Applied>(betaOutcomes.first().last()),
+             "alpha did not atomically accept a participant's anchored-child create forwarded from beta");
+    QTRY_COMPARE_WITH_TIMEOUT(betaReplica.committedSeq(child), Seq{2}, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(replicaSync.canServeReplica(child), 10000);
+    QVERIFY2(replicaSync.canServeReplica(child),
+             "beta did not inventory the child through its current child-only member");
+    QVERIFY2(alphaStore.actorMayRead(invitation.conversation, bobActor),
+             "alpha's parent ACL lost beta's parent member while creating the child");
+    QVERIFY2(betaReplica.actorMayRead(invitation.conversation, bobActor),
+             "beta's parent-only member lost its parent conversation access");
+    QVERIFY2(betaReplica.actorMayRead(child, bobActor),
+             "the beta participant who created the child did not become its owner");
+    QVERIFY2(betaReplica.actorMayRead(child, carolActor),
+             "the child-only beta member did not receive the child replica");
+    QVERIFY2(!betaReplica.actorMayRead(invitation.conversation, carolActor),
+             "child membership leaked the parent conversation to the child-only actor");
+    QVERIFY2(betaReplica.actorMayRead(invitation.conversation, owner),
+             "the parent owner lost access in beta's replica");
+    QVERIFY2(!betaReplica.actorMayRead(child, owner),
+             "replication made a parent-only owner a child member");
+
+    Wire::Request gammaChildRequest;
+    gammaChildRequest.conversation = child;
+    gammaChildRequest.history = HistoryExpectation::verifyAgainst(Canonical::genesisHash());
+    bool gammaChildDone = false;
+    std::optional<Wire::Frame> gammaChildHistory;
+    QString gammaChildError;
+    gammaClient.history(gammaChildRequest,
+        [&](std::optional<Wire::Frame> frame, QString error) {
+            gammaChildHistory = std::move(frame);
+            gammaChildError = std::move(error);
+            gammaChildDone = true;
+        });
+    QTRY_VERIFY_WITH_TIMEOUT(gammaChildDone, 10000);
+    QVERIFY2(!gammaChildHistory && !gammaChildError.isEmpty(),
+             "the third provider received the private child history");
 
     alphaService.stopListening();
     alphaTransport.setActor(owner);

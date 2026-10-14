@@ -143,6 +143,7 @@ public:
     void setReadOnly(bool readOnly);
     bool isReadOnly() const { return m_readOnly; }
     void setCanWrite(bool canWrite);
+    void setCanCreatePrivateReply(bool canCreate);
     void setChecklistItemsEnabled(bool enabled);
 
     /// The text of the placeholder shown when there are no live blocks.
@@ -237,6 +238,7 @@ Q_SIGNALS:
     void editCommitted(const Wave::BlockId &block, const QString &body);
     void checklistItemToggled(const Wave::BlockId &block, const QString &itemId, bool checked);
     void checklistEditRequested(const Wave::BlockId &block);
+    void privateReplyRequested(const Wave::BlockId &block);
 
     /// The user's current block text/caret, not a durable edit.
     void editingChanged(const Wave::BlockId &block, const QString &body, int cursor);
@@ -357,6 +359,7 @@ private:
     /// T-117. See `setReadOnly`.
     bool m_readOnly = false;
     bool m_canWrite = true;
+    bool m_canCreatePrivateReply = true;
     /// Which block's chrome a hover revealed, so leaving read-only hides exactly that row and
     /// returning to the head restores it rather than leaving the document with no hover at all.
     QSet<QString> m_chromeShown;

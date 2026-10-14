@@ -6,6 +6,7 @@
 #include "wave/WaveTransport.h"
 
 #include <QObject>
+#include <QSet>
 #include <QSqlDatabase>
 #include <QString>
 
@@ -123,6 +124,15 @@ public:
     /// the honest answer to "what does this client believe it is in".
     QList<ConversationId> watched() const;
 
+    /// Whether the latest server membership set is known and includes this conversation.
+    /// This is the client-side disclosure boundary after revocation; cached log rows alone may
+    /// still describe an old membership until the server sends the removal event.
+    bool membershipKnown() const { return m_membershipKnown; }
+    bool isAuthorized(const ConversationId &conversation) const
+    {
+        return m_authorized.contains(conversation.value);
+    }
+
     /// The projection for `conversation`, materialising from this cache's own verified history
     /// on first use. Created on demand and owned here.
     ConversationProjection &projectionFor(const ConversationId &conversation);
@@ -224,6 +234,8 @@ private:
     /// announcement, and grown by `watch()` until the next one. Join order when the
     /// host sent it. A `QList` rather than a set so that order stays the order asked.
     QList<ConversationId> m_watched;
+    QSet<QString> m_authorized;
+    bool m_membershipKnown = false;
 };
 
 } // namespace Wave

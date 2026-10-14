@@ -565,9 +565,17 @@ void SocketServer::handleRobotHello(Peer &peer, const Wire::RobotHello &hello)
 void SocketServer::handleSubmit(Peer &peer, const Wire::Submit &submit)
 {
     const bool remoteHome = !isHomeConversation(submit.conversation);
+    ConversationId entitledConversation = submit.conversation;
+    if (!submit.operations.isEmpty()) {
+        const auto *create = std::get_if<CreateConversation>(&submit.operations.first());
+        if (create && create->anchor && create->conversation == submit.conversation
+            && create->host.domain == submit.conversation.hostSuffix()
+            && create->anchor->conversation.hostSuffix() == submit.conversation.hostSuffix())
+            entitledConversation = create->anchor->conversation;
+    }
     if (remoteHome
         && (m_providerReplicaSync == nullptr
-            || !m_providerReplicaSync->canServeReplica(submit.conversation))) {
+            || !m_providerReplicaSync->canServeReplica(entitledConversation))) {
         sendRefusal(peer, QStringLiteral("conversation belongs to another provider"));
         return;
     }

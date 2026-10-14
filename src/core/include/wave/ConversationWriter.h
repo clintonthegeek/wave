@@ -140,6 +140,16 @@ public:
     /// id, on the same terms as `appendToRoot`.
     std::optional<ConversationId> createConversation(const Host &host, const QString &title);
 
+    /// §4.1.1: create a one-level private child on the parent's home and invite
+    /// selected actors in the same atomic batch. The home rechecks parent
+    /// membership, the live root anchor and provider trust; a replica forwards
+    /// this anchored-create batch under ADR 0030.
+    std::optional<ConversationId> createSubConversation(const Host &home,
+                                                        const ConversationId &parent,
+                                                        const BlockId &anchor,
+                                                        const QString &title,
+                                                        const QList<Actor> &invitees);
+
     /// §4.5 plus §4.5.2: a new block in an existing thread, placed by intent.
     ///
     /// `parent_thread_id` is set and `anchor_block_id` is not. A reply thread is
@@ -333,6 +343,10 @@ Q_SIGNALS:
     /// answer in the same conversation.
     void bodyEditResolved(const Wave::ConversationId &conversation, const Wave::BlockId &block,
                           Submission verdict, bool staleRevision);
+    void subConversationSettled(const Wave::ConversationId &parent,
+                               const Wave::ConversationId &child,
+                               const Wave::BlockId &anchor,
+                               Submission verdict, const QString &reason);
 
     void draftPreviewed(const Wave::Actor &author, const Wave::DraftPreview &draft);
     void draftWithdrawn(const Wave::Actor &author, const Wave::ConversationId &conversation,
@@ -340,7 +354,7 @@ Q_SIGNALS:
     void draftConnectionLost();
 
 private:
-    /// Submits one operation and reports what the host said, or that it has not said.
+    /// Submits operations and reports what the host said, or that it has not said.
     ///
     /// The single path every write goes through, because §7.2's outcome handling — one
     /// outcome per submitted operation, in submission order — must not be reimplemented
@@ -354,6 +368,12 @@ private:
     Submission submitOne(const ConversationId &conversation, const Operation &operation,
                          const QString &recoverySourceBatchId = {}, bool optimisticContribution = false,
                          bool optimisticReply = false);
+    Submission submitOperations(const ConversationId &conversation,
+                                const QList<Operation> &operations,
+                                const QString &recoverySourceBatchId,
+                                std::optional<BlockId> bodyEditBlock,
+                                bool optimisticContribution,
+                                bool optimisticReply);
 
     /// One submission whose answer has not arrived.
     ///
@@ -391,6 +411,12 @@ private:
     /// Submissions whose answer has not arrived, keyed by `batch_id`. A `QHash`, not a
     /// list: lookup is by id and a scan would be O(n) per answer for no benefit.
     QHash<QString, Awaiting> m_pending;
+    struct PendingSubConversation
+    {
+        ConversationId parent;
+        BlockId anchor;
+    };
+    QHash<QString, PendingSubConversation> m_pendingSubConversations;
     /// The outcome of the most recent `submitOne` call, for the caller that made it.
     Submission m_lastSubmission = Submission::Refused;
     /// What the dispatcher decided about the answer it just handled. Set so an immediate

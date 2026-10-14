@@ -1213,18 +1213,20 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   Dev/release builds and socket-enabled CTest 25/25 pass. Capture:
   `docs/images/t1005-checklist-editor.png`.
 
-- [ ] **T-1006 — Create and manage a private reply through the GUI.**
+- [x] **T-1006 — Create and manage a private reply through the GUI.**
   *Requires:* T-1005. *Read:* ADR 0018, protocol §4.1.1, T-601–T-603.
   Add an explicit private-reply action on a live root block, participant selection
   and atomic child creation/invites. Use the parent's home even when invoked
   through a replica; show the exact selected audience, with no implied parent
   membership. Reuse child participant management and existing authorized links.
   If the writer lacks a neutral capability, specify it before adding it.
-  *Done when:* Alice creates a child with Bob through actual gestures; Carol sees
-  no id/title/count/content on screen or wire; a child-only member gets no parent
-  data; remove/reconnect/replay and last-owner refusal retain correct scopes.
+  *Done:* Alice creates a child with an outside-parent invitee through actual
+  window gestures. The current membership set gates stale cached reads after
+  removal. GUI and two-provider tests cover parent/child isolation, replay,
+  reconnect and last-owner refusal; full dev CTest passes 25/25.
   *Escalate:* nested children, invite acceptance, cross-home children or a parent
   placeholder violate current policy and require a user-approved new ADR.
+  *Plan:* [`docs/plans/2026-10-14-t1006-private-reply-ui.md`](docs/plans/2026-10-14-t1006-private-reply-ui.md).
 
 - [ ] **T-1007 — Connect and switch accounts without environment variables.**
   *Requires:* T-1006. *Read:* app composition root, credentials and cache ownership.

@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. T-1005 is complete: checklist creation and item/label editing use the existing `checklist/v1` schema and revision-checked replacement; stale drafts reopen for review, while replay and unrelated typed content remain intact. Provider-backed two-client evidence, dev/release builds and socket-enabled CTest 25/25 pass; T-1006 is next.
+Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. T-1006 is complete: the GUI creates private children with explicit audiences, replicas forward anchored creation to the parent home, and the latest server membership set hides revoked cached conversations immediately. Dev/release builds and socket-enabled CTest 25/25 pass; T-1007 is next.
 
 
 ## Boundaries that govern the next work

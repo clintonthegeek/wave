@@ -3642,3 +3642,20 @@ them against the refreshed canonical state. Two authenticated clients verified
 create, add/rename/remove, toggle, stale refusal, typed-node preservation,
 restart and playback. Both builds and all 25 socket-enabled CTest targets pass.
 T-1006 is next.
+
+## 2026-10-14 — T-1006: create and manage private replies in the window
+
+The GUI now creates an anchored child and initial invites as one existing
+protocol batch. A dialog lets the creator select parent participants and add
+outside-parent addresses, then shows the exact included audience. The provider
+route remains home-authoritative: ADR 0030 and provider spec 0004 version 3
+permit a trusted replica to forward only a new anchored-child batch through a
+currently entitled parent; the home validates and sequences it.
+
+The real-window test exposed that a client retained stale local ACL rows after
+the server announced revocation. The latest membership set is now stored
+separately from cache watch state and gates conversation views and derived child
+links immediately; a membership change refreshes an open pane. The integration
+tests cover invitation, replica forwarding, parent/child isolation, child-only
+nesting refusal, last-owner refusal, removal and reconnect. Dev/release builds
+and full socket-enabled CTest 25/25 pass. T-1007 is next.

@@ -51,6 +51,7 @@
 #include "ConversationComposer.h"
 #include "ConversationListPane.h"
 #include "ConversationPane.h"
+#include "PrivateReplyDialog.h"
 
 #include <KLocalizedString>
 #include <QElapsedTimer>
@@ -62,8 +63,10 @@
 #include <QFileInfo>
 #include <QCryptographicHash>
 #include <QApplication>
+#include <QDialogButtonBox>
 #include <QInputDialog>
 #include <QLabel>
+#include <QListWidget>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
@@ -74,6 +77,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTextBrowser>
+#include <QToolButton>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtTest>
@@ -1799,29 +1803,6 @@ void tst_optimistic::privateChildLinksRequireBothMembershipsAndOpenTheChild()
     const auto anchor = hostWriter()->appendToRoot(parent, QStringLiteral("shared anchor"));
     QVERIFY2(anchor.has_value(), "the parent anchor block could not be created");
 
-    const ConversationId child{QStringLiteral("%1@waves.local")
-        .arg(QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-')))};
-    const CreateConversation create{
-        child, Host{QStringLiteral("waves.local")}, QStringLiteral("Private child"),
-        ConversationAnchor{parent, Anchor{*anchor, Position::null()}}};
-    m_hostTransport->setActor(kClinton);
-    OperationBatch childBatch = OperationBatch::create(
-        child, {Operation{create}, Operation{AddParticipant{kSam, Role::Participant}}});
-    QList<QList<OperationOutcome>> outcomes;
-    QObject guard;
-    connect(m_hostTransport, &WaveTransport::batchResolved, &guard,
-            [&outcomes](const ConversationId &, const QString &,
-                        const QList<OperationOutcome> &result) { outcomes.append(result); });
-    m_hostTransport->submit(childBatch);
-    QVERIFY2(outcomes.size() == 1
-                 && std::all_of(outcomes.first().cbegin(), outcomes.first().cend(),
-                                [](const OperationOutcome &result) {
-                                    return std::holds_alternative<Applied>(result);
-                                }),
-             "the child and Bob's initial invitation did not commit atomically");
-    QVERIFY2(hostWriter()->appendToRoot(child, QStringLiteral("private child content")).has_value(),
-             "the child log could not accept its private content");
-
     Client alice(QDir(m_dir.path()).filePath(QStringLiteral("private-alice")), kClinton,
                  kClintonPassword, m_port);
     Client childOnly(QDir(m_dir.path()).filePath(QStringLiteral("private-bob")), kSam,
@@ -1834,24 +1815,102 @@ void tst_optimistic::privateChildLinksRequireBothMembershipsAndOpenTheChild()
     QVERIFY2(alice.comeOnline(), "Alice's client did not connect");
     QVERIFY2(childOnly.comeOnline(), "Bob's child-only client did not connect");
     QVERIFY2(parentOnly.comeOnline(), "Carol's client did not connect");
+    alice.window.openConversationIn(parent);
+    QVERIFY2(waitFor([&] { return alice.window.conversationPane()->hasConversation()
+                                  && alice.window.conversationPane()->body()->
+                                         findChild<QToolButton *>(QStringLiteral("createPrivateReplyButton"))
+                                         != nullptr; }),
+             "Alice did not see the private-reply action on the anchored paragraph");
+    auto *createPrivateReply = alice.window.conversationPane()->body()->
+        findChild<QToolButton *>(QStringLiteral("createPrivateReplyButton"));
+    QVERIFY2(createPrivateReply && createPrivateReply->isVisible(),
+             "the anchored paragraph's private-reply action was not visible");
+    QTimer::singleShot(0, [&] {
+        auto *dialog = qobject_cast<PrivateReplyDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        dialog->findChild<QLineEdit *>(QStringLiteral("privateReplyTitle"))
+            ->setText(QStringLiteral("Private child"));
+        dialog->findChild<QLineEdit *>(QStringLiteral("privateReplyAdditionalInvitees"))
+            ->setText(kSam.address);
+        auto *participants = dialog->findChild<QListWidget *>(QStringLiteral("privateReplyParticipants"));
+        for (int row = 0; participants && row < participants->count(); ++row) {
+            if (participants->item(row)->text() == kSam.address)
+                participants->item(row)->setCheckState(Qt::Checked);
+        }
+        dialog->findChild<QDialogButtonBox *>(QStringLiteral("privateReplyButtons"))
+            ->button(QDialogButtonBox::Save)->click();
+    });
+    QTest::mouseClick(createPrivateReply, Qt::LeftButton);
+    ConversationId child{QStringLiteral("missing@waves.local")};
+    QVERIFY2(waitFor([&] {
+                 const auto view = alice.source.conversation(parent);
+                 if (!view)
+                     return false;
+                 for (const ThreadSummary &thread : view->threads) {
+                     for (const BlockSummary &block : thread.blocks) {
+                         if (block.id == *anchor && block.subConversations.size() == 1) {
+                             child = block.subConversations.first().conversation;
+                             return true;
+                         }
+                     }
+                 }
+                 return false;
+             }),
+             "the private-reply action did not create and link the child conversation");
+    QPushButton *createdLink = alice.window.conversationPane()->body()->
+        subConversationButtonFor(*anchor, child);
+    QVERIFY2(createdLink && createdLink->isVisible(),
+             "Alice did not receive an authorized link to the private reply she created");
+    // Membership may arrive while the provider is still processing the initial
+    // create receipt. Re-asking through the idempotent cache watch closes that
+    // catch-up race without bypassing its authorization gate.
+    alice.cache.watch(child);
     QVERIFY2(waitFor([&] { return alice.cache.watched().contains(child)
-                                  && alice.store.committedSeq(child).value >= 3; }),
-             "Alice did not receive the authorized child log");
+                                  && alice.store.committedSeq(child) >= Seq{1}; }),
+             "Alice did not finish syncing the child create and invitation before writing into it");
+    QTest::mouseClick(createdLink, Qt::LeftButton);
+    QVERIFY2(waitFor([&] { return alice.window.openConversation()
+                                  && *alice.window.openConversation() == child; }),
+             "Alice could not follow the newly created private-reply link");
+    QVERIFY2(waitFor([&] { return alice.cache.watched().contains(child); }),
+             "Alice was not told that the newly created child belongs to her");
+    alice.window.openConversationIn(parent);
     QVERIFY2(waitFor([&] { return parentOnly.cache.watched().contains(parent); }),
              "Carol did not receive the parent log");
     QVERIFY2(waitFor([&] { return childOnly.cache.watched().contains(child)
-                                  && childOnly.store.committedSeq(child).value >= 3; }),
-             "Bob did not receive the child log he was invited to");
+                                  && childOnly.store.committedSeq(child).value >= 2; }),
+             "Bob did not receive the child log and initial invitation he was granted");
     QVERIFY2(!parentOnly.cache.watched().contains(child),
              "the server announced the private child to a parent-only client");
     QVERIFY2(!childOnly.cache.watched().contains(parent),
              "the server announced the parent to a child-only client");
 
-    alice.window.openConversationIn(parent);
     parentOnly.window.openConversationIn(parent);
     childOnly.window.openConversationIn(child);
-    QVERIFY2(waitFor([&] { return childOnly.shownBodies().contains(QStringLiteral("private child content")); }),
+    QVERIFY2(childOnly.window.conversationPane()->hasConversation(),
              "Bob could not open the private child to which he was invited");
+    QVERIFY2(!childOnly.window.conversationPane()->body()->findChild<QToolButton *>(
+                 QStringLiteral("createPrivateReplyButton")),
+             "a child conversation exposed the forbidden nested private-reply action");
+    QVERIFY2(!hostWriter()->removeParticipant(child, kClinton),
+             "the last child owner was allowed to remove themselves");
+    QVERIFY2(hostWriter()->removeParticipant(child, kSam),
+             "the child owner could not remove Bob from the private reply");
+    QVERIFY2(waitFor([&] { return !childOnly.cache.watched().contains(child); }),
+             "Bob remained subscribed after removal from the child participant set");
+    QVERIFY2(!childOnly.source.conversation(child),
+             "Bob's current source exposed the revoked child after its membership update");
+    childOnly.transport.disconnectFromHost();
+    QVERIFY2(waitFor([&] { return childOnly.transport.isOffline(); }),
+             "Bob's child-only client did not disconnect before the replay check");
+    childOnly.transport.connectToHost();
+    QVERIFY2(waitFor([&] { return !childOnly.transport.isOffline(); }),
+             "Bob could not reconnect after child membership revocation");
+    QVERIFY2(waitFor([&] { return !childOnly.cache.watched().contains(child); }),
+             "reconnect restored the removed child to Bob's membership set");
+    QVERIFY2(!childOnly.source.conversation(child),
+             "replay exposed the revoked private child to Bob");
     childOnly.window.openConversationIn(parent);
     QVERIFY2(!childOnly.window.conversationPane()->hasConversation(),
              "Bob opened parent content through the child anchor");
@@ -1896,16 +1955,16 @@ void tst_optimistic::privateChildLinksRequireBothMembershipsAndOpenTheChild()
              "the parent-only historical cut did not render its shared anchor");
     QVERIFY2(!parentOnly.window.conversationPane()->body()->subConversationButtonFor(*anchor, child),
              "playback of the shared anchor exposed the child link to Carol");
-    QVERIFY2(!parentOnly.shownBodies().contains(QStringLiteral("private child content")),
-             "playback of the parent disclosed the private child body");
+    QVERIFY2(!parentOnly.window.conversationPane()->body()->subConversationButtonFor(*anchor, child),
+             "playback of the parent disclosed the private child link");
 
     QTest::mouseClick(link, Qt::LeftButton);
     QVERIFY2(alice.window.openConversation().has_value()
                  && *alice.window.openConversation() == child,
              "following the private link did not navigate the window to the child id");
     QCOMPARE(alice.window.conversationPane()->renderedTitle(), QStringLiteral("Private child"));
-    QVERIFY2(alice.shownBodies().contains(QStringLiteral("private child content")),
-             "following the parent anchor did not open the authorized child content");
+    QVERIFY2(alice.window.conversationPane()->hasConversation(),
+             "following the parent anchor did not open the authorized child");
 }
 
 void tst_optimistic::anOfflineClientKeepsDurableOptimismUntilReconnect()

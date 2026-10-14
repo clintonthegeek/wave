@@ -4,6 +4,7 @@
 #include "ConversationBody.h"
 #include "ConversationComposer.h"
 #include "ChecklistEditorDialog.h"
+#include "PrivateReplyDialog.h"
 
 #include "wave/ConversationWriter.h"
 #include "wave/Document.h"
@@ -249,6 +250,8 @@ void ConversationPane::buildUi()
             this, &ConversationPane::toggleChecklistItem);
     connect(m_body, &ConversationBody::checklistEditRequested,
             this, &ConversationPane::editChecklist);
+    connect(m_body, &ConversationBody::privateReplyRequested,
+            this, &ConversationPane::createPrivateReply);
     connect(m_body, &ConversationBody::editCancelled, this, &ConversationPane::cancelEdit);
     connect(m_body, &ConversationBody::editingChanged, this,
             &ConversationPane::onEditingChanged);
@@ -375,6 +378,7 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
         m_playback->setRange(m_view->headActivity, m_view->lastActivity);
         m_playback->setAtHead(m_atHead);
     }
+    m_body->setCanCreatePrivateReply(!m_view->subConversationAnchor.has_value());
 
     // The blocks, in the manifest's order, with nesting as indentation. Re-rendered
     // whole on every change: the list is small and a diff would be a second thing to
@@ -459,6 +463,20 @@ void ConversationPane::setWriter(ConversationWriter *writer)
     // screen after a refusal nobody was told about.
     if (m_writer) {
         connect(m_writer, &ConversationWriter::batchSettled, this, &ConversationPane::onBatchSettled);
+        connect(m_writer, &ConversationWriter::subConversationSettled, this,
+                [this](const ConversationId &parent, const ConversationId &,
+                       const BlockId &, ConversationWriter::Submission verdict,
+                       const QString &reason) {
+                    if (!m_view || m_view->id != parent)
+                        return;
+                    if (verdict == ConversationWriter::Submission::Applied) {
+                        m_composer->reportError(QString());
+                        m_composer->reportStatus(i18n("Private reply created. Only the selected participants were invited."));
+                    } else {
+                        m_composer->reportError(reason);
+                        m_composer->reportStatus(i18n("No private reply was created and no invitations were sent."));
+                    }
+                });
         connect(m_writer, &ConversationWriter::bodyEditBatchSubmitted, this,
                 [this](const ConversationId &conversation, const BlockId &block,
                        const QString &batchId) {
@@ -1395,6 +1413,48 @@ void ConversationPane::submitChecklist(const std::optional<BlockId> &block,
         m_recoverableChecklistEdits.insert(conversation.value, data);
         m_composer->reportError(m_writer->lastError());
         m_composer->reportStatus(i18n("Checklist not saved. Choose Edit checklist to reopen your draft."));
+    }
+}
+
+void ConversationPane::createPrivateReply(const BlockId &block)
+{
+    if (!m_atHead || !m_writer || !m_view || m_localActor.isNull()) {
+        m_composer->reportError(i18n("Open a writable parent conversation before creating a private reply."));
+        return;
+    }
+    if (m_view->subConversationAnchor) {
+        m_composer->reportError(i18n("Private replies cannot be nested."));
+        return;
+    }
+    const BlockSummary *anchor = nullptr;
+    for (const ThreadSummary &thread : m_view->threads) {
+        const auto found = std::find_if(thread.blocks.cbegin(), thread.blocks.cend(),
+            [&block](const BlockSummary &candidate) { return candidate.id == block; });
+        if (found != thread.blocks.cend()) {
+            anchor = &*found;
+            break;
+        }
+    }
+    if (!anchor || anchor->deleted) {
+        m_composer->reportError(i18n("Choose a live root paragraph for the private reply."));
+        return;
+    }
+
+    PrivateReplyDialog dialog(m_localActor, m_view->participants, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const ConversationId parent = m_view->id;
+    const Host home{parent.hostSuffix()};
+    const auto child = m_writer->createSubConversation(home, parent, block,
+                                                       dialog.title(), dialog.invitees());
+    if (!child) {
+        m_composer->reportError(m_writer->lastError());
+        m_composer->reportStatus(i18n("No private reply was created and no invitations were sent."));
+        return;
+    }
+    if (m_writer->submission() == ConversationWriter::Submission::InFlight) {
+        m_composer->reportError(QString());
+        m_composer->reportStatus(i18n("Creating the private reply at the parent's home; invitations are pending."));
     }
 }
 

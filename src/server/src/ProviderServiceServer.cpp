@@ -486,8 +486,28 @@ void ProviderServiceServer::process(QSslSocket *socket,
       return;
     }
     if (!m_store.actorMayRead(submit->conversation, *actor)) {
-      respond(socket, 200, encodedFrame(Wire::RefusalFrame{}));
-      return;
+      const CreateConversation *create = submit->operations.isEmpty()
+          ? nullptr : std::get_if<CreateConversation>(&submit->operations.first());
+      if (create == nullptr || !create->anchor
+          || !m_store.actorMayRead(create->anchor->conversation, *actor)) {
+        respond(socket, 200, encodedFrame(Wire::RefusalFrame{}));
+        return;
+      }
+      if (create->conversation != submit->conversation
+          || create->host.domain != m_home.domain
+          || create->anchor->conversation.hostSuffix() != m_home.domain) {
+        respond(socket, 200, encodedFrame(Wire::RefusalFrame{}));
+        return;
+      }
+      const auto exists = m_store.conversationExists(submit->conversation);
+      if (!exists || *exists
+          || !std::all_of(submit->operations.cbegin() + 1,
+                          submit->operations.cend(), [](const Operation &operation) {
+                return std::holds_alternative<AddParticipant>(operation);
+              })) {
+        respond(socket, 200, encodedFrame(Wire::RefusalFrame{}));
+        return;
+      }
     }
     if (Canonical::batchContentHash(submit->conversation, submit->operations) !=
         submit->contentHash) {

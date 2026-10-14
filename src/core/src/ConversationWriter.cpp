@@ -2,6 +2,7 @@
 #include "wave/ConversationWriter.h"
 
 #include <QRandomGenerator>
+#include <QSet>
 #include <QUuid>
 
 #include <algorithm>
@@ -185,6 +186,20 @@ ConversationWriter::Submission ConversationWriter::submitOne(const ConversationI
                                                             bool optimisticContribution,
                                                             bool optimisticReply)
 {
+    const auto *edit = std::get_if<ReplaceBody>(&operation);
+    const auto *delta = std::get_if<ApplyDelta>(&operation);
+    const std::optional<BlockId> bodyEditBlock = edit
+        ? std::optional<BlockId>(edit->block)
+        : delta ? std::optional<BlockId>(delta->block) : std::nullopt;
+    return submitOperations(conversation, {operation}, recoverySourceBatchId,
+                            bodyEditBlock, optimisticContribution, optimisticReply);
+}
+
+ConversationWriter::Submission ConversationWriter::submitOperations(
+    const ConversationId &conversation, const QList<Operation> &operations,
+    const QString &recoverySourceBatchId, std::optional<BlockId> bodyEditBlock,
+    bool optimisticContribution, bool optimisticReply)
+{
     m_lastSubmittedBatchId.clear();
     m_lastWasStaleRevision = false;
 
@@ -203,21 +218,14 @@ ConversationWriter::Submission ConversationWriter::submitOne(const ConversationI
         return m_lastSubmission;
     }
 
-    OperationBatch batch = OperationBatch::create(conversation, {operation});
+    OperationBatch batch = OperationBatch::create(conversation, operations);
     m_lastSubmittedBatchId = batch.batchId;
 
     // Recorded *before* submitting, because the answer may arrive during `submit` and
     // the dispatcher matches on this entry. Recording after would lose the immediate
     // answer.
-    const auto *edit = std::get_if<ReplaceBody>(&operation);
-    const auto *delta = std::get_if<ApplyDelta>(&operation);
     m_pending.insert(batch.batchId,
-                     Awaiting{conversation, batch.batchId,
-                              edit ? std::optional<BlockId>(edit->block)
-                                   : delta ? std::optional<BlockId>(delta->block) : std::nullopt});
-    const std::optional<BlockId> bodyEditBlock = edit
-        ? std::optional<BlockId>(edit->block)
-        : delta ? std::optional<BlockId>(delta->block) : std::nullopt;
+                     Awaiting{conversation, batch.batchId, bodyEditBlock});
 
     if (optimisticContribution)
         Q_EMIT optimisticBatchStarted(conversation, batch.batchId, optimisticReply);
@@ -261,11 +269,20 @@ void ConversationWriter::onBatchResolved(const ConversationId &conversation,
         return; // Not ours. A different writer, or a retry we already answered.
 
     const std::optional<BlockId> editBlock = it->bodyEditBlock;
+    const auto privateChild = m_pendingSubConversations.find(conversation.value);
+    const std::optional<PendingSubConversation> childContext =
+        privateChild == m_pendingSubConversations.end()
+            ? std::nullopt : std::optional<PendingSubConversation>(privateChild.value());
+    if (childContext)
+        m_pendingSubConversations.erase(privateChild);
     const ConversationWriter::Submission verdict = judge(outcomes, m_error, m_lastWasStaleRevision);
     m_pending.erase(it);
     m_lastAnswer = verdict;
     const QString reason = verdict == Submission::Applied ? QString() : m_error;
     Q_EMIT batchSettled(conversation, batchId, verdict, reason);
+    if (childContext)
+        Q_EMIT subConversationSettled(childContext->parent, conversation,
+                                      childContext->anchor, verdict, reason);
     if (editBlock)
         Q_EMIT bodyEditResolved(conversation, *editBlock, verdict, m_lastWasStaleRevision);
 
@@ -377,6 +394,55 @@ std::optional<ConversationId> ConversationWriter::createConversation(const Host 
         return std::nullopt;
 
     return id;
+}
+
+std::optional<ConversationId> ConversationWriter::createSubConversation(
+    const Host &home, const ConversationId &parent, const BlockId &anchor,
+    const QString &title, const QList<Actor> &invitees)
+{
+    const std::optional<QString> canonicalDomain = canonicalProviderDomain(home.domain);
+    if (!canonicalDomain || parent.isNull() || anchor.isNull()
+        || parent.hostSuffix() != *canonicalDomain) {
+        m_error = QStringLiteral("private reply must use a live parent anchor at its canonical home");
+        m_lastSubmission = Submission::Refused;
+        m_lastWasStaleRevision = false;
+        return std::nullopt;
+    }
+    if (m_actor.isNull()) {
+        m_error = QStringLiteral("no local actor is set, so the host has nothing to attribute this to");
+        m_lastSubmission = Submission::Refused;
+        m_lastWasStaleRevision = false;
+        return std::nullopt;
+    }
+
+    QSet<QString> seen;
+    QList<Operation> operations;
+    const Host canonicalHome{*canonicalDomain};
+    const ConversationId child{randomConversationLocalPart() + QLatin1Char('@') + *canonicalDomain};
+    CreateConversation create;
+    create.conversation = child;
+    create.host = canonicalHome;
+    create.title = title;
+    create.anchor = ConversationAnchor{parent, Anchor{anchor, Position::null()}};
+    operations.append(Operation{create});
+    for (const Actor &invitee : invitees) {
+        if (invitee.isNull() || invitee == m_actor || seen.contains(invitee.address)) {
+            m_error = QStringLiteral("private reply invitees must be unique actors other than the creator");
+            m_lastSubmission = Submission::Refused;
+            m_lastWasStaleRevision = false;
+            return std::nullopt;
+        }
+        seen.insert(invitee.address);
+        operations.append(Operation{AddParticipant{invitee, Role::Participant}});
+    }
+
+    m_pendingSubConversations.insert(child.value, PendingSubConversation{parent, anchor});
+    if (submitOperations(child, operations, {}, std::nullopt, false, false)
+        == Submission::Refused) {
+        m_pendingSubConversations.remove(child.value);
+        return std::nullopt;
+    }
+    return child;
 }
 
 std::optional<BlockId> ConversationWriter::insertInThread(const ConversationId &conversation,

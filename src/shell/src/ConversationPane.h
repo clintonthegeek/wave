@@ -216,6 +216,7 @@ public:
     void createChecklist();
     void editChecklist(const BlockId &block);
     void submitChecklist(const std::optional<BlockId> &block, const ChecklistData &data);
+    void createPrivateReply(const BlockId &block);
 
     /// Abandons an edit. Nothing was sent, so nothing is withdrawn.
     void cancelEdit(const BlockId &block);

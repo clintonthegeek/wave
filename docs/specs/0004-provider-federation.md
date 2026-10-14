@@ -1,8 +1,9 @@
 # Provider federation contract
 
-**Status:** binding · **Version:** 2 · **Date:** 2026-10-13 · **Task:** T-806
+**Status:** binding · **Version:** 3 · **Date:** 2026-10-14 · **Task:** T-1006
 **Amends:** stage-7 path in `docs/specs/0003-wave-0.1-evolution-path.md`;
-ADR 0002 is clarified by ADR 0019. The operation and event formats in
+ADR 0002 is clarified by ADR 0019; anchored child forwarding is clarified by
+ADR 0030. The operation and event formats in
 `0001-wave-0.1-protocol.md` remain canonical.
 
 This document defines provider-to-provider authority and recovery. It does not
@@ -137,9 +138,13 @@ The conversation id's domain names exactly one permanent home. Only that home:
 - serves authoritative membership and history; and
 - decides whether a remote provider may currently replicate a conversation.
 
-A remote submission is a request, not an accepted event. The home checks the
-conversation route and current actor membership before inspecting operation
-details. A refusal has the existing constant response and contains no conversation
+A remote submission is a request, not an accepted event. For an existing
+conversation, the home checks the route and current actor membership before
+inspecting operation details. The only new-object exception is an anchored
+child-creation batch under ADR 0030: the home checks actor membership in the
+named parent before disclosing or validating child details, then validates and
+commits the entire child-create/invite batch atomically. A refusal has the
+existing constant response and contains no conversation
 existence, membership, frontier or payload detail. A relay cannot optimistically
 publish an accepted sequence. It may show its local edit optimistically under
 the existing client rules, but refusal/rejection settles that local overlay as
@@ -316,6 +321,17 @@ provider loses future access to it even if it remains authorized for the parent
 or another child. Previously delivered bytes cannot be recalled. Revocation
 changes future service authorization and local visibility; it does not rewrite
 canonical history.
+
+An authorized replica may forward creation of a new anchored child to the
+parent's home even though the child is not yet in that replica's membership
+inventory. The child id and anchor must name that same home, the replica must
+currently be entitled to hold the parent, and the batch must contain only the
+create followed by initial participant additions. The home checks the exact
+actor's parent membership and role, anchor liveness, child nonexistence and
+invitee provider trust, then commits all child events atomically or returns the
+constant refusal. The accepted child events are returned to the creator's
+provider through the existing batch response and then replicated under the
+ordinary child membership rules. No parent event or placeholder is written.
 
 ## 7. T-701–T-706 implementation contracts
 

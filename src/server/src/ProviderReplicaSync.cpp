@@ -136,8 +136,18 @@ void ProviderReplicaSync::fetchAttachment(
 void ProviderReplicaSync::forward(const Actor &actor, const Wire::Submit &submit,
                                   ForwardCallback callback) {
   const QString home = submit.conversation.hostSuffix();
-  if (!currentlyEntitled(submit.conversation) ||
-      m_quarantined.contains(submit.conversation)) {
+  ConversationId entitledConversation = submit.conversation;
+  if (!currentlyEntitled(entitledConversation) && !submit.operations.isEmpty()) {
+    const auto *create = std::get_if<CreateConversation>(&submit.operations.first());
+    if (create && create->anchor && create->conversation == submit.conversation
+        && create->host.domain == home
+        && create->anchor->conversation.hostSuffix() == home
+        && create->anchor->conversation != submit.conversation) {
+      entitledConversation = create->anchor->conversation;
+    }
+  }
+  if (!currentlyEntitled(entitledConversation) ||
+      m_quarantined.contains(entitledConversation)) {
     callback(std::nullopt,
              QStringLiteral("remote conversation is not an authorized replica"));
     return;
