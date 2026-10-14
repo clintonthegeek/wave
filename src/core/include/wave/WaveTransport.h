@@ -130,6 +130,17 @@ public:
     /// outcome the constant refusal. Retries replay retained results (§7.1).
     virtual void submit(const OperationBatch &batch) = 0;
 
+    /// Atomically links an explicit user-edited replacement to a terminal or
+    /// dependency-blocked local recovery item. The durable queue stores the new
+    /// immutable batch and its predecessor link together before it may pump.
+    /// Transports without durable recovery support return a non-retryable failure.
+    virtual std::optional<Failed> replaceRecovery(const QString &sourceBatchId,
+                                                   const OperationBatch &replacement);
+
+    /// Records explicit local discard. This does not mean accepted and does not
+    /// release later dependent batches; they remain recoverable behind the barrier.
+    virtual std::optional<Failed> discardRecovery(const QString &sourceBatchId);
+
     /// Asks for events after `afterSeq`, optionally quoting the history hash the
     /// caller believes holds at that point (§9.1).
     ///

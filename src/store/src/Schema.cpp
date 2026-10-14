@@ -196,6 +196,21 @@ CREATE TABLE IF NOT EXISTS outgoing_batch (
     PRIMARY KEY (actor, batch_id)
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS outgoing_recovery_resolution (
+    actor                 TEXT NOT NULL,
+    source_batch_id       TEXT NOT NULL,
+    disposition           TEXT NOT NULL CHECK (disposition IN ('replaced', 'discarded')),
+    replacement_batch_id  TEXT,
+    resolved_at           INTEGER NOT NULL,
+    PRIMARY KEY (actor, source_batch_id),
+    FOREIGN KEY (actor, source_batch_id)
+        REFERENCES outgoing_batch(actor, batch_id),
+    FOREIGN KEY (actor, replacement_batch_id)
+        REFERENCES outgoing_batch(actor, batch_id),
+    CHECK ((disposition = 'replaced' AND replacement_batch_id IS NOT NULL)
+        OR (disposition = 'discarded' AND replacement_batch_id IS NULL))
+) STRICT;
+
 CREATE INDEX IF NOT EXISTS outgoing_batch_retry ON outgoing_batch(actor, state, created_at, batch_id);
 
 CREATE TABLE IF NOT EXISTS local_snapshot (

@@ -422,11 +422,22 @@ void ConversationPane::setWriter(ConversationWriter *writer)
     // in `submitContribution` — adding it later is how a block ends up permanently on
     // screen after a refusal nobody was told about.
     if (m_writer) {
-        connect(m_writer, &ConversationWriter::submitted, this,
-                [this](const ConversationId &conversation) { onSubmissionResolved(conversation, QString()); });
-        connect(m_writer, &ConversationWriter::submissionFailed, this,
-                [this](const ConversationId &conversation, const QString &reason) {
-                    onSubmissionResolved(conversation, reason);
+        connect(m_writer, &ConversationWriter::batchSettled, this, &ConversationPane::onBatchSettled);
+        connect(m_writer, &ConversationWriter::optimisticBatchStarted, this,
+                [this](const ConversationId &conversation, const QString &batchId, bool isReply) {
+                    if (isReply) {
+                        auto &items = m_pendingReplies[conversation.value];
+                        const auto pending = std::find_if(items.rbegin(), items.rend(),
+                                                          [](const PendingReply &item) { return item.batchId.isEmpty(); });
+                        if (pending != items.rend())
+                            pending->batchId = batchId;
+                    } else {
+                        auto &items = pendingFor(conversation);
+                        const auto pending = std::find_if(items.rbegin(), items.rend(),
+                                                          [](const PendingContribution &item) { return item.batchId.isEmpty(); });
+                        if (pending != items.rend())
+                            pending->batchId = batchId;
+                    }
                 });
         connect(m_writer, &ConversationWriter::draftPreviewed, this,
                 &ConversationPane::onRemoteDraft);
@@ -440,6 +451,62 @@ void ConversationPane::setWriter(ConversationWriter *writer)
         connect(m_writer, &ConversationWriter::bodyEditResolved, this,
                 &ConversationPane::onAutoEditResolved);
     }
+}
+
+void ConversationPane::onBatchSettled(const ConversationId &conversation, const QString &batchId,
+                                      ConversationWriter::Submission verdict, const QString &reason)
+{
+    const QString key = conversation.value;
+    auto contributions = m_pending.find(key);
+    if (contributions != m_pending.end()) {
+        auto item = std::find_if(contributions->begin(), contributions->end(),
+                                 [&batchId](const PendingContribution &pending) {
+                                     return pending.batchId == batchId;
+                                 });
+        if (item != contributions->end()) {
+            const PendingContribution settled = *item;
+            contributions->erase(item);
+            if (contributions->isEmpty())
+                m_pending.erase(contributions);
+            if (m_view && m_view->id == conversation) {
+                renderBody();
+                if (verdict != ConversationWriter::Submission::Applied) {
+                    m_composer->restoreText(settled.body);
+                    m_composer->reportError(reason);
+                }
+            }
+            return;
+        }
+    }
+
+    auto replies = m_pendingReplies.find(key);
+    if (replies != m_pendingReplies.end()) {
+        auto item = std::find_if(replies->begin(), replies->end(), [&batchId](const PendingReply &pending) {
+            return pending.batchId == batchId;
+        });
+        if (item != replies->end()) {
+            const PendingReply settled = *item;
+            replies->erase(item);
+            if (replies->isEmpty())
+                m_pendingReplies.erase(replies);
+            if (m_view && m_view->id == conversation) {
+                renderBody();
+                if (verdict != ConversationWriter::Submission::Applied) {
+                    if (m_body->startReplying(settled.anchor)) {
+                        m_body->setReplyText(settled.body);
+                        m_replyingTo = settled.anchor;
+                    }
+                    m_composer->reportError(reason);
+                }
+            }
+            return;
+        }
+    }
+
+    // Edits, checklist toggles and membership writes still have their dedicated
+    // single-operation UI state; preserve their existing settlement behavior.
+    if (!m_pending.contains(key) && !m_pendingReplies.contains(key))
+        onSubmissionResolved(conversation, reason);
 }
 
 void ConversationPane::onEditingChanged(const BlockId &block, const QString &body, int cursor)
@@ -1032,8 +1099,14 @@ void ConversationPane::commitReply(const BlockId &anchor, const QString &body)
     // That is the synchronous host. Removing again asserts on an empty list — the
     // first reply test crashed there the moment late answers and this path both
     // withdrew.
-    if (!m_pendingReplies.value(conversation->value).isEmpty())
-        m_pendingReplies[conversation->value].removeLast();
+    const QString settledBatchId = m_writer->lastSubmittedBatchId();
+    auto &replyItems = m_pendingReplies[conversation->value];
+    const auto oldReplyCount = replyItems.size();
+    replyItems.erase(std::remove_if(replyItems.begin(), replyItems.end(), [&settledBatchId](const PendingReply &item) {
+                         return item.batchId == settledBatchId;
+                     }), replyItems.end());
+    if (replyItems.size() == oldReplyCount && settledBatchId.isEmpty() && !replyItems.isEmpty())
+        replyItems.removeLast();
     renderBody();
 
     if (!created.has_value()) {
@@ -1597,7 +1670,14 @@ void ConversationPane::submitContribution(const QString &body)
     if (outcome == ConversationWriter::Submission::InFlight)
         return;
 
-    pendingFor(m_view->id).removeOne(pending);
+    const QString settledBatchId = m_writer->lastSubmittedBatchId();
+    auto &pendingItems = pendingFor(m_view->id);
+    const auto oldPendingCount = pendingItems.size();
+    pendingItems.erase(std::remove_if(pendingItems.begin(), pendingItems.end(), [&settledBatchId](const PendingContribution &item) {
+                           return item.batchId == settledBatchId;
+                       }), pendingItems.end());
+    if (pendingItems.size() == oldPendingCount && settledBatchId.isEmpty() && !pendingItems.isEmpty())
+        pendingItems.removeLast();
     renderBody();
 
     if (!created.has_value() || outcome != ConversationWriter::Submission::Applied) {

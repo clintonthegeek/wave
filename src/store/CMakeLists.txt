@@ -23,6 +23,7 @@ set(wavestore_PUBLIC_HEADERS
     include/wave/LocalStore.h
     include/wave/QueuedWaveTransport.h
     include/wave/StoreConversationSource.h
+    include/wave/StoreConversationRecovery.h
 )
 
 add_library(wavestore STATIC
@@ -41,6 +42,7 @@ add_library(wavestore STATIC
     src/LocalStore.cpp
     src/QueuedWaveTransport.cpp
     src/StoreConversationSource.cpp
+    src/StoreConversationRecovery.cpp
     src/ConversationSnapshotCodec.cpp
 )
 add_library(Wave::Store ALIAS wavestore)

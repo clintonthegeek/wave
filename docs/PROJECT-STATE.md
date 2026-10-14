@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. T-1001 is in progress: late root refusal recovery, explicit fresh-id retry, late reply recovery and real-window queue-commit failure tests pass. Restart recovery needs batch correlation and queue dependency/discard semantics before a shell-safe local seam/schema can be specified; the design question is in the [task plan](plans/2026-10-13-t1001-rejected-contribution-recovery.md).
+Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. T-1001 implements explicit restart-safe recovery, new-id replacement at the failed batch's logical position, and a hard recoverable dependency suffix after discard; [ADR 0027](adr/0027-rejected-batch-recovery-and-dependency-barriers.md) and protocol §7.5 bind the behavior. Version-6 migration, queue recovery, asynchronous shell settlement and the recovery dialog tests pass; the full CTest run is still constrained by loopback socket denial in this environment.
 
 
 ## Boundaries that govern the next work

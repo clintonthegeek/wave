@@ -3545,3 +3545,32 @@ allowing later batches to pass could lose their dependency. The plan now
 requires explicit queue replacement/discard semantics and batch-correlated
 writer settlements before specifying the `local.db` migration. This model
 decision remains open for the user; T-1001 stays in progress.
+
+## 2026-10-13 — T-1001: make rejected work explicitly recoverable
+
+The user chose restart-safe recovery. ADR 0027 amends ADRs 0016–0017 and
+protocol §7.5: an edited retry gets a fresh immutable batch id linked atomically
+at the failed batch's logical position; temporary retry keeps that id and bytes.
+Discard remains a hard barrier, and each later dependent batch is presented in
+order for explicit edit/rebase or discard. None is uploaded just because its
+predecessor was discarded. A typed local recovery capability and local schema
+v7 preserve the store/shell boundary and all accepted history semantics. This
+closes the design question; implementation and restart/window evidence remain
+open under T-1001.
+
+## 2026-10-13 — T-1001: implement durable queue recovery
+
+Added the additive local schema-v7 recovery linkage, actor-scoped recovery read
+seam, atomic replacement/discard actions, replacement-aware queue pumping and a
+Local-menu recovery dialog. A replacement is a new immutable batch at its source's
+logical position; discard leaves later dependent batches gated for explicit
+recovery. Correlated batch-start/settlement notifications now keep multiple
+optimistic root posts and replies independent when host answers arrive out of
+order. Migration, replacement/discard/barrier, orphan prevention, dialog display
+and out-of-order shell settlement regressions pass. Full non-loopback CTest passed
+17/17 and the shell suite passed 190/190; unrestricted CTest still fails eight
+socket-listener targets because this environment refuses loopback ephemeral
+bindings. T-1001 remains open until a real-window recovery/restart flow is driven;
+the current shell dialog test verifies its real window against a scripted
+recovery source, while durable recovery and restart migration are covered in
+separate store tests.

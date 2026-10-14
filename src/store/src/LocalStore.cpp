@@ -14,6 +14,8 @@
 #include <QSqlQuery>
 
 #include <atomic>
+#include <algorithm>
+#include <functional>
 #include <limits>
 
 namespace Wave
@@ -829,8 +831,11 @@ OutgoingBatchList LocalStore::outgoingBatches(const Actor &actor) const
     }
     QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
     query.prepare(QStringLiteral(
-        "SELECT batch_id, conversation_id, operations, state, receipt FROM outgoing_batch "
-        "WHERE actor = ? ORDER BY created_at, batch_id COLLATE BINARY"));
+        "SELECT b.batch_id, b.conversation_id, b.operations, b.state, b.receipt, "
+        "r.disposition, COALESCE(r.replacement_batch_id, '') "
+        "FROM outgoing_batch b LEFT JOIN outgoing_recovery_resolution r "
+        "ON r.actor = b.actor AND r.source_batch_id = b.batch_id "
+        "WHERE b.actor = ? ORDER BY b.created_at, b.batch_id COLLATE BINARY"));
     query.addBindValue(actor.address);
     if (!query.exec()) {
         m_error = QStringLiteral("cannot read outgoing queue: %1").arg(query.lastError().text());
@@ -859,10 +864,308 @@ OutgoingBatchList LocalStore::outgoingBatches(const Actor &actor) const
             return Failed{m_error, false};
         }
         OperationBatch batch{ConversationId{query.value(1).toString()}, query.value(0).toString(), *decoded};
-        batches.append(StoredOutgoingBatch{actor, std::move(batch), *state, *outcomes});
+        std::optional<OutgoingRecoveryDisposition> disposition;
+        const QString resolution = query.value(5).toString();
+        if (resolution == QLatin1String("replaced"))
+            disposition = OutgoingRecoveryDisposition::Replaced;
+        else if (resolution == QLatin1String("discarded"))
+            disposition = OutgoingRecoveryDisposition::Discarded;
+        else if (!resolution.isEmpty()) {
+            m_error = QStringLiteral("stored outgoing recovery disposition is invalid");
+            return Failed{m_error, false};
+        }
+        batches.append(StoredOutgoingBatch{actor, std::move(batch), *state, *outcomes,
+                                           disposition, query.value(6).toString()});
     }
     m_error.clear();
     return batches;
+}
+
+ConversationRecoveryItems LocalStore::conversationRecoveryItems(const Actor &actor) const
+{
+    const OutgoingBatchList result = outgoingBatches(actor);
+    if (const auto *failure = std::get_if<Failed>(&result))
+        return *failure;
+
+    const auto &batches = std::get<QList<StoredOutgoingBatch>>(result);
+    QList<ConversationRecoveryItem> items;
+    QHash<QString, const StoredOutgoingBatch *> byId;
+    for (const StoredOutgoingBatch &stored : batches)
+        byId.insert(stored.batch.batchId, &stored);
+    QHash<QString, bool> barrierByConversation;
+    QHash<QString, QString> blockerByConversation;
+    QHash<QString, bool> afterDiscardByConversation;
+    QSet<QString> linkedReplacementIds;
+    std::function<void(const StoredOutgoingBatch &, bool)> project;
+    project = [&](const StoredOutgoingBatch &stored, bool isReplacement) {
+        const QString conversation = stored.batch.conversation.value;
+        if (stored.state == OutgoingBatchState::Applied)
+            return;
+        if (stored.recoveryDisposition == OutgoingRecoveryDisposition::Discarded) {
+            if (!barrierByConversation.value(conversation, false)) {
+                barrierByConversation.insert(conversation, true);
+                blockerByConversation.insert(conversation, stored.batch.batchId);
+                afterDiscardByConversation.insert(conversation, true);
+            }
+            return;
+        }
+        if (stored.recoveryDisposition == OutgoingRecoveryDisposition::Replaced) {
+            const auto child = byId.constFind(stored.replacementBatchId);
+            if (child == byId.cend() || (*child)->batch.conversation != stored.batch.conversation)
+                return; // Missing/cross-conversation linkage fails closed in the projection.
+            linkedReplacementIds.insert(stored.replacementBatchId);
+            project(**child, true);
+            return;
+        }
+
+        const bool terminalRejected = stored.state == OutgoingBatchState::Rejected
+                                      || stored.state == OutgoingBatchState::Refused;
+        const bool blocked = barrierByConversation.value(conversation, false);
+        if (terminalRejected || (blocked && (stored.state == OutgoingBatchState::Pending
+                                             || stored.state == OutgoingBatchState::InFlight))) {
+            const bool afterDiscard = afterDiscardByConversation.value(conversation, false);
+            const bool actionable = !blocked || afterDiscard;
+            items.append(ConversationRecoveryItem{
+                actor, stored.batch, stored.outcomes,
+                actionable ? RecoveryItemState::ActionRequired
+                           : RecoveryItemState::WaitingOnPredecessor,
+                actionable ? QString{} : blockerByConversation.value(conversation)});
+            if (!blocked || afterDiscard) {
+                barrierByConversation.insert(conversation, true);
+                blockerByConversation.insert(conversation, stored.batch.batchId);
+                afterDiscardByConversation.insert(conversation, false);
+            }
+            return;
+        }
+
+        if (isReplacement) {
+            // Descendants cannot pass a replacement until its host receipt says Applied.
+            items.append(ConversationRecoveryItem{actor, stored.batch, stored.outcomes,
+                                                   RecoveryItemState::ReplacementPending,
+                                                   stored.batch.batchId});
+            barrierByConversation.insert(conversation, true);
+            blockerByConversation.insert(conversation, stored.batch.batchId);
+            afterDiscardByConversation.insert(conversation, false);
+        }
+    };
+    for (const StoredOutgoingBatch &stored : batches) {
+        if (linkedReplacementIds.contains(stored.batch.batchId))
+            continue;
+        project(stored, false);
+    }
+    return items;
+}
+
+std::optional<Failed> LocalStore::replaceOutgoingRecovery(const Actor &actor,
+                                                          const QString &sourceBatchId,
+                                                          const OperationBatch &replacement)
+{
+    if (!m_open || actor.isNull() || sourceBatchId.isEmpty() || replacement.batchId.isEmpty()
+        || replacement.operations.isEmpty()) {
+        m_error = QStringLiteral("invalid outgoing recovery replacement");
+        return Failed{m_error, false};
+    }
+    const QByteArray operations = encodeOperationList(replacement.operations);
+    if (operations.isEmpty()) {
+        m_error = QStringLiteral("recovery replacement cannot be encoded or exceeds its size limit");
+        return Failed{m_error, false};
+    }
+    const OutgoingBatchList priorRows = outgoingBatches(actor);
+    if (const auto *failure = std::get_if<Failed>(&priorRows))
+        return *failure;
+    const auto &prior = std::get<QList<StoredOutgoingBatch>>(priorRows);
+    const auto sourcePrior = std::find_if(prior.cbegin(), prior.cend(), [&](const auto &item) {
+        return item.batch.batchId == sourceBatchId;
+    });
+    if (sourcePrior != prior.cend() && sourcePrior->recoveryDisposition) {
+        if (*sourcePrior->recoveryDisposition == OutgoingRecoveryDisposition::Replaced
+            && sourcePrior->replacementBatchId == replacement.batchId) {
+            const auto replacementPrior = std::find_if(prior.cbegin(), prior.cend(), [&](const auto &item) {
+                return item.batch.batchId == replacement.batchId;
+            });
+            if (replacementPrior != prior.cend()
+                && replacementPrior->batch.conversation == replacement.conversation
+                && encodeOperationList(replacementPrior->batch.operations) == operations)
+                return std::nullopt;
+        }
+        m_error = QStringLiteral("recovery source already has a conflicting resolution");
+        return Failed{m_error, false};
+    }
+    const ConversationRecoveryItems visibleItems = conversationRecoveryItems(actor);
+    if (const auto *failure = std::get_if<Failed>(&visibleItems))
+        return *failure;
+    const auto &items = std::get<QList<ConversationRecoveryItem>>(visibleItems);
+    const auto sourceItem = std::find_if(items.cbegin(), items.cend(), [&](const auto &item) {
+        return item.batch.batchId == sourceBatchId && item.state == RecoveryItemState::ActionRequired;
+    });
+    if (sourceItem == items.cend())
+        return Failed{QStringLiteral("recovery item is not currently actionable"), false};
+    QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+    QSqlQuery query(db);
+    if (!query.exec(QStringLiteral("BEGIN IMMEDIATE"))) {
+        m_error = QStringLiteral("cannot begin recovery replacement: %1").arg(query.lastError().text());
+        return Failed{m_error, true};
+    }
+    const auto fail = [this, &query](const QString &reason, bool retry) {
+        query.exec(QStringLiteral("ROLLBACK"));
+        m_error = reason;
+        return std::optional<Failed>{Failed{reason, retry}};
+    };
+
+    query.prepare(QStringLiteral(
+        "SELECT b.conversation_id, b.state, r.disposition, r.replacement_batch_id "
+        "FROM outgoing_batch b LEFT JOIN outgoing_recovery_resolution r "
+        "ON r.actor = b.actor AND r.source_batch_id = b.batch_id "
+        "WHERE b.actor = ? AND b.batch_id = ?"));
+    query.addBindValue(actor.address);
+    query.addBindValue(sourceBatchId);
+    if (!query.exec() || !query.next())
+        return fail(QStringLiteral("recovery source batch is absent"), false);
+    const QString sourceConversation = query.value(0).toString();
+    const QString sourceState = query.value(1).toString();
+    const QString disposition = query.value(2).toString();
+    const QString oldReplacement = query.value(3).toString();
+    if (sourceConversation != replacement.conversation.value)
+        return fail(QStringLiteral("recovery replacement must remain in its source conversation"), false);
+    if (!disposition.isEmpty()) {
+        if (disposition == QLatin1String("replaced") && oldReplacement == replacement.batchId) {
+            query.prepare(QStringLiteral("SELECT operations FROM outgoing_batch WHERE actor = ? AND batch_id = ?"));
+            query.addBindValue(actor.address);
+            query.addBindValue(replacement.batchId);
+            if (query.exec() && query.next() && query.value(0).toByteArray() == operations) {
+                if (!query.exec(QStringLiteral("COMMIT")))
+                    return fail(QStringLiteral("cannot commit repeated recovery replacement"), true);
+                m_error.clear();
+                return std::nullopt;
+            }
+        }
+        return fail(QStringLiteral("recovery source already has a conflicting resolution"), false);
+    }
+    if (sourceState != QLatin1String("rejected") && sourceState != QLatin1String("refused")
+        && sourceState != QLatin1String("pending"))
+        return fail(QStringLiteral("recovery source is neither terminal nor dependency-blocked"), false);
+    if (sourceBatchId == replacement.batchId)
+        return fail(QStringLiteral("recovery replacement must have a fresh batch id"), false);
+
+    query.prepare(QStringLiteral("SELECT conversation_id, operations FROM outgoing_batch "
+                                 "WHERE actor = ? AND batch_id = ?"));
+    query.addBindValue(actor.address);
+    query.addBindValue(replacement.batchId);
+    if (!query.exec())
+        return fail(QStringLiteral("cannot check recovery replacement id: %1").arg(query.lastError().text()), true);
+    if (query.next())
+        return fail(QStringLiteral("recovery replacement batch id already exists"), false);
+
+    query.prepare(QStringLiteral(
+        "SELECT COALESCE(SUM(CASE WHEN state IN ('pending','in_flight') THEN 1 ELSE 0 END),0), "
+        "COALESCE(SUM(CASE WHEN state IN ('pending','in_flight') THEN length(operations) ELSE 0 END),0) "
+        "FROM outgoing_batch"));
+    if (!query.exec() || !query.next())
+        return fail(QStringLiteral("cannot measure outgoing queue quota: %1").arg(query.lastError().text()), true);
+    if (query.value(0).toLongLong() >= kMaxPendingBatches
+        || query.value(1).toLongLong() + operations.size() > kMaxQueueBytes)
+        return fail(QStringLiteral("outgoing queue quota reached; recovery remains unsent"), false);
+
+    query.prepare(QStringLiteral("SELECT COALESCE(MAX(created_at),0) FROM outgoing_batch"));
+    if (!query.exec() || !query.next())
+        return fail(QStringLiteral("cannot read outgoing batch order: %1").arg(query.lastError().text()), true);
+    const qint64 createdAt = std::max(QDateTime::currentMSecsSinceEpoch(), query.value(0).toLongLong() + 1);
+    query.prepare(QStringLiteral(
+        "INSERT INTO outgoing_batch(actor,batch_id,conversation_id,created_at,operations,state,receipt) "
+        "VALUES(?,?,?,?,?,'pending',NULL)"));
+    query.addBindValue(actor.address);
+    query.addBindValue(replacement.batchId);
+    query.addBindValue(replacement.conversation.value);
+    query.addBindValue(createdAt);
+    query.addBindValue(operations);
+    if (!query.exec())
+        return fail(QStringLiteral("cannot persist recovery replacement: %1").arg(query.lastError().text()), true);
+
+    query.prepare(QStringLiteral(
+        "INSERT INTO outgoing_recovery_resolution(actor,source_batch_id,disposition,replacement_batch_id,resolved_at) "
+        "VALUES(?,?,'replaced',?,?)"));
+    query.addBindValue(actor.address);
+    query.addBindValue(sourceBatchId);
+    query.addBindValue(replacement.batchId);
+    query.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    if (!query.exec())
+        return fail(QStringLiteral("cannot link recovery replacement: %1").arg(query.lastError().text()), true);
+    if (!query.exec(QStringLiteral("COMMIT")))
+        return fail(QStringLiteral("cannot commit recovery replacement: %1").arg(query.lastError().text()), true);
+    m_error.clear();
+    return std::nullopt;
+}
+
+std::optional<Failed> LocalStore::discardOutgoingRecovery(const Actor &actor,
+                                                          const QString &sourceBatchId)
+{
+    if (!m_open || actor.isNull() || sourceBatchId.isEmpty()) {
+        m_error = QStringLiteral("invalid outgoing recovery discard");
+        return Failed{m_error, false};
+    }
+    const OutgoingBatchList priorRows = outgoingBatches(actor);
+    if (const auto *failure = std::get_if<Failed>(&priorRows))
+        return *failure;
+    const auto &prior = std::get<QList<StoredOutgoingBatch>>(priorRows);
+    const auto sourcePrior = std::find_if(prior.cbegin(), prior.cend(), [&](const auto &item) {
+        return item.batch.batchId == sourceBatchId;
+    });
+    if (sourcePrior != prior.cend() && sourcePrior->recoveryDisposition) {
+        if (*sourcePrior->recoveryDisposition == OutgoingRecoveryDisposition::Discarded)
+            return std::nullopt;
+        m_error = QStringLiteral("recovery source already has a conflicting resolution");
+        return Failed{m_error, false};
+    }
+    const ConversationRecoveryItems visibleItems = conversationRecoveryItems(actor);
+    if (const auto *failure = std::get_if<Failed>(&visibleItems))
+        return *failure;
+    const auto &items = std::get<QList<ConversationRecoveryItem>>(visibleItems);
+    const auto sourceItem = std::find_if(items.cbegin(), items.cend(), [&](const auto &item) {
+        return item.batch.batchId == sourceBatchId && item.state == RecoveryItemState::ActionRequired;
+    });
+    if (sourceItem == items.cend())
+        return Failed{QStringLiteral("recovery item is not currently actionable"), false};
+    QSqlQuery query(QSqlDatabase::database(m_connectionName, false));
+    if (!query.exec(QStringLiteral("BEGIN IMMEDIATE"))) {
+        m_error = QStringLiteral("cannot begin recovery discard: %1").arg(query.lastError().text());
+        return Failed{m_error, true};
+    }
+    const auto fail = [this, &query](const QString &reason, bool retry) {
+        query.exec(QStringLiteral("ROLLBACK"));
+        m_error = reason;
+        return std::optional<Failed>{Failed{reason, retry}};
+    };
+    query.prepare(QStringLiteral(
+        "SELECT b.state, r.disposition FROM outgoing_batch b LEFT JOIN outgoing_recovery_resolution r "
+        "ON r.actor=b.actor AND r.source_batch_id=b.batch_id WHERE b.actor=? AND b.batch_id=?"));
+    query.addBindValue(actor.address);
+    query.addBindValue(sourceBatchId);
+    if (!query.exec() || !query.next())
+        return fail(QStringLiteral("recovery source batch is absent"), false);
+    const QString state = query.value(0).toString();
+    const QString oldDisposition = query.value(1).toString();
+    if (oldDisposition == QLatin1String("discarded")) {
+        if (!query.exec(QStringLiteral("COMMIT")))
+            return fail(QStringLiteral("cannot commit repeated recovery discard"), true);
+        m_error.clear();
+        return std::nullopt;
+    }
+    if (!oldDisposition.isEmpty() || (state != QLatin1String("rejected")
+                                      && state != QLatin1String("refused")
+                                      && state != QLatin1String("pending")))
+        return fail(QStringLiteral("recovery source is already resolved or not actionable"), false);
+    query.prepare(QStringLiteral(
+        "INSERT INTO outgoing_recovery_resolution(actor,source_batch_id,disposition,replacement_batch_id,resolved_at) "
+        "VALUES(?,?,'discarded',NULL,?)"));
+    query.addBindValue(actor.address);
+    query.addBindValue(sourceBatchId);
+    query.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    if (!query.exec())
+        return fail(QStringLiteral("cannot persist recovery discard: %1").arg(query.lastError().text()), true);
+    if (!query.exec(QStringLiteral("COMMIT")))
+        return fail(QStringLiteral("cannot commit recovery discard: %1").arg(query.lastError().text()), true);
+    m_error.clear();
+    return std::nullopt;
 }
 
 PendingOutgoingCount LocalStore::pendingOutgoingOperationCount(const Actor &actor) const

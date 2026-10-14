@@ -17,6 +17,7 @@
 
 #include "wave/ConversationFilter.h"
 #include "wave/ConversationSource.h"
+#include "wave/ConversationRecovery.h"
 #include "wave/EmptyConversationSource.h"
 #include "wave/shell/ShellWindow.h"
 
@@ -38,11 +39,16 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QDialog>
 #include <QEventLoop>
 #include <QFocusEvent>
 #include <QIcon>
 #include <QImage>
 #include <QItemSelectionModel>
+#include <QListWidget>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QTimer>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -202,6 +208,21 @@ public:
 
 private:
     ConnectionState m_connectionState = ConnectionState::Online;
+};
+
+class ScriptedRecovery final : public ConversationRecovery
+{
+public:
+    explicit ScriptedRecovery(QList<ConversationRecoveryItem> items)
+        : m_items(std::move(items))
+    {
+    }
+
+    ConversationRecoveryItems items(const Actor &) const override { return m_items; }
+    QString describe() const override { return QStringLiteral("scripted local recovery"); }
+
+private:
+    QList<ConversationRecoveryItem> m_items;
 };
 
 /// A source the test drives. Not a mock in the loose sense: it is a real
@@ -498,6 +519,7 @@ private Q_SLOTS:
     void theEmptyStateIsNotAMockConversation();
     void panesSurviveANullSource();
     void authorityStatusTracksLocalAndServerConnectionStates();
+    void localRecoveryDialogShowsSavedContributionText();
 
     // --- the wiring, through a synthetic source ---
     void conversationsAppearWhenTheSourceChanges();
@@ -521,6 +543,7 @@ private Q_SLOTS:
     void rendersTheContributionBeforeTheHostAnswers();
     void aPendingBlockLandsAfterTheExistingOnes();
     void aLateRefusalWithdrawsThePendingBlock();
+    void lateRefusalWithdrawsOnlyItsMatchingContribution();
     void aLateAcceptanceWithdrawsThePendingBlock();
     void aLateAnswerForAnotherConversationIsIgnored();
 
@@ -882,6 +905,48 @@ void TestShell::authorityStatusTracksLocalAndServerConnectionStates()
     transport.setConnectionState(ConnectionState::Offline);
     QVERIFY2(localWindow.statusText().contains(QStringLiteral("Unavailable on this device")),
              qPrintable(localWindow.statusText()));
+}
+
+void TestShell::localRecoveryDialogShowsSavedContributionText()
+{
+    ScriptedSource source;
+    RecordingTransport transport;
+    ConversationWriter writer(&transport);
+    const Actor actor{QStringLiteral("clinton@example.net")};
+    writer.setActor(actor);
+
+    const ConversationId conversation{QStringLiteral("recovery-dialog@example.net")};
+    InsertBlock insert;
+    insert.block = BlockId{QStringLiteral("00000000-0000-4000-8000-000000000001")};
+    insert.parentThread = ThreadId{QStringLiteral("root")};
+    insert.body = QStringLiteral("saved after restart");
+    OperationBatch batch = OperationBatch::create(conversation, {Operation{insert}});
+    ScriptedRecovery recovery({ConversationRecoveryItem{
+        actor, batch, {Rejected{Rejected::Reason::StaleRevision, QStringLiteral("safe detail")}},
+        RecoveryItemState::ActionRequired, {}}});
+
+    MainWindow window(&source, &writer);
+    window.setRecoverySource(&recovery);
+    window.setLocalActor(actor);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    bool showedSavedText = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        auto *list = dialog->findChild<QListWidget *>();
+        auto *editor = dialog->findChild<QPlainTextEdit *>();
+        showedSavedText = list && list->count() == 1 && editor
+            && editor->toPlainText() == QStringLiteral("saved after restart")
+            && list->item(0)->text().contains(QStringLiteral("saved after restart"));
+        dialog->accept();
+    });
+    QAction *action = window.findChild<QAction *>(QStringLiteral("recoverLocalWorkAction"));
+    QVERIFY2(action, "the Local menu exposes saved work recovery");
+    action->trigger();
+    QVERIFY2(showedSavedText,
+             "the recovery dialog restores the saved contribution body for inspection and editing");
 }
 
 // ---------------------------------------------------------------------------
@@ -1401,6 +1466,37 @@ void TestShell::aLateRefusalWithdrawsThePendingBlock()
     QVERIFY2(transport.submittedBatches.last().batchId != replayed.batchId,
              "editing and retrying reused the rejected batch identity");
     QCOMPARE(window.conversationPane()->composer()->text(), QString());
+}
+
+void TestShell::lateRefusalWithdrawsOnlyItsMatchingContribution()
+{
+    ScriptedSource source;
+    RecordingTransport transport;
+    transport.answerAtAll = false;
+    ConversationWriter writer(&transport);
+    writer.setActor(Actor{QStringLiteral("clinton@waves.local")});
+    MainWindow window(&source, &writer);
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    source.setConversations({summary(QStringLiteral("1"), QStringLiteral("Roadmap"),
+                                     {QStringLiteral("clinton@waves.local")}, Seq{9}, false)});
+    source.setContent(id, {QStringLiteral("existing")});
+    window.openConversationIn(ConversationId{id});
+
+    window.conversationPane()->composer()->restoreText(QStringLiteral("first pending"));
+    window.conversationPane()->composer()->requestSend();
+    window.conversationPane()->composer()->restoreText(QStringLiteral("second pending"));
+    window.conversationPane()->composer()->requestSend();
+    QCOMPARE(window.conversationPane()->pendingCount(), 2);
+    QCOMPARE(transport.submittedBatches.size(), 2);
+
+    const OperationBatch first = transport.submittedBatches.at(0);
+    Q_EMIT transport.batchResolved(first.conversation, first.batchId, {Refusal::instance()});
+
+    QCOMPARE(window.conversationPane()->pendingCount(), 1);
+    const auto rendered = window.conversationPane()->body()->rendered();
+    QVERIFY2(rendered.size() == 2 && rendered.last().body == QStringLiteral("second pending"),
+             "refusing the first batch withdrew or displaced the later optimistic contribution");
+    QCOMPARE(window.conversationPane()->composer()->text(), QStringLiteral("first pending"));
 }
 
 void TestShell::aLateAcceptanceWithdrawsThePendingBlock()

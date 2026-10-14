@@ -36,6 +36,7 @@
 #include <QTest>
 
 #include <memory>
+#include <algorithm>
 #include <limits>
 #include <barrier>
 #include <thread>
@@ -295,12 +296,15 @@ private Q_SLOTS:
 
     // --- Done and archive, T-116 ---
     void anUntitledDeviceMigratesFromStorageVersionOne();
+    void versionSixLocalDbMigrationPreservesRecoveryInputs();
     void aNewerLocalDbIsRefusedRatherThanDowngraded();
     void documentProducerReservationsAreScopedDurableAndMonotonic();
     void documentUndoHistorySurvivesLocalStoreRestart();
     void concurrentDocumentProducerReservationsDoNotOverlap();
     void documentProducerCounterExhaustionDoesNotWrap();
     void outgoingBatchSurvivesRestartAndTerminalReceiptsAreIdempotent();
+    void rejectedQueueWorkCanBeReplacedOrDiscardedWithoutDroppingDependants();
+    void discardedPredecessorNeverUploadsAnOrphanedReply();
     void queuedTransportPersistsBeforeSendAndDuplicateAckDoesNotAppendAgain();
     void doneFilesAWaveAwayAndAdvancesTheCursor();
     void aFiledWaveIsStillUnreadWhenSomebodyEditsIt();
@@ -1881,7 +1885,7 @@ void tst_store_source::anUntitledDeviceMigratesFromStorageVersionOne()
     QSqlQuery check(checkDb);
     QVERIFY(check.exec(QStringLiteral("PRAGMA user_version")));
     QVERIFY(check.next());
-    QCOMPARE(check.value(0).toInt(), 6);
+    QCOMPARE(check.value(0).toInt(), 7);
     QSqlQuery producerTable(checkDb);
     QVERIFY2(producerTable.exec(QStringLiteral(
                  "SELECT name FROM sqlite_master WHERE type='table' AND name='document_producer'")),
@@ -2187,6 +2191,183 @@ void tst_store_source::outgoingBatchSurvivesRestartAndTerminalReceiptsAreIdempot
     QVERIFY2(std::get<QList<StoredOutgoingBatch>>(loaded).isEmpty(),
              "a terminally acknowledged batch must not be retried");
     QCOMPARE(fixture.eventStore().lastSeq(conversation).value, std::int64_t{2});
+}
+
+void tst_store_source::rejectedQueueWorkCanBeReplacedOrDiscardedWithoutDroppingDependants()
+{
+    Fixture fixture;
+    QVERIFY2(!fixture.broken(), "fixture failed to open both stores");
+    const Actor actor = actorFor(QStringLiteral("clinton"));
+    const ConversationId replaceConversation = conversationId(QStringLiteral("replace"));
+    const BlockId replaceBlock = blockId(QStringLiteral("source"));
+    OperationBatch rejected = OperationBatch::create(
+        replaceConversation, {Operation{insertPayload(replaceBlock, std::nullopt, QStringLiteral("old text"))}});
+    QVERIFY2(!fixture.localStore().enqueueOutgoingBatch(actor, rejected), "source batch must be durable");
+    const QList<OperationOutcome> rejection{Rejected{Rejected::Reason::StaleRevision,
+                                                      QStringLiteral("host detail")}};
+    QVERIFY2(!fixture.localStore().resolveOutgoingBatch(actor, rejected.batchId, rejection),
+             "host rejection must be retained as a terminal receipt");
+    OperationBatch dependent = OperationBatch::create(
+        replaceConversation, {Operation{insertPayload(blockId(QStringLiteral("reply")), replaceBlock,
+                                        QStringLiteral("dependent reply"))}});
+    QVERIFY2(!fixture.localStore().enqueueOutgoingBatch(actor, dependent), "dependent reply must be durable");
+
+    auto recovery = fixture.localStore().conversationRecoveryItems(actor);
+    QVERIFY2(std::holds_alternative<QList<ConversationRecoveryItem>>(recovery),
+             "recovery projection must expose typed local values");
+    auto items = std::get<QList<ConversationRecoveryItem>>(recovery);
+    QCOMPARE(items.size(), 2);
+    QCOMPARE(items.at(0).batch.batchId, rejected.batchId);
+    QCOMPARE(items.at(0).state, RecoveryItemState::ActionRequired);
+    QCOMPARE(items.at(1).batch.batchId, dependent.batchId);
+    QCOMPARE(items.at(1).state, RecoveryItemState::WaitingOnPredecessor);
+
+    const OperationBatch replacement = OperationBatch::create(
+        replaceConversation, {Operation{insertPayload(replaceBlock, std::nullopt,
+                                                       QStringLiteral("edited text"))}});
+    QVERIFY2(!fixture.localStore().replaceOutgoingRecovery(actor, rejected.batchId, replacement),
+             "replacement bytes and source linkage must commit together");
+    const auto repeatedReplacement = fixture.localStore().replaceOutgoingRecovery(actor, rejected.batchId, replacement);
+    QVERIFY2(!repeatedReplacement, qPrintable(repeatedReplacement
+        ? repeatedReplacement->reason
+        : QStringLiteral("repeating the identical replacement action must be idempotent after a restart boundary")));
+    const OutgoingBatchList rows = fixture.localStore().outgoingBatches(actor);
+    QVERIFY(std::holds_alternative<QList<StoredOutgoingBatch>>(rows));
+    const auto &stored = std::get<QList<StoredOutgoingBatch>>(rows);
+    const auto source = std::find_if(stored.cbegin(), stored.cend(), [&](const auto &item) {
+        return item.batch.batchId == rejected.batchId;
+    });
+    QVERIFY2(source != stored.cend(), "immutable rejected source remains stored");
+    QCOMPARE(source->recoveryDisposition, std::optional<OutgoingRecoveryDisposition>{
+                                               OutgoingRecoveryDisposition::Replaced});
+    QCOMPARE(source->replacementBatchId, replacement.batchId);
+    const auto retry = std::find_if(stored.cbegin(), stored.cend(), [&](const auto &item) {
+        return item.batch.batchId == replacement.batchId;
+    });
+    QVERIFY2(retry != stored.cend(), "fresh replacement batch is durable");
+    QCOMPARE(std::get<InsertBlock>(retry->batch.operations.first()).block, replaceBlock);
+    recovery = fixture.localStore().conversationRecoveryItems(actor);
+    QVERIFY(std::holds_alternative<QList<ConversationRecoveryItem>>(recovery));
+    items = std::get<QList<ConversationRecoveryItem>>(recovery);
+    const auto waitingReply = std::find_if(items.cbegin(), items.cend(), [&](const auto &item) {
+        return item.batch.batchId == dependent.batchId;
+    });
+    QVERIFY2(waitingReply != items.cend(), "dependent reply remains visible while its replacement is pending");
+    QCOMPARE(waitingReply->state, RecoveryItemState::WaitingOnPredecessor);
+
+    const ConversationId discardConversation = conversationId(QStringLiteral("discard"));
+    const BlockId discardedBlock = blockId(QStringLiteral("discarded"));
+    OperationBatch rejectedForDiscard = OperationBatch::create(
+        discardConversation, {Operation{insertPayload(discardedBlock, std::nullopt,
+                                                       QStringLiteral("discarded root"))}});
+    QVERIFY2(!fixture.localStore().enqueueOutgoingBatch(actor, rejectedForDiscard),
+             "second source batch must be durable");
+    QVERIFY2(!fixture.localStore().resolveOutgoingBatch(actor, rejectedForDiscard.batchId, rejection),
+             "second source rejection must be retained");
+    OperationBatch dependentForDiscard = OperationBatch::create(
+        discardConversation, {Operation{insertPayload(blockId(QStringLiteral("reply-discard")),
+                                                       discardedBlock,
+                                                       QStringLiteral("keep this reply"))}});
+    QVERIFY2(!fixture.localStore().enqueueOutgoingBatch(actor, dependentForDiscard),
+             "second dependent reply must be durable");
+    OperationBatch secondDependent = OperationBatch::create(
+        discardConversation, {Operation{insertPayload(blockId(QStringLiteral("reply-discard-2")),
+                                                       discardedBlock,
+                                                       QStringLiteral("second kept reply"))}});
+    QVERIFY2(!fixture.localStore().enqueueOutgoingBatch(actor, secondDependent),
+             "the later dependent reply must also be durable");
+    QVERIFY2(!fixture.localStore().discardOutgoingRecovery(actor, rejectedForDiscard.batchId),
+             "discard must persist without deleting the dependent reply");
+    QVERIFY2(!fixture.localStore().discardOutgoingRecovery(actor, rejectedForDiscard.batchId),
+             "repeating an identical discard action must be idempotent");
+    recovery = fixture.localStore().conversationRecoveryItems(actor);
+    QVERIFY(std::holds_alternative<QList<ConversationRecoveryItem>>(recovery));
+    items = std::get<QList<ConversationRecoveryItem>>(recovery);
+    const auto next = std::find_if(items.cbegin(), items.cend(), [&](const auto &item) {
+        return item.batch.batchId == dependentForDiscard.batchId;
+    });
+    QVERIFY2(next != items.cend(), "dependent reply stays visible as local recovery after predecessor discard");
+    QCOMPARE(next->state, RecoveryItemState::ActionRequired);
+    QVERIFY2(next->outcomes.isEmpty(), "blocked local work is not misrepresented as a host rejection");
+    const auto later = std::find_if(items.cbegin(), items.cend(), [&](const auto &item) {
+        return item.batch.batchId == secondDependent.batchId;
+    });
+    QVERIFY2(later != items.cend(), "the whole dependent suffix stays visible");
+    QCOMPARE(later->state, RecoveryItemState::WaitingOnPredecessor);
+    QVERIFY2(!fixture.localStore().discardOutgoingRecovery(actor, dependentForDiscard.batchId),
+             "the user can explicitly discard the newly actionable dependent item");
+    recovery = fixture.localStore().conversationRecoveryItems(actor);
+    QVERIFY(std::holds_alternative<QList<ConversationRecoveryItem>>(recovery));
+    items = std::get<QList<ConversationRecoveryItem>>(recovery);
+    const auto newlyActionable = std::find_if(items.cbegin(), items.cend(), [&](const auto &item) {
+        return item.batch.batchId == secondDependent.batchId;
+    });
+    QVERIFY2(newlyActionable != items.cend(), "discarding one dependent item advances the recovery barrier");
+    QCOMPARE(newlyActionable->state, RecoveryItemState::ActionRequired);
+    QVERIFY2(!fixture.localStore().discardOutgoingRecovery(actor, secondDependent.batchId),
+             "each dependent item can be discarded explicitly in turn");
+    recovery = fixture.localStore().conversationRecoveryItems(actor);
+    QVERIFY(std::holds_alternative<QList<ConversationRecoveryItem>>(recovery));
+    items = std::get<QList<ConversationRecoveryItem>>(recovery);
+    QVERIFY2(std::none_of(items.cbegin(), items.cend(), [&](const auto &item) {
+                 return item.batch.conversation == discardConversation;
+             }), "after each explicit decision, no dependent work is uploaded or forgotten");
+}
+
+void tst_store_source::discardedPredecessorNeverUploadsAnOrphanedReply()
+{
+    Fixture fixture;
+    QVERIFY2(!fixture.broken(), "fixture failed to open both stores");
+    QVERIFY2(seedConversation(fixture, QStringLiteral("a"), QStringLiteral("Recovery"), 1),
+             "accepted conversation must exist before testing a local queue barrier");
+    const Actor actor = actorFor(QStringLiteral("clinton"));
+    const ConversationId conversation = conversationId(QStringLiteral("a"));
+    const BlockId rejectedRoot{QStringLiteral("00000000-0000-4000-8000-000000000701")};
+    const OperationBatch source = OperationBatch::create(
+        conversation, {Operation{insertPayload(rejectedRoot, std::nullopt, QStringLiteral("rejected root"))}});
+    QVERIFY2(!fixture.localStore().enqueueOutgoingBatch(actor, source), "rejected root must be saved locally");
+    const QList<OperationOutcome> rejection{Rejected{Rejected::Reason::StaleRevision,
+                                                      QStringLiteral("safe conflict")}};
+    QVERIFY2(!fixture.localStore().resolveOutgoingBatch(actor, source.batchId, rejection),
+             "terminal rejection must be retained locally");
+    const BlockId replyBlock{QStringLiteral("00000000-0000-4000-8000-000000000702")};
+    const OperationBatch dependent = OperationBatch::create(
+        conversation, {Operation{insertPayload(replyBlock, rejectedRoot, QStringLiteral("dependent reply"))}});
+    QVERIFY2(!fixture.localStore().enqueueOutgoingBatch(actor, dependent), "dependent reply must be saved locally");
+    const Seq beforeDiscard = fixture.eventStore().lastSeq(conversation);
+
+    QueuedWaveTransport queued(fixture.localTransport(), fixture.localStore(), actor);
+    QVERIFY2(!queued.discardRecovery(source.batchId), "explicit discard must commit locally");
+    QCOMPARE(fixture.eventStore().lastSeq(conversation), beforeDiscard);
+    auto recoveries = fixture.localStore().conversationRecoveryItems(actor);
+    QVERIFY(std::holds_alternative<QList<ConversationRecoveryItem>>(recoveries));
+    const auto &items = std::get<QList<ConversationRecoveryItem>>(recoveries);
+    const auto reply = std::find_if(items.cbegin(), items.cend(), [&](const auto &item) {
+        return item.batch.batchId == dependent.batchId;
+    });
+    QVERIFY2(reply != items.cend(), "the reply remains recoverable after its root is discarded");
+    QCOMPARE(reply->state, RecoveryItemState::ActionRequired);
+
+    InsertBlock rebased = std::get<InsertBlock>(dependent.operations.first());
+    rebased.anchorBlock.reset();
+    rebased.parentThread = rootThread();
+    const OperationBatch replacement = OperationBatch::create(conversation, {Operation{rebased}});
+    QVERIFY2(!queued.replaceRecovery(dependent.batchId, replacement),
+             "user rebase is saved as a fresh root contribution");
+    const Seq afterReplacement = fixture.eventStore().lastSeq(conversation);
+    QCOMPARE(afterReplacement.value, beforeDiscard.value + 1);
+    const auto view = fixture.conversationSource().conversation(conversation);
+    QVERIFY(view.has_value());
+    bool sawRebasedRoot = false;
+    bool sawOrphanReply = false;
+    for (const ThreadSummary &thread : view->threads) {
+        for (const BlockSummary &block : thread.blocks) {
+            sawRebasedRoot = sawRebasedRoot || block.id == replyBlock;
+            sawOrphanReply = sawOrphanReply || block.id == rejectedRoot;
+        }
+    }
+    QVERIFY2(sawRebasedRoot, "the edited reply content is accepted only after explicit root rebase");
+    QVERIFY2(!sawOrphanReply, "the discarded root never appears as an accepted event");
 }
 
 void tst_store_source::queuedTransportPersistsBeforeSendAndDuplicateAckDoesNotAppendAgain()
@@ -2776,4 +2957,64 @@ void tst_store_source::playbackWritesNothing()
     QCOMPARE(fixture.localStore().lastSeen(clinton, id), cursorBefore);
     QVERIFY2(!fixture.localStore().isArchivedIn(clinton, id),
              "scrubbing filed a wave away, so looking at the past changed what is in the Inbox");
+}
+
+void tst_store_source::versionSixLocalDbMigrationPreservesRecoveryInputs()
+{
+    const QString dir = QDir(QDir::tempPath()).filePath(
+        QStringLiteral("wave-t1001-v6-%1").arg(reinterpret_cast<quintptr>(this), 0, 16));
+    QVERIFY2(QDir(dir).mkpath(QStringLiteral(".")), "cannot create the version-6 fixture directory");
+    const Actor actor{QStringLiteral("clinton@example.net")};
+    const ConversationId conversation{QStringLiteral("v6-recovery@example.net")};
+    const DocumentStream stream{conversation, BlockId{QStringLiteral("00000000-0000-4000-8000-000000000001")},
+                                DocumentPrimitive::Text, 1};
+    const OperationBatch rejected = OperationBatch::create(
+        conversation, {Operation{insertPayload(stream.block, std::nullopt, QStringLiteral("keep me"))}});
+    const QList<OperationOutcome> receipt{Rejected{Rejected::Reason::StaleRevision,
+                                                    QStringLiteral("private host detail")}};
+    QByteArray producerId;
+    const QString path = QDir(dir).filePath(QStringLiteral("local.db"));
+    {
+        LocalStore current(dir);
+        const auto opened = current.open();
+        QVERIFY2(!opened, opened ? qPrintable(opened->reason) : "version-7 store must open");
+        QVERIFY2(current.markDone(actor, conversation, Seq{42}), "seeded local cursor must persist");
+        const auto reserved = current.reserveDocumentProducer(stream, 1);
+        QVERIFY(std::holds_alternative<ProducerReservation>(reserved));
+        producerId = std::get<ProducerReservation>(reserved).actorId;
+        QVERIFY2(!current.enqueueOutgoingBatch(actor, rejected), "terminal source bytes must be durable");
+        QVERIFY2(!current.resolveOutgoingBatch(actor, rejected.batchId, receipt),
+                 "terminal host receipt must be durable");
+    }
+    {
+        const QString connection = QStringLiteral("t1001-v6-downgrade");
+        QSqlDatabase legacy = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+        legacy.setDatabaseName(path);
+        QVERIFY2(legacy.open(), qPrintable(legacy.lastError().text()));
+        QSqlQuery q(legacy);
+        QVERIFY2(q.exec(QStringLiteral("DROP TABLE outgoing_recovery_resolution")), qPrintable(q.lastError().text()));
+        QVERIFY2(q.exec(QStringLiteral("PRAGMA user_version=6")), qPrintable(q.lastError().text()));
+        legacy.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("t1001-v6-downgrade"));
+
+    LocalStore migrated(dir);
+    const auto upgraded = migrated.open();
+    QVERIFY2(!upgraded, upgraded ? qPrintable(upgraded->reason) : "version-6 local.db must upgrade to version 7");
+    QCOMPARE(migrated.lastSeen(actor, conversation), std::optional<Seq>{Seq{42}});
+    const auto restoredProducer = migrated.documentProducerIdentity(stream);
+    QVERIFY(std::holds_alternative<DocumentProducerIdentity>(restoredProducer));
+    QCOMPARE(std::get<DocumentProducerIdentity>(restoredProducer).actorId, producerId);
+    const OutgoingBatchList rows = migrated.outgoingBatches(actor);
+    QVERIFY(std::holds_alternative<QList<StoredOutgoingBatch>>(rows));
+    const auto &stored = std::get<QList<StoredOutgoingBatch>>(rows);
+    QCOMPARE(stored.size(), 1);
+    QCOMPARE(stored.first().batch.batchId, rejected.batchId);
+    QCOMPARE(stored.first().outcomes, receipt);
+    const ConversationRecoveryItems recoveries = migrated.conversationRecoveryItems(actor);
+    QVERIFY(std::holds_alternative<QList<ConversationRecoveryItem>>(recoveries));
+    const auto &items = std::get<QList<ConversationRecoveryItem>>(recoveries);
+    QCOMPARE(items.size(), 1);
+    QCOMPARE(items.first().batch.batchId, rejected.batchId);
+    QCOMPARE(items.first().state, RecoveryItemState::ActionRequired);
 }

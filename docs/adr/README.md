@@ -30,6 +30,7 @@ advice.** If your change contradicts one, stop and follow the
 | [0022](0022-conversation-search-seam.md) | Search uses a separate actor-scoped read seam | accepted |
 | [0023](0023-full-unicode-search-folding.md) | Search uses ICU full Unicode case-folding in the store | accepted |
 | [0024](0024-robot-credential-sessions.md) | Robots authenticate through scoped service credentials | accepted |
+| [0027](0027-rejected-batch-recovery-and-dependency-barriers.md) | Rejected batches recover through explicit replacement/discard barriers | accepted |
 
 ## How to write one
 

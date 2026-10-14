@@ -3,6 +3,7 @@
 
 #include "wave/ConversationSource.h"
 #include "wave/ConversationSearch.h"
+#include "wave/ConversationRecovery.h"
 
 #include <QMainWindow>
 
@@ -91,6 +92,8 @@ public:
     /// the Core seam; it does not know whether the results came from the local
     /// store or an authenticated server session.
     void setSearchSource(ConversationSearch *search);
+    /// Local recoverable work stays separate from accepted conversation history.
+    void setRecoverySource(ConversationRecovery *recovery);
 
     /// Who this client may offer to remove from a conversation, T-108.
     ///
@@ -144,11 +147,14 @@ private:
     void onCreateConversationRequested();
     void updateStatus();
     void submitSearch(const QString &query);
+    void openRecoveryDialog();
 
     ConversationSource *m_source = nullptr;
     ConversationWriter *m_writer = nullptr;
     WaveTransport *m_statusTransport = nullptr;
     ConversationSearch *m_search = nullptr;
+    ConversationRecovery *m_recovery = nullptr;
+    Actor m_localActor;
     quint64 m_searchGeneration = 0;
     QTimer *m_searchTimer = nullptr;
     QString m_pendingSearchQuery;

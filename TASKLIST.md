@@ -1106,20 +1106,24 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   failure and a failed reply. Recover user-authored text in the existing local
   draft/conflict mechanism; retries require user action and a new batch identity.
   Never turn transient failure into a receipt or retry a rejected batch silently.
-  *Done when:* the actual user can copy/edit/retry recovered text; refusal reveals
-  no remote detail; the corresponding local conflict survives restart where ADR
-  0016 requires it; accepted history contains neither duplicates nor lost intent.
-  *Escalate:* if recovery cannot be expressed by the current local conflict schema,
-  write the proposed local-storage change and migration before implementation.
+  *Done when:* a version-6 local database migrates without losing cursors,
+  reservations, receipts or pending bytes; a user can inspect, edit/rebase, replace
+  or discard terminal work after restart; each replacement has a fresh batch id
+  and takes the source's logical queue position; after discard, every dependent
+  batch remains recoverable in order and none uploads automatically; refusal
+  reveals no remote detail; accepted history contains neither duplicates nor
+  orphan replies; real-window tests cover late and restarted recovery.
+  *Decision:* choice 2 accepted by the user on 2026-10-13. ADR 0027 and protocol
+  §7.5 now bind replacement, discard and dependent-suffix behavior; schema v7 is
+  the additive local migration. No further model choice is open.
   *Plan:* [rejected contribution recovery](docs/plans/2026-10-13-t1001-rejected-contribution-recovery.md).
-  *Evidence:* the late root refusal now restores authored text after withdrawing
-  the optimistic row. Its shell regression verifies no automatic retry and a
-  user-edited retry with a new batch id; the late reply recovery regression also
-  passes. The loopback queue-commit failure test now drives the real window and
-  verifies the draft remains editable, visible as unsaved failure, absent from
-  durable queue rows and absent from host history. Focused tests pass. Restart
-  recovery remains open pending the dependency/discard and local recovery
-  seam/schema decisions in the linked plan.
+  *Evidence:* schema-v7 and version-6 migration, durable replacement/discard,
+  dependency barriers/orphan prevention, recovery dialog display and out-of-order
+  root settlement regressions pass; the shell suite passes 190/190 and the
+  non-loopback CTest set passes 17/17. Full CTest has eight loopback-bind failures
+  in this restricted environment. Still required: drive replacement/discard and
+  restart recovery through a window backed by the real local store; do not mark
+  complete based on the scripted dialog test alone.
 
 - [ ] **T-1002 — Prove typed content survives ordinary editing.**
   *Requires:* T-1001. *Read:* Stage-4 formatting plan, Document/BlockBody,

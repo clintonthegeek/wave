@@ -3,6 +3,7 @@
 
 #include "wave/Refusal.h"
 #include "wave/Operation.h"
+#include "wave/ConversationRecovery.h"
 #include "wave/Types.h"
 
 #include <QByteArray>
@@ -48,6 +49,7 @@ using DocumentLocalHistoryResult = std::variant<QByteArray, Failed>;
 using ConversationSnapshotRead = std::variant<std::optional<QByteArray>, Failed>;
 
 enum class OutgoingBatchState : std::uint8_t { Pending, InFlight, Applied, Rejected, Refused };
+enum class OutgoingRecoveryDisposition : std::uint8_t { Replaced, Discarded };
 
 struct StoredOutgoingBatch
 {
@@ -55,6 +57,8 @@ struct StoredOutgoingBatch
     OperationBatch batch;
     OutgoingBatchState state;
     QList<OperationOutcome> outcomes;
+    std::optional<OutgoingRecoveryDisposition> recoveryDisposition;
+    QString replacementBatchId;
 };
 
 using OutgoingBatchList = std::variant<QList<StoredOutgoingBatch>, Failed>;
@@ -159,6 +163,16 @@ public:
     /// Returns all batch states in creation order so the sender can enforce
     /// that terminal work blocks later dependent batches after a restart.
     OutgoingBatchList outgoingBatches(const Actor &actor) const;
+
+    /// Typed actor-local projection for the shell-safe recovery capability.
+    ConversationRecoveryItems conversationRecoveryItems(const Actor &actor) const;
+
+    /// Atomically persist a fresh immutable replacement and resolve its source barrier.
+    std::optional<Failed> replaceOutgoingRecovery(const Actor &actor,
+                                                  const QString &sourceBatchId,
+                                                  const OperationBatch &replacement);
+    std::optional<Failed> discardOutgoingRecovery(const Actor &actor,
+                                                  const QString &sourceBatchId);
     /// Counts queued operations without exposing their contents to the shell.
     PendingOutgoingCount pendingOutgoingOperationCount(const Actor &actor) const;
     /// Marks a batch in flight, or records its final receipt idempotently.

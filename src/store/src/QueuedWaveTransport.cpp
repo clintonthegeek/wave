@@ -5,6 +5,8 @@
 
 #include <QLoggingCategory>
 
+#include <functional>
+
 namespace Wave
 {
 
@@ -81,6 +83,29 @@ void QueuedWaveTransport::submit(const OperationBatch &batch)
     if (!m_membershipKnown || !m_authorized.contains(key) || !m_caughtUp.contains(key))
         return;
     pump(batch.conversation);
+}
+
+std::optional<Failed> QueuedWaveTransport::replaceRecovery(const QString &sourceBatchId,
+                                                            const OperationBatch &replacement)
+{
+    if (const auto failure = m_local.replaceOutgoingRecovery(m_actor, sourceBatchId, replacement))
+        return failure;
+    Q_EMIT pendingWorkChanged();
+    if (!m_cache)
+        submitStored(replacement);
+    else if (!m_inner.isOffline() && m_membershipKnown
+             && m_authorized.contains(replacement.conversation.value)
+             && m_caughtUp.contains(replacement.conversation.value))
+        pump(replacement.conversation);
+    return std::nullopt;
+}
+
+std::optional<Failed> QueuedWaveTransport::discardRecovery(const QString &sourceBatchId)
+{
+    if (const auto failure = m_local.discardOutgoingRecovery(m_actor, sourceBatchId))
+        return failure;
+    Q_EMIT pendingWorkChanged();
+    return std::nullopt;
 }
 
 void QueuedWaveTransport::submitStored(const OperationBatch &batch)
@@ -200,16 +225,58 @@ void QueuedWaveTransport::pump(const ConversationId &conversation)
         return;
     }
     const auto &batches = std::get<QList<StoredOutgoingBatch>>(result);
+    QHash<QString, const StoredOutgoingBatch *> byId;
+    for (const StoredOutgoingBatch &stored : batches)
+        byId.insert(stored.batch.batchId, &stored);
+    QSet<QString> linkedReplacementIds;
+    std::function<bool(const StoredOutgoingBatch &)> pumpReplacement;
+    pumpReplacement = [this, &byId, &linkedReplacementIds, &pumpReplacement](const StoredOutgoingBatch &stored) {
+        if (stored.state == OutgoingBatchState::Applied)
+            return true;
+        if (stored.recoveryDisposition == OutgoingRecoveryDisposition::Discarded)
+            return false; // A discard is a barrier, never proof of acceptance.
+        if (stored.recoveryDisposition == OutgoingRecoveryDisposition::Replaced) {
+            const auto it = byId.constFind(stored.replacementBatchId);
+            if (it == byId.cend())
+                return false; // Corrupt linkage fails closed.
+            linkedReplacementIds.insert(stored.replacementBatchId);
+            return pumpReplacement(**it);
+        }
+        if (stored.state == OutgoingBatchState::Rejected || stored.state == OutgoingBatchState::Refused)
+            return false;
+        submitStored(stored.batch);
+        return false;
+    };
+    bool discardedSuffix = false;
     for (const StoredOutgoingBatch &stored : batches) {
         if (stored.batch.conversation != conversation)
             continue;
+        if (linkedReplacementIds.contains(stored.batch.batchId))
+            continue;
         if (stored.state == OutgoingBatchState::Applied)
             continue;
-        if (stored.state == OutgoingBatchState::Rejected
-            || stored.state == OutgoingBatchState::Refused)
-            return; // Later same-conversation edits depend on this terminal batch.
+        if (stored.recoveryDisposition == OutgoingRecoveryDisposition::Discarded) {
+            discardedSuffix = true;
+            continue;
+        }
+        if (stored.recoveryDisposition == OutgoingRecoveryDisposition::Replaced) {
+            const auto child = byId.constFind(stored.replacementBatchId);
+            if (child == byId.cend())
+                return;
+            linkedReplacementIds.insert(stored.replacementBatchId);
+            if (!pumpReplacement(**child))
+                return;
+            // Once a source was discarded, an accepted rebase of one dependent
+            // item does not validate the rest of the discarded suffix. Continue
+            // only when each following item has its own explicit disposition.
+            continue;
+        }
+        if (stored.state == OutgoingBatchState::Rejected || stored.state == OutgoingBatchState::Refused)
+            return;
+        if (discardedSuffix)
+            return; // This dependent item has not been explicitly rebased or discarded.
         submitStored(stored.batch);
-        return; // One in flight per conversation; later batches wait for its receipt.
+        return; // One in flight per conversation; later work waits for its receipt.
     }
 }
 

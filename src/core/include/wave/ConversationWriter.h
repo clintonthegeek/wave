@@ -2,6 +2,7 @@
 #pragma once
 
 #include "wave/WaveTransport.h"
+#include "wave/ConversationRecovery.h"
 #include "wave/Document.h"
 
 #include <QHash>
@@ -147,6 +148,7 @@ public:
                                           const QString &body);
 
     Submission submission() const { return m_lastSubmission; }
+    QString lastSubmittedBatchId() const { return m_lastSubmittedBatchId; }
 
     /// §4.6: `ReplaceBody(expected_revision, body)`.
     ///
@@ -263,6 +265,17 @@ public:
                                        const BlockId &anchorBlock,
                                        const QString &body);
 
+    /// Edits one durable recovery item and links a fresh immutable batch at its
+    /// logical dependency position. `rebaseToRoot` is an explicit user choice for
+    /// a reply whose predecessor was discarded.
+    Submission replaceRecoveryContribution(const ConversationRecoveryItem &item,
+                                           const QString &body,
+                                           bool rebaseToRoot = false);
+    Submission replaceRecoveryBody(const ConversationRecoveryItem &item,
+                                   Revision currentRevision,
+                                   const QString &body);
+    std::optional<Failed> discardRecoveryItem(const QString &sourceBatchId);
+
     /// Whether a submission is in flight. False at stage 1, whose transport answers
     /// before `submit` returns; true as soon as the transport does not. The GUI uses it
     /// to disable its input rather than queueing a second batch behind one it knows
@@ -291,6 +304,12 @@ Q_SIGNALS:
     /// that submission, because the immediate path reports through `submission()`.
     void submissionFailed(const Wave::ConversationId &conversation, const QString &reason);
 
+    /// Settlement correlated to the immutable batch id. Shell overlays use this to
+    /// withdraw exactly the optimistic contribution that received this answer.
+    void batchSettled(const Wave::ConversationId &conversation, const QString &batchId,
+                      Submission verdict, const QString &reason);
+    void optimisticBatchStarted(const Wave::ConversationId &conversation, const QString &batchId, bool isReply);
+
     /// A text-edit answer (ReplaceBody or ApplyDelta), including synchronous
     /// LocalTransport answers.
     /// Separate from the generic signal so an editor keeping text open during
@@ -316,7 +335,9 @@ private:
     /// the call returned belong to the right operation: at stage 1 every answer is
     /// synchronous and this is invisible, and at stage 2 a lambda that died with its
     /// stack frame would silently drop every outcome.
-    Submission submitOne(const ConversationId &conversation, const Operation &operation);
+    Submission submitOne(const ConversationId &conversation, const Operation &operation,
+                         const QString &recoverySourceBatchId = {}, bool optimisticContribution = false,
+                         bool optimisticReply = false);
 
     /// One submission whose answer has not arrived.
     ///
@@ -350,6 +371,7 @@ private:
     Actor m_actor;
     int m_inFlight = 0;
     QString m_error;
+    QString m_lastSubmittedBatchId;
     /// Submissions whose answer has not arrived, keyed by `batch_id`. A `QHash`, not a
     /// list: lookup is by id and a scan would be O(n) per answer for no benefit.
     QHash<QString, Awaiting> m_pending;

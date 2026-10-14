@@ -17,6 +17,7 @@ set(wavecore_PUBLIC_HEADERS
     include/wave/FederationAdapter.h
     include/wave/ConversationSource.h
     include/wave/ConversationSearch.h
+    include/wave/ConversationRecovery.h
     # Navigation filtering over the read side's summaries. In wavecore rather than
     # in the shell so "which waves are in my inbox" has exactly one
     # implementation and is testable without a widget.
@@ -34,6 +35,7 @@ add_library(wavecore STATIC
     ${wavecore_PUBLIC_HEADERS}
     src/AttachmentTransfer.cpp
     src/ConversationSearch.cpp
+    src/ConversationRecovery.cpp
     src/Types.cpp
     src/Position.cpp
     src/Refusal.cpp

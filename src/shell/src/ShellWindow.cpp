@@ -8,6 +8,7 @@
 #include "NavigationPane.h"
 
 #include "wave/ConversationWriter.h"
+#include "wave/ConversationRecovery.h"
 #include "wave/WaveTransport.h"
 
 #include <KLocalizedString>
@@ -15,9 +16,21 @@
 #include <QSplitter>
 #include <QStatusBar>
 #include <QInputDialog>
+#include <QAction>
+#include <QCheckBox>
+#include <QDialog>
+#include <QListWidget>
+#include <QMenu>
+#include <QMenuBar>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QLabel>
+#include <QHBoxLayout>
 #include <QLineEdit>
 #include <QTimer>
 #include <QPointer>
+
+#include <algorithm>
 
 namespace Wave
 {
@@ -61,7 +74,19 @@ MainWindow::~MainWindow() = default;
 
 void MainWindow::setLocalActor(const Actor &actor)
 {
+    m_localActor = actor;
     m_conversation->setLocalActor(actor);
+}
+
+void MainWindow::setRecoverySource(ConversationRecovery *recovery)
+{
+    if (m_recovery)
+        disconnect(m_recovery, nullptr, this, nullptr);
+    m_recovery = recovery;
+    if (m_recovery) {
+        connect(m_recovery, &ConversationRecovery::recoveryItemsChanged,
+                this, &MainWindow::updateStatus);
+    }
 }
 
 void MainWindow::setConversationHost(const Host &host)
@@ -91,6 +116,164 @@ void MainWindow::setSearchSource(ConversationSearch *search)
     submitSearch(m_navigation ? m_navigation->searchText() : QString());
 }
 
+void MainWindow::openRecoveryDialog()
+{
+    if (!m_recovery || !m_writer || m_localActor.isNull())
+        return;
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(i18n("Recover saved work"));
+    dialog.resize(680, 460);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *notice = new QLabel(i18n("Saved work here is local and has not been accepted into shared history."),
+                              &dialog);
+    notice->setWordWrap(true);
+    layout->addWidget(notice);
+    auto *list = new QListWidget(&dialog);
+    auto *editor = new QPlainTextEdit(&dialog);
+    auto *rebase = new QCheckBox(i18n("Rebase this reply as a top-level paragraph"), &dialog);
+    auto *status = new QLabel(&dialog);
+    status->setWordWrap(true);
+    auto *buttons = new QHBoxLayout;
+    auto *replace = new QPushButton(i18n("Retry edited work"), &dialog);
+    auto *discard = new QPushButton(i18n("Discard this item"), &dialog);
+    auto *close = new QPushButton(i18n("Close"), &dialog);
+    buttons->addWidget(replace);
+    buttons->addWidget(discard);
+    buttons->addStretch(1);
+    buttons->addWidget(close);
+    layout->addWidget(list, 1);
+    layout->addWidget(editor, 2);
+    layout->addWidget(rebase);
+    layout->addWidget(status);
+    layout->addLayout(buttons);
+
+    QList<ConversationRecoveryItem> recoveryItems;
+    std::optional<Operation> selectedOperation;
+    const auto reload = [&] {
+        list->clear();
+        recoveryItems.clear();
+        const ConversationRecoveryItems result = m_recovery->items(m_localActor);
+        if (const auto *failure = std::get_if<Failed>(&result)) {
+            status->setText(i18n("Saved work could not be read: %1", failure->reason));
+            replace->setEnabled(false);
+            discard->setEnabled(false);
+            editor->clear();
+            return;
+        }
+        recoveryItems = std::get<QList<ConversationRecoveryItem>>(result);
+        for (const ConversationRecoveryItem &item : recoveryItems) {
+            QString description = i18n("Saved work in %1", item.batch.conversation.value);
+            if (!item.batch.operations.isEmpty()) {
+                if (const auto *insert = std::get_if<InsertBlock>(&item.batch.operations.first()))
+                    description = insert->anchorBlock
+                        ? i18n("Reply: %1", insert->body)
+                        : i18n("Paragraph: %1", insert->body);
+                else if (const auto *edit = std::get_if<ReplaceBody>(&item.batch.operations.first()))
+                    description = i18n("Edit: %1", edit->body);
+            }
+            if (item.state == RecoveryItemState::WaitingOnPredecessor)
+                description = i18n("Waiting on earlier work — %1", description);
+            else if (item.state == RecoveryItemState::ReplacementPending)
+                description = i18n("Replacement awaiting host — %1", description);
+            auto *row = new QListWidgetItem(description, list);
+            row->setData(Qt::UserRole, item.batch.batchId);
+        }
+        if (recoveryItems.isEmpty())
+            status->setText(i18n("There is no saved work to recover."));
+        else
+            list->setCurrentRow(0);
+    };
+    const auto selectCurrent = [&] {
+        selectedOperation.reset();
+        const int row = list->currentRow();
+        const bool hasItem = row >= 0 && row < recoveryItems.size();
+        const ConversationRecoveryItem *item = hasItem ? &recoveryItems.at(row) : nullptr;
+        const bool actionable = item && item->state == RecoveryItemState::ActionRequired;
+        replace->setEnabled(actionable && !item->batch.operations.isEmpty());
+        discard->setEnabled(actionable);
+        rebase->hide();
+        editor->clear();
+        if (!item) {
+            status->setText(QString{});
+            return;
+        }
+        if (item->state == RecoveryItemState::ReplacementPending)
+            status->setText(i18n("This replacement is saved locally and waiting for the host."));
+        else
+            status->setText(actionable
+                ? i18n("You can edit and retry this item, or discard it. Later dependent work stays saved.")
+                : i18n("This item is preserved behind an earlier unresolved batch."));
+        if (!item->batch.operations.isEmpty()) {
+            selectedOperation = item->batch.operations.first();
+            if (const auto *insert = std::get_if<InsertBlock>(&*selectedOperation)) {
+                editor->setPlainText(insert->body);
+                rebase->setVisible(actionable && insert->anchorBlock.has_value());
+            } else if (const auto *edit = std::get_if<ReplaceBody>(&*selectedOperation)) {
+                editor->setPlainText(edit->body);
+            } else {
+                editor->setPlaceholderText(i18n("This operation is retained for recovery but has no text editor here."));
+                editor->setEnabled(false);
+                replace->setEnabled(false);
+                return;
+            }
+        }
+        editor->setEnabled(actionable);
+    };
+    connect(list, &QListWidget::currentRowChanged, &dialog, [&] { selectCurrent(); });
+    connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+    connect(m_recovery, &ConversationRecovery::recoveryItemsChanged, &dialog, reload);
+    connect(discard, &QPushButton::clicked, &dialog, [&] {
+        const int row = list->currentRow();
+        if (row < 0 || row >= recoveryItems.size())
+            return;
+        const auto failure = m_writer->discardRecoveryItem(recoveryItems.at(row).batch.batchId);
+        if (failure) {
+            status->setText(i18n("This item could not be discarded: %1", failure->reason));
+            return;
+        }
+        reload();
+    });
+    connect(replace, &QPushButton::clicked, &dialog, [&] {
+        const int row = list->currentRow();
+        if (row < 0 || row >= recoveryItems.size() || !selectedOperation)
+            return;
+        const ConversationRecoveryItem item = recoveryItems.at(row);
+        ConversationWriter::Submission result = ConversationWriter::Submission::Refused;
+        if (std::holds_alternative<InsertBlock>(*selectedOperation)) {
+            result = m_writer->replaceRecoveryContribution(item, editor->toPlainText(), rebase->isChecked());
+        } else if (const auto *oldEdit = std::get_if<ReplaceBody>(&*selectedOperation)) {
+            std::optional<ConversationView> view;
+            if (m_source)
+                view = m_source->conversation(item.batch.conversation);
+            std::optional<Revision> revision;
+            if (view) {
+                for (const ThreadSummary &thread : view->threads) {
+                    const auto block = std::find_if(thread.blocks.cbegin(), thread.blocks.cend(),
+                        [&](const BlockSummary &summary) { return summary.id == oldEdit->block; });
+                    if (block != thread.blocks.cend()) {
+                        revision = block->revision;
+                        break;
+                    }
+                }
+            }
+            if (!revision) {
+                status->setText(i18n("The edited paragraph is no longer available to rebase."));
+                return;
+            }
+            result = m_writer->replaceRecoveryBody(item, *revision, editor->toPlainText());
+        }
+        if (result == ConversationWriter::Submission::Applied
+            || result == ConversationWriter::Submission::InFlight) {
+            dialog.accept();
+            return;
+        }
+        status->setText(i18n("This work could not be retried: %1", m_writer->lastError()));
+    });
+    reload();
+    dialog.exec();
+}
+
 void MainWindow::setRemovableParticipants(const QStringList &addresses)
 {
     m_conversation->setRemovableParticipants(addresses);
@@ -101,6 +284,11 @@ void MainWindow::buildUi()
     setObjectName(QStringLiteral("shellMainWindow"));
     setWindowTitle(applicationTitle());
     resize(1100, 700);
+
+    QMenu *localMenu = menuBar()->addMenu(i18n("Local"));
+    QAction *recoverAction = localMenu->addAction(i18n("Recover saved work…"));
+    recoverAction->setObjectName(QStringLiteral("recoverLocalWorkAction"));
+    connect(recoverAction, &QAction::triggered, this, &MainWindow::openRecoveryDialog);
 
     m_splitter = new QSplitter(Qt::Horizontal, this);
     m_splitter->setObjectName(QStringLiteral("shellSplitter"));

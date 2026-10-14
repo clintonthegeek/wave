@@ -1,4 +1,4 @@
-# wavecore — the six seams
+# wavecore — the seven seams
 
 This directory is the only thing the conversation model is allowed to be built
 against. It contains the protocol's vocabulary, six interfaces, and implementation-independent value contracts.
@@ -6,8 +6,8 @@ against. It contains the protocol's vocabulary, six interfaces, and implementati
 ## The rule
 
 > The conversation model may depend on `WaveTransport`, `Document`,
-> `FederationAdapter`, `ConversationSource`, `AttachmentTransfer` and
-> `ConversationSearch`, and on nothing else that has a
+> `FederationAdapter`, `ConversationSource`, `AttachmentTransfer`,
+> `ConversationSearch` and `ConversationRecovery`, and on nothing else that has a
 > behaviour.
 >
 > **If a change requires the conversation model or the GUI to name a transport,
@@ -28,6 +28,7 @@ interfaces cost almost nothing now and a rewrite later.
 | `wave/ConversationSource.h` | conversation views, list, local read state and change notices | `StoreConversationSource` over verified projections/cache |
 | `wave/AttachmentTransfer.h` | bounded asynchronous authorized immutable-byte transfer | `LocalAttachmentTransfer`, `WebSocketTransport` |
 | `wave/ConversationSearch.h` | actor-scoped current/historical search queries | `EventSearchIndex`, `WebSocketTransport` |
+| `wave/ConversationRecovery.h` | actor-scoped local rejected-work recovery projection | `StoreConversationRecovery` |
 
 Provider history and forwarded writes use the separate mutually authenticated
 HTTPS service. XMPP supplies discovery and control notices; it is not a client
@@ -63,7 +64,7 @@ must not. Read those before adding a method.
   factories, neither of them "make me one" (§1.2).
 - **`body_format` is a closed registry.** There is no way to name a format the
   spec does not define (§4.5.3).
-- **The six seam headers do not include each other.** `tst_seam_independence` fails
+- **The seven seam headers do not include each other.** `tst_seam_independence` fails
   the required test suite if one of them ever does; they share `Types.h`,
   `Position.h`, `Operation.h` and `Refusal.h`, which are vocabulary and carry no
   behaviour. An implementation may include the interface it implements, and the

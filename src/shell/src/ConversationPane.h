@@ -408,12 +408,15 @@ private:
     /// has since closed must not disturb the one they are looking at. Same class of bug
     /// as a selection silently following a row.
     void onSubmissionResolved(const ConversationId &conversation, const QString &reason);
+    void onBatchSettled(const ConversationId &conversation, const QString &batchId,
+                       ConversationWriter::Submission verdict, const QString &reason);
 
     /// The pending blocks for `id`. Non-const because it creates the entry on first
     /// write, which is why callers that only read use `pendingCount()` instead.
     struct PendingContribution
     {
         QString body;
+        QString batchId;
         /// Set when the paragraph is placed after a named block. Empty means the
         /// tail of the root thread, which is what the end-of-thread field sends.
         std::optional<BlockId> after;
@@ -470,6 +473,7 @@ private:
     {
         BlockId anchor;
         QString body;
+        QString batchId;
     };
     QHash<QString, QList<PendingReply>> m_pendingReplies;
 

@@ -25,6 +25,9 @@ public:
                         QObject *parent = nullptr);
 
     void submit(const OperationBatch &batch) override;
+    std::optional<Failed> replaceRecovery(const QString &sourceBatchId,
+                                          const OperationBatch &replacement) override;
+    std::optional<Failed> discardRecovery(const QString &sourceBatchId) override;
     void requestOperations(const ConversationId &conversation, Seq afterSeq,
                            const HistoryExpectation &history = HistoryExpectation{}) override;
     void subscribe(const ConversationId &conversation, Seq afterSeq = NoSeq,

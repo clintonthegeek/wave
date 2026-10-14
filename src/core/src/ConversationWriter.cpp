@@ -170,8 +170,12 @@ static ConversationWriter::Submission judge(const QList<OperationOutcome> &outco
 }
 
 ConversationWriter::Submission ConversationWriter::submitOne(const ConversationId &conversation,
-                                                            const Operation &operation)
+                                                            const Operation &operation,
+                                                            const QString &recoverySourceBatchId,
+                                                            bool optimisticContribution,
+                                                            bool optimisticReply)
 {
+    m_lastSubmittedBatchId.clear();
     m_lastWasStaleRevision = false;
 
     if (!m_transport) {
@@ -190,6 +194,7 @@ ConversationWriter::Submission ConversationWriter::submitOne(const ConversationI
     }
 
     OperationBatch batch = OperationBatch::create(conversation, {operation});
+    m_lastSubmittedBatchId = batch.batchId;
 
     // Recorded *before* submitting, because the answer may arrive during `submit` and
     // the dispatcher matches on this entry. Recording after would lose the immediate
@@ -200,9 +205,19 @@ ConversationWriter::Submission ConversationWriter::submitOne(const ConversationI
                      Awaiting{conversation, batch.batchId,
                               edit ? std::optional<BlockId>(edit->block)
                                    : delta ? std::optional<BlockId>(delta->block) : std::nullopt});
+    if (optimisticContribution)
+        Q_EMIT optimisticBatchStarted(conversation, batch.batchId, optimisticReply);
 
     ++m_inFlight;
-    m_transport->submit(batch);
+    if (recoverySourceBatchId.isEmpty()) {
+        m_transport->submit(batch);
+    } else if (const auto failure = m_transport->replaceRecovery(recoverySourceBatchId, batch)) {
+        m_pending.remove(batch.batchId);
+        --m_inFlight;
+        m_error = failure->reason;
+        m_lastSubmission = ConversationWriter::Submission::Failed;
+        return m_lastSubmission;
+    }
     --m_inFlight;
 
     // Still here means no answer arrived, which at stage 1 is a broken transport and at
@@ -232,6 +247,8 @@ void ConversationWriter::onBatchResolved(const ConversationId &conversation,
     const ConversationWriter::Submission verdict = judge(outcomes, m_error, m_lastWasStaleRevision);
     m_pending.erase(it);
     m_lastAnswer = verdict;
+    const QString reason = verdict == Submission::Applied ? QString() : m_error;
+    Q_EMIT batchSettled(conversation, batchId, verdict, reason);
     if (editBlock)
         Q_EMIT bodyEditResolved(conversation, *editBlock, verdict, m_lastWasStaleRevision);
 
@@ -274,7 +291,7 @@ std::optional<BlockId> ConversationWriter::appendToRoot(const ConversationId &co
     // `InFlight` is a success from here: the block exists as far as the caller is
     // concerned and the host will say later. Only `Refused` loses the id, because the id
     // will name nothing in any log.
-    if (submitOne(conversation, insert) == Submission::Refused)
+    if (submitOne(conversation, insert, {}, true, false) == Submission::Refused)
         return std::nullopt;
 
     return block;
@@ -484,10 +501,62 @@ std::optional<BlockId> ConversationWriter::appendReply(const ConversationId &con
     // `InFlight` is a success from here: the block exists as far as the caller is
     // concerned and the host will say later. Only `Refused` loses the id, because the id
     // will name nothing in any log.
-    if (submitOne(conversation, insert) == Submission::Refused)
+    if (submitOne(conversation, insert, {}, true, true) == Submission::Refused)
         return std::nullopt;
 
     return block;
+}
+
+ConversationWriter::Submission ConversationWriter::replaceRecoveryContribution(
+    const ConversationRecoveryItem &item, const QString &body, bool rebaseToRoot)
+{
+    if (item.batch.operations.size() != 1) {
+        m_error = QStringLiteral("this recovery item is not a single paragraph contribution");
+        m_lastSubmission = Submission::Refused;
+        return m_lastSubmission;
+    }
+    const auto *original = std::get_if<InsertBlock>(&item.batch.operations.first());
+    if (!original) {
+        m_error = QStringLiteral("this recovery item is not a paragraph contribution");
+        m_lastSubmission = Submission::Refused;
+        return m_lastSubmission;
+    }
+    InsertBlock replacement = *original;
+    replacement.body = body;
+    if (rebaseToRoot) {
+        replacement.anchorBlock.reset();
+        replacement.parentThread = ThreadId{QStringLiteral("root")};
+        replacement.positionIntent.reset();
+    }
+    return submitOne(item.batch.conversation, Operation{replacement}, item.batch.batchId);
+}
+
+ConversationWriter::Submission ConversationWriter::replaceRecoveryBody(
+    const ConversationRecoveryItem &item, Revision currentRevision, const QString &body)
+{
+    if (item.batch.operations.size() != 1) {
+        m_error = QStringLiteral("this recovery item is not a single body edit");
+        m_lastSubmission = Submission::Refused;
+        return m_lastSubmission;
+    }
+    const auto *original = std::get_if<ReplaceBody>(&item.batch.operations.first());
+    if (!original) {
+        m_error = QStringLiteral("this recovery item is not a body edit");
+        m_lastSubmission = Submission::Refused;
+        return m_lastSubmission;
+    }
+    ReplaceBody replacement = *original;
+    replacement.expectedRevision = currentRevision;
+    replacement.body = body;
+    replacement.documentUpdate.reset();
+    return submitOne(item.batch.conversation, Operation{replacement}, item.batch.batchId);
+}
+
+std::optional<Failed> ConversationWriter::discardRecoveryItem(const QString &sourceBatchId)
+{
+    if (!m_transport)
+        return Failed{QStringLiteral("no transport is attached, so local recovery cannot be updated"), false};
+    return m_transport->discardRecovery(sourceBatchId);
 }
 
 } // namespace Wave

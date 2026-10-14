@@ -18,6 +18,7 @@
 #include "wave/QueuedWaveTransport.h"
 #include "wave/LogCache.h"
 #include "wave/StoreConversationSource.h"
+#include "wave/StoreConversationRecovery.h"
 #include "wave/collabtext/CollabTextDocument.h"
 #include "wave/collabtext/DurableIdentityAllocator.h"
 #include "wave/shell/ShellWindow.h"
@@ -366,6 +367,7 @@ int main(int argc, char *argv[])
     });
 
     std::unique_ptr<Wave::EventSearchIndex> localSearch;
+    Wave::StoreConversationRecovery recovery(localState, &queuedTransport);
     Wave::ConversationSearch *search = nullptr;
     if (host.isEmpty()) {
         localSearch = std::make_unique<Wave::EventSearchIndex>(store, Wave::Actor{actorAddress});
@@ -375,6 +377,7 @@ int main(int argc, char *argv[])
     }
     Wave::MainWindow window(&source, &writer);
     window.setSearchSource(search);
+    window.setRecoverySource(&recovery);
     window.setAuthorityStatusSource(&queuedTransport, host.isEmpty()
                                         ? Wave::AuthorityLocation::ThisDevice
                                         : Wave::AuthorityLocation::Server);
