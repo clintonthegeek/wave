@@ -284,3 +284,18 @@ set_tests_properties(tst_gadgets PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscre
 # server and never shares the desktop client's local state.
 add_executable(t1101-client t1101-client.cpp)
 target_link_libraries(t1101-client PRIVATE Wave::Core Wave::Wire Qt6::Core Qt6::Network)
+
+# T-1102: independent clients seed and verify a stopped-state restore fixture.
+add_executable(t1102-client t1102-client.cpp)
+target_link_libraries(t1102-client PRIVATE Wave::Core Wave::Wire Qt6::Core Qt6::Network)
+
+# T-1103: the executable identity must agree with the installed build manifest,
+# report reader schemas, and return without opening/creating provider state.
+add_test(NAME tst_server_build_identity
+    COMMAND ${CMAKE_COMMAND}
+        -DWAVE_SERVER=$<TARGET_FILE:wave-server>
+        -DWAVE_CLIENT=$<TARGET_FILE:wave>
+        -DWAVE_BUILD_INFO=${CMAKE_BINARY_DIR}/wave-build-info.json
+        -DWAVE_VERSION_STATE_DIR=${CMAKE_BINARY_DIR}/version-command-must-not-open
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/check_server_build_identity.cmake
+)

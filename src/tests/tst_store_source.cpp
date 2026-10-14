@@ -28,6 +28,7 @@
 #include "wave/StoreConversationSource.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -2008,15 +2009,27 @@ void tst_store_source::aNewerLocalDbIsRefusedRatherThanDowngraded()
     }
     QSqlDatabase::removeDatabase(QStringLiteral("t116-future"));
 
-    LocalStore store(dir);
-    const auto opened = store.open();
-    QVERIFY2(opened.has_value(),
-             "a local.db from a newer build was opened, so this build will write read state it "
-             "cannot read back");
-    QVERIFY2(!store.isOpen(), "the store reports open after refusing the file");
-    QVERIFY2(opened->reason.contains(QLatin1String("99")),
-             qPrintable(QStringLiteral("the refusal does not name the version it found: '%1'")
-                            .arg(opened->reason)));
+    QFile beforeFile(path);
+    QVERIFY2(beforeFile.open(QIODevice::ReadOnly), qPrintable(beforeFile.errorString()));
+    const QByteArray before = beforeFile.readAll();
+    beforeFile.close();
+
+    {
+        LocalStore store(dir);
+        const auto opened = store.open();
+        QVERIFY2(opened.has_value(),
+                 "a local.db from a newer build was opened, so this build will write read state it "
+                 "cannot read back");
+        QVERIFY2(!store.isOpen(), "the store reports open after refusing the file");
+        QVERIFY2(opened->reason.contains(QLatin1String("99")),
+                 qPrintable(QStringLiteral("the refusal does not name the version it found: '%1'")
+                                .arg(opened->reason)));
+    }
+
+    QFile afterFile(path);
+    QVERIFY2(afterFile.open(QIODevice::ReadOnly), qPrintable(afterFile.errorString()));
+    QVERIFY2(afterFile.readAll() == before,
+             "refusing future local.db must not switch journal mode or mutate any database byte");
 }
 
 void tst_store_source::documentProducerReservationsAreScopedDurableAndMonotonic()

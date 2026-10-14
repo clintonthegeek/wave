@@ -8,6 +8,7 @@
 // that starts it, which the stage-2 gate needs in order to be two real clients.
 
 #include "wave/EventStore.h"
+#include "wave/Schema.h"
 #include "wave/LocalTransport.h"
 #include "wave/AttachmentBlobStore.h"
 #include "wave/LocalStore.h"
@@ -23,6 +24,8 @@
 #include <QDateTime>
 #include <QDir>
 #include <QByteArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTextStream>
@@ -107,6 +110,7 @@ void usage(QTextStream &out)
         << "  revoke <address>            revoke every session for a user\n"
         << "  listen [port]            plaintext loopback development listener\n"
         << "  serve [port]             TLS listener; configure WAVE_CLIENT_TLS_CERT/KEY\n\n"
+        << "  version                  print build identity and schema readers\n\n"
         << "Data directory: $WAVE_SERVER_DATA, else the standard app data location.\n"
         << "Provider domain: $WAVE_HOST, else waves.local.\n"
         << "Provider federation: set WAVE_XMPP_PASSWORD and WAVE_PROVIDER_ENDPOINT.\n"
@@ -132,8 +136,28 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    const QString path = dataDirectory();
     const QString verb = arguments.size() > 1 ? arguments.at(1) : QString();
+    if (verb == QStringLiteral("version") || verb == QStringLiteral("--version")) {
+        if (arguments.size() != 2) {
+            usage(out);
+            return 3;
+        }
+        QJsonObject schemas;
+        schemas.insert(QStringLiteral("wave.db"), Wave::Schema::kWaveDbVersion);
+        schemas.insert(QStringLiteral("server.db"), Wave::Server::UserStore::kServerDbVersion);
+        schemas.insert(QStringLiteral("document-producers/local.db"), Wave::Schema::kLocalDbVersion);
+        QJsonObject identity;
+        identity.insert(QStringLiteral("application"), QStringLiteral("wave-server"));
+        identity.insert(QStringLiteral("version"), QStringLiteral(WAVE_PROJECT_VERSION));
+        identity.insert(QStringLiteral("build_id"), QStringLiteral(WAVE_BUILD_ID));
+        identity.insert(QStringLiteral("source_commit"), QStringLiteral(WAVE_SOURCE_COMMIT));
+        identity.insert(QStringLiteral("dirty"), WAVE_BUILD_DIRTY != 0);
+        identity.insert(QStringLiteral("schemas"), schemas);
+        out << QString::fromUtf8(QJsonDocument(identity).toJson(QJsonDocument::Compact)) << Qt::endl;
+        return 0;
+    }
+
+    const QString path = dataDirectory();
 
     // The canonical log, opened with the same `EventStore` the client replays. The server
     // owns it from here: this is the process whose writes are canonical, and the client's

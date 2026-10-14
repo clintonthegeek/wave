@@ -1408,7 +1408,7 @@ boundaries.
   Done-when passes for the disposable sandbox; this is not deployment to a real
   host.
 
-- [~] **T-1102 — Back up and restore the complete pilot state.**
+- [x] **T-1102 — Back up and restore the complete pilot state.**
   *Requires:* T-1101. Follow the T-1100 inventory. Prefer a coherent stopped-service
   backup first; use SQLite-aware copying and include immutable blobs, credentials,
   receipts and producer state. Restore to isolated directories/ports. Prevent
@@ -1418,13 +1418,19 @@ boundaries.
   duplicate events or counters. Document protection/restoration of secrets.
   *Escalate:* online point-in-time backup or cross-host cloning needs a consistency
   design; never copy a live WAL database and call it a complete backup.
-  *In-progress evidence (2026-10-14):* T-1101 passed its installed-release
-  separate-process WSS and restart/history gate. T-1102 plan must exercise a
-  stopped whole-tree archive, restore into isolated state, and compare canonical
-  history/receipts, private ACLs, blob digests and producer state. No live
-  database copy or cross-host identity clone is authorized by this task.
+  *Completion evidence (2026-10-14):* `scripts/t1102-backup-restore.py` passed
+  against the installed release `wave-server` and two independent current client
+  processes plus a parent-only reader. The stopped whole-tree archive included
+  SQLite WAL/SHM files; checksum, SQLite integrity and pre-start logical state
+  matched. Restored WSS reads proved exact root/private-child frontiers and
+  hashes, attachment bytes, private denial, and Alice's original duplicate
+  receipt. A subsequent edit appended exactly one event and advanced the same
+  restored host producer identity/counters. The original accepted event prefix,
+  receipt and child log remained unchanged. Full dev build and CTest pass 26/26.
+  This is disposable localhost evidence, not an online backup or operator/pilot
+  deployment; those scope limits remain.
 
-- [ ] **T-1103 — Prove retained-data upgrades and safe failure.**
+- [~] **T-1103 — Prove retained-data upgrades and safe failure.**
   *Requires:* T-1102. Create versioned fixtures from the supported pilot baseline;
   state supported client/provider combinations. Exercise schema/reader upgrades
   only on copies, with preflight backup, unsupported-version refusal and an
@@ -1434,6 +1440,16 @@ boundaries.
   restores the original backed-up deployment. Publish the compatibility matrix.
   *Escalate:* any incompatible reader/codec/schema change requires the user to
   choose migration/release policy before implementation.
+  *In-progress evidence (2026-10-14):* T-1102's installed-release stopped-state
+  restore gate passes. Runtime and installed build identities now expose the
+  source commit and reader schemas; future-version refusal tests prove wave,
+  local-producer and provider databases remain byte-identical. A T-1101
+  `3bf0660` provider fixture opened under the candidate server with root/private
+  history, ACL, blob, receipt and producer continuity intact; the untouched
+  archive recovered under the baseline server. Compatibility evidence and
+  limits are in the T-1103 plan and pilot runbook. The full required CTest gate
+  is still open because `tst_optimistic::demoTextClicksHoverAndRemoteReplyDeletion`
+  blocks in its modal attachment file chooser; all other 26 targets passed.
 
 - [ ] **T-1104 — Make pending work and service failures diagnosable.**
   *Requires:* T-1103. Expose existing queue/conflict state and bounded service

@@ -9,6 +9,7 @@
 #include <QStandardPaths>
 #include <QUrl>
 #include <QTimer>
+#include <QTextStream>
 
 #include "wave/ConversationWriter.h"
 #include "wave/EventStore.h"
@@ -291,6 +292,14 @@ std::optional<ChosenProfile> chooseProfile(QWidget *parent, Wave::App::ProfileCa
 
 int main(int argc, char *argv[])
 {
+    // KDE's about-data version field expects a plain semantic version. Keep the
+    // source/build identity available through the CLI without passing its Git
+    // metadata through that parser.
+    if (argc == 2 && QByteArray(argv[1]) == QByteArrayLiteral("--version")) {
+        QTextStream(stdout) << QStringLiteral(WAVE_BUILD_ID) << '\n';
+        return 0;
+    }
+
     QApplication app(argc, argv);
 
     // Set before KAboutData so the isolation above does not depend on when

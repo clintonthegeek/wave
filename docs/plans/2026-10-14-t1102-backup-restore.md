@@ -1,6 +1,6 @@
 # T-1102 — Complete stopped-state backup and isolated restore
 
-**Status:** In progress · **Date:** 2026-10-14
+**Status:** Complete for stopped disposable restore · **Date:** 2026-10-14
 **Governing:** T-1102 in [`TASKLIST.md`](../../TASKLIST.md), Stage 10 in
 [`ROADMAP.md`](../../ROADMAP.md), and the persistent-state inventory in
 [`T-1100's data contract`](2026-10-14-t1100-pilot-data-contract.md).
@@ -70,3 +70,26 @@ If any required fixture cannot be observed through existing seams, document
 the missing seam and stop before inventing a protocol operation or weakening
 authorization. Do not broaden this task into online SQLite backup or
 cross-host identity cloning; request deeper planning for those designs.
+
+## Verification result — 2026-10-14
+
+- `CCACHE_DISABLE=1 cmake --build --preset dev -j 10` passes; the complete
+  offscreen/loopback CTest suite passes 26/26.
+- `scripts/t1102-backup-restore.py` passes against the installed release
+  `wave-server` and the separately built `t1102-client`. It created three
+  temporary users; accepted root history at sequence 7 and private child at
+  sequence 3; verified users, event hashes, participant sets, idempotency
+  receipt, local and canonical producer rows, and exact attachment bytes.
+- After process exit, the script checksums and archives the entire provider
+  tree including the observed SQLite WAL/SHM sidecars, extracts to a distinct
+  mode-0700 tree, and compares SQLite integrity and logical state before start.
+- The restored service used a different loopback port and the same logical
+  host. Alice and Bob independently verified root/child hashes and downloaded
+  the exact attachment; Carol was refused the private child without receiving
+  its content. Alice's same-actor/same-batch retry returned the original
+  sequence. A subsequent accepted replacement appended one event and advanced
+  the same host producer identity and counters; the prior event prefix, child
+  log and receipt stayed byte-for-byte equivalent.
+- This closes the isolated stopped-state T-1102 gate only. Online snapshots,
+  cross-host identity cloning, secret custody outside this throwaway fixture,
+  and the user-operated pilot restore remain out of scope.

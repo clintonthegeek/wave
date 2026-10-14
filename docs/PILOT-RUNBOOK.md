@@ -229,10 +229,39 @@ sha256sum "$backup_root/provider.tar" > "$backup_root/provider.tar.sha256"
 git rev-parse --short HEAD > "$backup_root/source-commit.txt"
 ```
 
-The current binary has no `--version` option; `0.1.0` is the CMake project
-version and the source commit identifies a source build. T-1101 should add an
-installed build/version manifest before operators are asked to inventory a
-packaged binary.
+Record the exact installed build before a pilot change. `wave --version` prints
+the desktop build identity; `wave-server version` prints JSON with the identity
+and the three retained database reader versions. The installed
+`share/wave/build-info.json` manifest records the same build for package audits.
+
+### Current compatibility matrix (2026-10-14)
+
+| Provider data | Provider binary | Client binary | Result and limit |
+|---|---|---|---|
+| T-1101 baseline, source `3bf06604f0a8d7120c9f3edc93e633658958cd9b`, schemas 2/2/7 | T-1103 installed Release candidate `0.1.0+3bf06604f0a8d7120c9f3edc93e633658958cd9b.dirty` on a verified copy | Candidate WSS fixture client | **Pass:** retained history, hashes, private-child ACL/content, attachment bytes, receipt replay and producer continuation preserved. Schema remained 2/2/7; this upgrade required no schema migration. |
+| T-1101 baseline archive | T-1101 packaged provider after exact archive recovery | Candidate helper did read-only history and access checks | **Pass:** untouched archive recovered with history and access intact. This is a recovery check, not a supported cross-build client pairing. |
+| Any client/provider pair with different build identities | Any | Any | **Unsupported unless a future matrix row proves it.** Matching protocol versions alone do not establish codec or retained-data compatibility. |
+
+Current readers migrate `wave.db` schema 0/1 to 2, `server.db` 0/1 to 2,
+and local producer history through schema 7. Store tests prove each reader
+refuses a newer schema before changing that database's bytes. There is no
+downgrade path: restore the complete stopped-state archive under its original
+provider build. This matrix is local sandbox evidence, not a promise for other
+package formats or operating systems. The verified commands are:
+
+```bash
+./build-dev/bin/wave --version
+./build-dev/bin/wave-server version
+python3 scripts/t1102-backup-restore.py \
+  --server-binary /path/to/t1101/bin/wave-server \
+  --restore-server-binary /path/to/candidate/bin/wave-server \
+  --recovery-server-binary /path/to/t1101/bin/wave-server \
+  --source-build-id '0.1.0+<full-source-commit>' \
+  --client-binary "$PWD/build-dev/bin/t1102-client"
+```
+
+Run this only with disposable state; the script creates random users and keys
+and binds ephemeral loopback ports.
 
 **Restore test.** Extract into a new, owner-only directory; never overwrite the
 source. Restore the same three database/blob components and preserve ownership.
@@ -243,8 +272,9 @@ external traffic. Use the same `WAVE_HOST` so conversation IDs remain valid.
 Run `wave-server status` on this restored copy, start it, then log in two
 authorized disposable clients and compare conversation IDs, accepted
 frontiers/history hashes, attachment digests and private membership behavior.
-T-1102 owns executable exact-history/blob/receipt restore proof; this draft does
-not claim that gate has passed.
+The automated T-1102 gate below proves these data and access checks in a fully
+disposable process-level workflow; the user has not yet performed an operator
+restore on a pilot host.
 
 For the local sandbox, restore into a fresh subdirectory and first verify the
 archive checksum. Run status only against this restored copy:
@@ -272,6 +302,57 @@ WAVE_SERVER_DATA="$restore_root/server" WAVE_HOST=pilot.invalid \
 Connect only isolated disposable clients to `ws://127.0.0.1:8081`. Remove only
 the isolated restore/test tree after recording the test; do not remove the
 original state or the only backup.
+
+### Verify the complete stopped-state backup and restore
+
+The process-level T-1102 fixture creates Alice, Bob and Carol in a mode-0700
+temporary provider tree. Alice creates a shared root, a private anchored child
+for Bob, a referenced binary attachment, an edit that allocates host document
+producer state, and a fixed-ID accepted batch receipt. After all writes receive
+their acknowledgements, the runner stops and waits for the source server, then
+archives the **entire** data tree, including any SQLite WAL/SHM files. It never
+copies an open database file alone. The archive and restore remain separate;
+the restored server runs on another loopback port while the source remains
+stopped.
+
+Build the local server and fixture client, then run:
+
+```bash
+cmake --preset dev
+cmake --build --preset dev -j 10
+./scripts/t1102-backup-restore.py
+```
+
+To exercise the packaged server executable, install the existing release build
+into a temporary prefix and pass it explicitly (the client helper remains the
+dev build):
+
+```bash
+PACKAGE_ROOT=$(mktemp -d /tmp/wave-t1102-package.XXXXXX)
+cmake --install build-release --prefix "$PACKAGE_ROOT"
+./scripts/t1102-backup-restore.py \
+  --server-binary "$PACKAGE_ROOT/bin/wave-server" \
+  --client-binary "$PWD/build-dev/bin/t1102-client"
+rm -rf "$PACKAGE_ROOT"
+```
+
+The gate checks SQLite integrity, exact canonical events and chained hashes,
+credentials, participant rows, receipt contents, producer identities/counters,
+and attachment bytes before starting the restored server. Alice and Bob then
+reconnect over verified WSS; the client checks the same root/child hashes,
+downloads and compares the attachment bytes, and Carol is refused the child
+without receiving its content. Alice retries the exact accepted batch id and
+gets its original sequence; the next text edit advances the restored producer
+counter and appends exactly one new event. The original event prefix and
+receipt stay unchanged. In upgrade mode, the fixture manifest also records the
+baseline build identity, candidate build JSON and schema stamps. The untouched
+archive is separately restored under the baseline server and read-checked.
+
+The runner prints `PASS` for each gate and removes the successful fixture by
+default. Add `--keep` to retain logs, database files, random account hashes,
+certificate and private key for inspection; protect that directory and remove
+it after review. This is an unencrypted localhost test archive, not a backup
+encryption or real-operator test.
 
 **Outage recovery.** Restart the original service with the exact same data root
 and domain. Clients reconnect and fetch accepted history; each device's pending

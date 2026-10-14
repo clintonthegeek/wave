@@ -71,17 +71,14 @@ UserStore::UserStore(QString directory)
 
 UserStore::~UserStore()
 {
-    if (m_open) {
-        {
-            QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
-            if (db.isOpen())
-                db.close();
-        }
-        // After the handle is destroyed, not before: removing a connection that a
-        // `QSqlQuery` still holds is Qt's "still in use" hazard, and it corrupts the
-        // heap rather than failing. See `ONBOARDING.md` § Traps.
-        QSqlDatabase::removeDatabase(m_connectionName);
+    {
+        QSqlDatabase db = QSqlDatabase::database(m_connectionName, false);
+        if (db.isValid() && db.isOpen())
+            db.close();
     }
+    // Failed opens also own a connection. Remove it after releasing this handle;
+    // a future-schema refusal must not leak a connection or keep the file open.
+    QSqlDatabase::removeDatabase(m_connectionName);
 }
 
 std::optional<Failed> UserStore::open()
@@ -102,8 +99,28 @@ std::optional<Failed> UserStore::open()
 
     QSqlQuery query(db);
     if (!query.exec(QStringLiteral("PRAGMA busy_timeout = 5000"))
-        || !query.exec(QStringLiteral("PRAGMA foreign_keys = ON"))
-        || !query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))) {
+        || !query.exec(QStringLiteral("PRAGMA foreign_keys = ON"))) {
+        m_lastError = QStringLiteral("cannot configure server.db: %1").arg(query.lastError().text());
+        return Failed{m_lastError, true};
+    }
+
+    // Reject a future schema before persistent journal-mode changes or DDL.
+    // `CREATE TABLE IF NOT EXISTS` would still add unknown objects before refusal.
+    if (!query.exec(QStringLiteral("PRAGMA user_version")) || !query.next()) {
+        m_lastError = QStringLiteral("cannot read server.db user_version: %1")
+                          .arg(query.lastError().text());
+        return Failed{m_lastError, false};
+    }
+    const int found = query.value(0).toInt();
+    query.finish();
+    if (found > kServerDbVersion) {
+        m_lastError = QStringLiteral("server.db is version %1 and this build understands %2; "
+                                     "refusing rather than downgrading")
+                          .arg(found)
+                          .arg(kServerDbVersion);
+        return Failed{m_lastError, false};
+    }
+    if (!query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))) {
         m_lastError = QStringLiteral("cannot configure server.db: %1").arg(query.lastError().text());
         return Failed{m_lastError, true};
     }
@@ -174,23 +191,6 @@ CREATE TABLE IF NOT EXISTS robot_credential_audit (
         return Failed{m_lastError, false};
     }
 
-    // The version gate, `LocalStore`'s rule applied to a table that is *not*
-    // disposable. `CREATE TABLE IF NOT EXISTS` does not add a column to an existing
-    // table — verified, not assumed — so a gate is the only thing standing between a
-    // future schema and this build quietly reading the old one.
-    if (!query.exec(QStringLiteral("PRAGMA user_version")) || !query.next()) {
-        m_lastError = QStringLiteral("cannot read server.db user_version: %1")
-                          .arg(query.lastError().text());
-        return Failed{m_lastError, false};
-    }
-    const int found = query.value(0).toInt();
-    if (found > kServerDbVersion) {
-        m_lastError = QStringLiteral("server.db is version %1 and this build understands %2; "
-                                     "refusing rather than downgrading")
-                          .arg(found)
-                          .arg(kServerDbVersion);
-        return Failed{m_lastError, false};
-    }
     if (found < kServerDbVersion) {
         // Version 2 adds only robot authentication policy; the canonical log
         // and human credentials are unchanged. The DDL above creates new tables

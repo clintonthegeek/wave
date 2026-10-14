@@ -5,7 +5,10 @@
 #include "wave/Schema.h"
 #include "wave/WholeDocumentDocument.h"
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QFile>
 #include <QProcess>
+#include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QTemporaryDir>
@@ -180,7 +183,9 @@ class Foundation : public QObject
         sql(QStringLiteral("CREATE TABLE thread (thread_id TEXT PRIMARY KEY, "
                            "conversation_id TEXT NOT NULL, anchor_block_id TEXT, "
                            "created_seq INTEGER NOT NULL) STRICT"));
-        sql(QStringLiteral("PRAGMA user_version=0"));
+        // These tables are the version-1 shape described by the schema history:
+        // globally keyed threads and receipts without final result fields.
+        sql(QStringLiteral("PRAGMA user_version=1"));
         close();
         open();
         QCOMPARE(count(QStringLiteral("thread")), 1);
@@ -188,6 +193,84 @@ class Foundation : public QObject
         QCOMPARE(store->historyHashAt(conversation(1), store->lastSeq(conversation(1))), hash);
         QCOMPARE(submit(*transport, batch), original);
         QVERIFY2(!store->historyBreakpoint(conversation(1)), "upgrade must preserve verifiable history");
+    }
+    void versionZeroWaveDbAdvancesToCurrentSchema()
+    {
+        QTemporaryDir legacyDirectory;
+        QVERIFY2(legacyDirectory.isValid(), "version-zero fixture directory must exist");
+        const QString legacyPath = legacyDirectory.filePath(QStringLiteral("wave.db"));
+        {
+            QSqlDatabase legacy = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                              QStringLiteral("foundation-wave-v0"));
+            legacy.setDatabaseName(legacyPath);
+            QVERIFY2(legacy.open(), qPrintable(legacy.lastError().text()));
+            QSqlQuery query(legacy);
+            QVERIFY2(query.exec(QStringLiteral("PRAGMA user_version=0")),
+                     qPrintable(query.lastError().text()));
+            legacy.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("foundation-wave-v0"));
+        {
+            EventStore upgraded(legacyPath);
+            const auto failure = upgraded.open();
+            QVERIFY2(!failure.has_value(),
+                     qPrintable(QStringLiteral("version-zero wave.db did not migrate: %1")
+                                    .arg(failure ? failure->reason : QString())));
+        }
+        {
+            QSqlDatabase check = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                           QStringLiteral("foundation-wave-v0-check"));
+            check.setDatabaseName(legacyPath);
+            QVERIFY2(check.open(), qPrintable(check.lastError().text()));
+            QSqlQuery versionQuery(check);
+            QVERIFY(versionQuery.exec(QStringLiteral("PRAGMA user_version")));
+            QVERIFY(versionQuery.next());
+            QCOMPARE(versionQuery.value(0).toInt(), Schema::kWaveDbVersion);
+            check.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("foundation-wave-v0-check"));
+    }
+    void newerWaveDbIsRefusedWithoutMutation()
+    {
+        QTemporaryDir futureDirectory;
+        QVERIFY2(futureDirectory.isValid(), "future-schema fixture directory must exist");
+        const QString futurePath = futureDirectory.filePath(QStringLiteral("wave.db"));
+        {
+            QSqlDatabase future = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                              QStringLiteral("foundation-future-wave"));
+            future.setDatabaseName(futurePath);
+            QVERIFY2(future.open(), qPrintable(future.lastError().text()));
+            {
+                QSqlQuery query(future);
+                QVERIFY2(query.exec(QStringLiteral("CREATE TABLE sentinel (value TEXT NOT NULL)")),
+                         qPrintable(query.lastError().text()));
+                QVERIFY2(query.exec(QStringLiteral("INSERT INTO sentinel VALUES ('preserve me')")),
+                         qPrintable(query.lastError().text()));
+                QVERIFY2(query.exec(QStringLiteral("PRAGMA user_version=9999")),
+                         qPrintable(query.lastError().text()));
+            }
+            future.close();
+        }
+        QSqlDatabase::removeDatabase(QStringLiteral("foundation-future-wave"));
+        QFile beforeFile(futurePath);
+        QVERIFY2(beforeFile.open(QIODevice::ReadOnly), qPrintable(beforeFile.errorString()));
+        const QByteArray before = beforeFile.readAll();
+        beforeFile.close();
+
+        {
+            EventStore future(futurePath);
+            const auto refusal = future.open();
+            QVERIFY2(refusal.has_value(), "a future wave.db schema must be refused");
+            QVERIFY2(refusal->reason.contains(QStringLiteral("newer")),
+                     qPrintable(QStringLiteral("future schema refusal lacks a diagnosis: %1")
+                                    .arg(refusal->reason)));
+        }
+
+        QFile afterFile(futurePath);
+        QVERIFY2(afterFile.open(QIODevice::ReadOnly), qPrintable(afterFile.errorString()));
+        const QByteArray after = afterFile.readAll();
+        QVERIFY2(after == before,
+                 "refusing future wave.db must preserve every original database byte");
     }
     void projectionSqlFailureRollsBackAndReportsError()
     {

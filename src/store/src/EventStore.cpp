@@ -358,9 +358,7 @@ std::optional<Failed> EventStore::open()
     // including the deferred one from `event` onto `conversation`, which only
     // means anything if something enforces it — would otherwise be decoration.
     if (!query.exec(QStringLiteral("PRAGMA foreign_keys = ON"))
-        || !query.exec(QStringLiteral("PRAGMA busy_timeout = 5000"))
-        || !query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))
-        || !query.exec(QStringLiteral("PRAGMA synchronous = FULL"))) {
+        || !query.exec(QStringLiteral("PRAGMA busy_timeout = 5000"))) {
         return Failed{QStringLiteral("cannot configure SQLite: %1").arg(query.lastError().text()), true};
     }
 
@@ -370,9 +368,16 @@ std::optional<Failed> EventStore::open()
         return Failed{QStringLiteral("cannot read schema version: %1").arg(query.lastError().text()), false};
     }
     const int version = query.value(0).toInt();
-    if (version > 2) {
+    if (version > Schema::kWaveDbVersion) {
+        query.finish();
         db.close();
         return Failed{QStringLiteral("database schema is newer than this build"), false};
+    }
+    // Journal mode is persistent database state. Defer it until the schema gate
+    // passes so refusal cannot rewrite a database produced by a future reader.
+    if (!query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))
+        || !query.exec(QStringLiteral("PRAGMA synchronous = FULL"))) {
+        return Failed{QStringLiteral("cannot configure SQLite: %1").arg(query.lastError().text()), true};
     }
     if (!db.transaction()) {
         return Failed{db.lastError().text(), true};
@@ -418,7 +423,8 @@ std::optional<Failed> EventStore::open()
         return Failed{QStringLiteral("cannot apply schema to %1: %2").arg(m_path, detail), false};
     }
 
-    if (!query.exec(QStringLiteral("PRAGMA user_version = 2")) || !db.commit()) {
+    if (!query.exec(QStringLiteral("PRAGMA user_version = %1").arg(Schema::kWaveDbVersion))
+        || !db.commit()) {
         db.rollback();
         return Failed{QStringLiteral("cannot commit schema upgrade: %1").arg(db.lastError().text()), true};
     }

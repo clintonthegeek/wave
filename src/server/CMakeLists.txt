@@ -67,5 +67,11 @@ target_link_libraries(waveserver PRIVATE ${WAVE_ARGON2_LIBRARY})
 # file is the same defect as a wrong comment: it sends the next reader somewhere the thing is
 # not, and this project has already paid for one of those.
 add_executable(wave-server src/main.cpp)
+target_compile_definitions(wave-server PRIVATE
+    WAVE_PROJECT_VERSION="${PROJECT_VERSION}"
+    WAVE_BUILD_ID="${WAVE_BUILD_ID}"
+    WAVE_SOURCE_COMMIT="${WAVE_BUILD_COMMIT}"
+    WAVE_BUILD_DIRTY=${WAVE_BUILD_DIRTY}
+)
 target_link_libraries(wave-server PRIVATE Wave::Server Qt6::Core)
 target_link_libraries(wave-server PRIVATE Wave::CollabTextAdapter)

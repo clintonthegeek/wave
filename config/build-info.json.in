@@ -1,0 +1,7 @@
+{
+  "application": "wave",
+  "version": "@PROJECT_VERSION@",
+  "build_id": "@WAVE_BUILD_ID@",
+  "source_commit": "@WAVE_BUILD_COMMIT@",
+  "dirty": @WAVE_BUILD_DIRTY@
+}

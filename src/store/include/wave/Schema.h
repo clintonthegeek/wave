@@ -30,6 +30,9 @@ namespace Wave
 namespace Schema
 {
 
+/// The `wave.db` `user_version` this build writes and the newest it can open.
+constexpr int kWaveDbVersion = 2;
+
 /// Every CREATE statement for `wave.db`, in dependency order. Idempotent in the
 /// sense that it may be run against an existing database: each statement is
 /// `CREATE ... IF NOT EXISTS` so opening a store never destroys data.

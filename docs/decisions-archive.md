@@ -3863,3 +3863,40 @@ root/port, keeping the original stopped to avoid concurrent use of provider
 identity state. Online snapshots and cross-host identity cloning remain outside
 the task until their consistency model is designed; local disposable proof can
 proceed without pilot-domain, retention or host choices.
+
+## 2026-10-14 — T-1102: verify the restored provider, not only the archive
+
+Extended the stopped-tree smoke into a process-level restore fixture against
+the installed release server. Three disposable users created a shared root, a
+private anchored child, a referenced binary attachment, a retained accepted
+batch receipt and host document producer state. After stopping the source, the
+whole data tree (including observed SQLite WAL/SHM files) was checksummed,
+archived and extracted into a separate tree. Both SQLite integrity and selected
+canonical/user/receipt/producer/blob state matched before restored startup.
+Alice and Bob verified exact history hashes and attachment bytes; Carol's
+private-child subscription was refused without content. Alice's same-batch
+retry returned its original sequence; the next text update advanced the
+restored producer counter and added exactly one event without changing prior
+history or the duplicate receipt. Dev build and all 26 CTest targets pass.
+This closes only the local stopped-state gate; online snapshots, encryption
+operations, cross-host identity cloning and a user-operated pilot restore
+remain separate work.
+
+## 2026-10-14 — T-1103: identify binaries and fail safely on unknown schemas
+
+An application version alone is not enough to decide whether a desktop client
+and provider can share retained data. Expose a build identity containing the
+full source commit, mark dirty builds, and report retained reader schemas; only
+claim the exact matching client/provider identity until another pair is tested.
+Future-schema checks must precede persistent SQLite mode changes and DDL, so an
+unsupported binary refuses without rewriting the data it cannot understand.
+
+The T-1101 `3bf0660` provider state opened under the installed Release candidate
+without a schema migration and retained root/private-child histories, hashes,
+ACLs, attachment bytes, accepted receipt and producer continuity. The untouched
+backup reopened with the baseline binary. Wave, local-producer and provider
+future-schema tests verify byte-for-byte refusal. The user has already passed
+the Stage-9 workflow and accepted the unmarked private-parent relationship as
+a later T-1301 UX decision. T-1103 remains open because the complete CTest run
+currently stalls in the optimistic demo's modal file-picker automation; its
+other 26 targets pass. Do not interpret the partial suite as a release gate.

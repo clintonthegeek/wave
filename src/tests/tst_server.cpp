@@ -16,6 +16,7 @@
 #include "wave/server/UserStore.h"
 
 #include <QDateTime>
+#include <QFile>
 #include <QDir>
 #include <QObject>
 #include <QSqlDatabase>
@@ -113,6 +114,7 @@ private Q_SLOTS:
     // --- the registry, which is derived and not stored ---
     void theRegistryFindsAConversationInTheLogAndNothingElse();
     void theRegistryHasNoTableOfItsOwnToDisagreeWith();
+    void serverDbVersionOneMigrationPreservesHumanCredentials();
     void aNewerServerDbIsRefusedRatherThanDowngraded();
 
     // --- the edges ---
@@ -461,31 +463,104 @@ void TestServer::aNewerServerDbIsRefusedRatherThanDowngraded()
     }
     {
         const QTemporaryDir dir;
-        QSqlDatabase db;
-        // Built at the exact path a second `UserStore` will open. `db` is declared here and
-        // closed before `removeDatabase`, because the first version called `removeDatabase`
-        // while the `QSqlQuery`s still held it and Qt said so loudly and correctly.
-        db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
-                                       QStringLiteral("tst-server-future"));
-        db.setDatabaseName(dir.filePath(QStringLiteral("server.db")));
-        QVERIFY(db.open());
-        QSqlQuery create(db);
-        QVERIFY(create.exec(QStringLiteral("CREATE TABLE user (address TEXT PRIMARY KEY) STRICT")));
-        create.finish();
-        QVERIFY(create.exec(QStringLiteral("PRAGMA user_version = 9999")));
-        create.finish();
-        db.close();
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                        QStringLiteral("tst-server-future"));
+            db.setDatabaseName(dir.filePath(QStringLiteral("server.db")));
+            QVERIFY(db.open());
+            QSqlQuery create(db);
+            QVERIFY(create.exec(QStringLiteral("CREATE TABLE user (address TEXT PRIMARY KEY) STRICT")));
+            create.finish();
+            QVERIFY(create.exec(QStringLiteral("PRAGMA user_version = 9999")));
+            create.finish();
+            db.close();
+        }
         QSqlDatabase::removeDatabase(QStringLiteral("tst-server-future"));
 
-        Server::UserStore future(dir.path());
-        const auto failure = future.open();
-        QVERIFY2(failure.has_value(),
-                 "a server.db stamped with a future user_version was opened, so this build would "
-                 "be reading a credential table whose columns it does not know");
-        QVERIFY2(future.lastError().contains(QStringLiteral("9999")),
-                 qPrintable(QStringLiteral("the refusal does not name the version it refused: %1")
-                                .arg(future.lastError())));
+        QFile beforeFile(dir.filePath(QStringLiteral("server.db")));
+        QVERIFY2(beforeFile.open(QIODevice::ReadOnly), qPrintable(beforeFile.errorString()));
+        const QByteArray before = beforeFile.readAll();
+        beforeFile.close();
+
+        {
+            Server::UserStore future(dir.path());
+            const auto failure = future.open();
+            QVERIFY2(failure.has_value(),
+                     "a server.db stamped with a future user_version was opened, so this build would "
+                     "be reading a credential table whose columns it does not know");
+            QVERIFY2(future.lastError().contains(QStringLiteral("9999")),
+                     qPrintable(QStringLiteral("the refusal does not name the version it refused: %1")
+                                    .arg(future.lastError())));
+        }
+        QFile afterFile(dir.filePath(QStringLiteral("server.db")));
+        QVERIFY2(afterFile.open(QIODevice::ReadOnly), qPrintable(afterFile.errorString()));
+        QVERIFY2(afterFile.readAll() == before,
+                 "refusing future server.db must not add tables or change its journal mode");
     }
+}
+
+void TestServer::serverDbVersionOneMigrationPreservesHumanCredentials()
+{
+    const QTemporaryDir directory;
+    const Actor alice{QStringLiteral("alice@waves.local")};
+    const QString password = QStringLiteral("version-one-human-password");
+    {
+        Server::UserStore baseline(directory.path());
+        QVERIFY2(!baseline.open(), qPrintable(baseline.lastError()));
+        QVERIFY2(baseline.createUser(alice, QStringLiteral("Alice"), password).has_value(),
+                 "baseline user fixture must be created");
+    }
+
+    QString originalHash;
+    {
+        QSqlDatabase legacy = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                        QStringLiteral("tst-server-v1-migration"));
+        legacy.setDatabaseName(directory.filePath(QStringLiteral("server.db")));
+        QVERIFY2(legacy.open(), qPrintable(legacy.lastError().text()));
+        {
+            QSqlQuery query(legacy);
+            QVERIFY2(query.exec(QStringLiteral("SELECT password_hash FROM user WHERE address='alice@waves.local'")),
+                     qPrintable(query.lastError().text()));
+            QVERIFY(query.next());
+            originalHash = query.value(0).toString();
+            QVERIFY(!originalHash.isEmpty());
+            QVERIFY(query.exec(QStringLiteral("DROP TABLE robot_credential_audit")));
+            QVERIFY(query.exec(QStringLiteral("DROP TABLE robot_credential_operation")));
+            QVERIFY(query.exec(QStringLiteral("DROP TABLE robot_credential_conversation")));
+            QVERIFY(query.exec(QStringLiteral("DROP TABLE robot_credential")));
+            QVERIFY(query.exec(QStringLiteral("PRAGMA user_version=1")));
+        }
+        legacy.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("tst-server-v1-migration"));
+
+    {
+        Server::UserStore upgraded(directory.path());
+        const auto failure = upgraded.open();
+        QVERIFY2(!failure.has_value(),
+                 qPrintable(QStringLiteral("version-1 server.db did not migrate: %1")
+                                .arg(failure ? failure->reason : QString())));
+        QVERIFY2(upgraded.verifyPassword(alice, password),
+                 "the migrated server.db did not preserve the human password hash");
+        QVERIFY2(upgraded.login(alice, password, std::chrono::seconds{60}).has_value(),
+                 "the migrated human credential could not issue a session");
+    }
+
+    {
+        QSqlDatabase check = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                                       QStringLiteral("tst-server-v1-check"));
+        check.setDatabaseName(directory.filePath(QStringLiteral("server.db")));
+        QVERIFY2(check.open(), qPrintable(check.lastError().text()));
+        QSqlQuery query(check);
+        QVERIFY(query.exec(QStringLiteral("PRAGMA user_version")));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toInt(), Server::UserStore::kServerDbVersion);
+        QVERIFY(query.exec(QStringLiteral("SELECT password_hash FROM user WHERE address='alice@waves.local'")));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toString(), originalHash);
+        check.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("tst-server-v1-check"));
 }
 
 void TestServer::anEmptyPasswordIsRefused()

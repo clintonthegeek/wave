@@ -79,7 +79,10 @@ target_include_directories(waveshell
 # Wave::Store, deliberately — see the target comment.
 target_link_libraries(waveshell PUBLIC Wave::Core Qt6::Widgets KF6::I18n)
 target_compile_features(waveshell PUBLIC cxx_std_20)
-target_compile_definitions(waveshell PUBLIC WAVE_VERSION_STRING="${PROJECT_VERSION}")
+target_compile_definitions(waveshell PUBLIC
+    WAVE_VERSION_STRING="${PROJECT_VERSION}"
+    WAVE_BUILD_ID="${WAVE_BUILD_ID}"
+)
 
 # The dev identity has to reach the shell's own strings, and it is the shell that
 # builds the window title. PUBLIC because tests link this target and assert on that

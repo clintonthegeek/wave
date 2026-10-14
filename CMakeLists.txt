@@ -1,6 +1,39 @@
 cmake_minimum_required(VERSION 3.19)
 project(wave VERSION 0.1.0 LANGUAGES CXX)
 
+# Release identity is tied to the exact source revision. A dirty worktree is
+# marked in both the executable and installed manifest so two builds sharing a
+# semantic version cannot be mistaken for the same provider/client pair.
+set(WAVE_BUILD_COMMIT "" CACHE STRING "Exact source commit recorded in build identity")
+if(NOT WAVE_BUILD_COMMIT)
+    find_package(Git QUIET)
+    if(GIT_FOUND)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_SOURCE_DIR}" rev-parse HEAD
+            OUTPUT_VARIABLE WAVE_BUILD_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE _wave_git_result ERROR_QUIET)
+        if(NOT _wave_git_result EQUAL 0)
+            set(WAVE_BUILD_COMMIT "unknown")
+        endif()
+    else()
+        set(WAVE_BUILD_COMMIT "unknown")
+    endif()
+endif()
+set(WAVE_BUILD_DIRTY 0)
+if(WAVE_BUILD_COMMIT STREQUAL "unknown")
+    set(WAVE_BUILD_DIRTY 1)
+elseif(GIT_FOUND)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_SOURCE_DIR}" status --porcelain
+        OUTPUT_VARIABLE _wave_git_status OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _wave_status_result ERROR_QUIET)
+    if(NOT _wave_status_result EQUAL 0 OR NOT _wave_git_status STREQUAL "")
+        set(WAVE_BUILD_DIRTY 1)
+    endif()
+endif()
+set(WAVE_BUILD_ID "${PROJECT_VERSION}+${WAVE_BUILD_COMMIT}")
+if(WAVE_BUILD_DIRTY)
+    string(APPEND WAVE_BUILD_ID ".dirty")
+endif()
+
 # WAVE_DEV_BUILD gives the binary a dev identity: its own config and data tree
 # so a debug build cannot read, migrate or corrupt a released build's
 # conversations, plus a "[Dev]" window title so two builds are distinguishable
@@ -36,6 +69,8 @@ set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
 include(GNUInstallDirs)
 include(KDEInstallDirs)
 include(KDECMakeSettings)
+
+configure_file(config/build-info.json.in ${CMAKE_CURRENT_BINARY_DIR}/wave-build-info.json @ONLY)
 
 # The service install is relocatable within its prefix. QXmpp is pinned and
 # patched by scripts/build-qxmpp-patched.sh; install its runtime SONAME beside
@@ -84,3 +119,5 @@ install(TARGETS wave-server RUNTIME DESTINATION ${KDE_INSTALL_BINDIR})
 configure_file(systemd/wave-server.service.in ${CMAKE_CURRENT_BINARY_DIR}/wave-server.service @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/wave-server.service DESTINATION ${CMAKE_INSTALL_LIBDIR}/systemd/system)
 install(FILES config/wave.env.example DESTINATION ${CMAKE_INSTALL_DATADIR}/wave)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/wave-build-info.json
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/wave RENAME build-info.json)

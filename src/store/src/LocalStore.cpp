@@ -314,9 +314,7 @@ std::optional<Failed> LocalStore::open()
 
     QSqlQuery query(db);
     if (!query.exec(QStringLiteral("PRAGMA busy_timeout = 5000"))
-        || !query.exec(QStringLiteral("PRAGMA foreign_keys = ON"))
-        || !query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))
-        || !query.exec(QStringLiteral("PRAGMA synchronous = FULL"))) {
+        || !query.exec(QStringLiteral("PRAGMA foreign_keys = ON"))) {
         return Failed{QStringLiteral("cannot configure local.db: %1").arg(query.lastError().text()), true};
     }
 
@@ -351,6 +349,13 @@ std::optional<Failed> LocalStore::open()
                           .arg(version)
                           .arg(Schema::kLocalDbVersion),
                       false};
+    }
+
+    // Journal mode is persistent database state. Change it only after refusing
+    // no future schema; this refusal path must leave the file untouched.
+    if (!query.exec(QStringLiteral("PRAGMA journal_mode = WAL"))
+        || !query.exec(QStringLiteral("PRAGMA synchronous = FULL"))) {
+        return Failed{QStringLiteral("cannot configure local.db: %1").arg(query.lastError().text()), true};
     }
 
     if (!query.exec(QStringLiteral("BEGIN IMMEDIATE"))) {
