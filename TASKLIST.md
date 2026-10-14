@@ -1169,7 +1169,7 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   `docs/images/t1003-queued-save.png` and `docs/images/t1003-accepted-save.png`.
   Dev/release builds pass; full socket-enabled CTest passes 25/25.
 
-- [ ] **T-1004 — Complete attachment upload and download in the GUI.**
+- [x] **T-1004 — Complete attachment upload and download in the GUI.**
   *Requires:* T-1003. *Read:* ADR 0021, spec 0005 §3, T-801.
   Inject `AttachmentTransfer` at composition; add file selection, bounded upload,
   explicit referencing commit and download/save actions. Prefer a standalone
@@ -1182,6 +1182,16 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   reference. Evidence includes native gestures and digest comparison.
   *Escalate:* streaming/resume or a larger size limit needs a new contract; keep
   the current bounded 25 MiB transfer for this task.
+  *Plan:* [`docs/plans/2026-10-14-t1004-attachment-gui.md`](docs/plans/2026-10-14-t1004-attachment-gui.md).
+  *Evidence:* The GUI uploads a bounded local file through the injected transfer
+  seam, submits only typed metadata/reference in a standalone root block, and
+  lets authorized readers save verified bytes atomically with native overwrite
+  confirmation. A native Alice/Bob two-provider workflow compared SHA-256 and
+  confirmed the event carried no path or bytes. Oversize, unavailable-transfer
+  and failed-transfer tests leave no reference; existing provider attachment
+  tests cover replay and revoked reads. Dev/release builds pass, shell tests pass
+  194/194, focused GUI workflow passes 3/3 and full socket-enabled CTest passes
+  25/25. Native capture: `docs/images/t1004-attachment-download.png`.
 
 - [ ] **T-1005 — Create and edit checklists without seed scripts.**
   *Requires:* T-1004. *Read:* spec 0005 §6 and T-804.

@@ -29,6 +29,7 @@ class ConversationPane;
 class ConversationWriter;
 class NavigationPane;
 class WaveTransport;
+class AttachmentTransfer;
 
 /// Where this client's writes are authoritative. The composition root supplies
 /// this presentation fact; the conversation source and model never inspect it.
@@ -94,6 +95,8 @@ public:
     void setSearchSource(ConversationSearch *search);
     /// Local recoverable work stays separate from accepted conversation history.
     void setRecoverySource(ConversationRecovery *recovery);
+    /// Optional authenticated file-transfer capability, supplied by the composition root.
+    void setAttachmentTransfer(AttachmentTransfer *transfer);
 
     /// Who this client may offer to remove from a conversation, T-108.
     ///

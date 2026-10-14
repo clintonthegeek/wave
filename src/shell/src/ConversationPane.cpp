@@ -6,6 +6,7 @@
 
 #include "wave/ConversationWriter.h"
 #include "wave/Document.h"
+#include "wave/AttachmentTransfer.h"
 
 #include <KLocalizedString>
 
@@ -13,10 +14,17 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QCryptographicHash>
+#include <QMimeDatabase>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QScrollArea>
 #include <QStackedWidget>
 #include <QVBoxLayout>
+#include <QPointer>
 
 #include <algorithm>
 
@@ -214,6 +222,13 @@ void ConversationPane::buildUi()
     m_composer->setObjectName(QStringLiteral("conversationComposer"));
     connect(m_composer, &ConversationComposer::sendRequested,
             this, &ConversationPane::submitContribution);
+    m_attachFile = new QPushButton(i18n("Attach file…"), column);
+    m_attachFile->setObjectName(QStringLiteral("attachFileButton"));
+    m_attachFile->setToolTip(i18n("Upload a file and add it as a separate attachment paragraph."));
+    m_attachFile->setAccessibleName(i18n("Attach a file to this conversation"));
+    m_attachFile->setCursor(Qt::PointingHandCursor);
+    connect(m_attachFile, &QPushButton::clicked, this, &ConversationPane::chooseAttachmentFile);
+    columnLayout->addWidget(m_attachFile, 0, Qt::AlignLeft);
     columnLayout->addWidget(m_composer, 0);
     columnLayout->addStretch(1);
 
@@ -243,6 +258,8 @@ void ConversationPane::buildUi()
     connect(m_body, &ConversationBody::presentationChanged, this, &ConversationPane::renderBody);
     connect(m_body, &ConversationBody::subConversationRequested,
             this, &ConversationPane::subConversationRequested);
+    connect(m_body, &ConversationBody::attachmentSaveRequested,
+            this, &ConversationPane::saveAttachment);
     connect(m_body, &ConversationBody::deleteRequested, this,
             [this](const BlockId &block) { onSetDeleted(block, true); });
     connect(m_body, &ConversationBody::restoreRequested, this,
@@ -381,6 +398,8 @@ void ConversationPane::setConversation(std::optional<ConversationView> view)
     // otherwise greet a reader who is looking at the past with "Open a wave to add to it."
     m_composer->setAtHead(m_atHead);
     m_composer->setConversation(appendable);
+    if (m_attachFile)
+        m_attachFile->setEnabled(m_writer != nullptr && m_atHead);
     m_stack->setCurrentWidget(m_openPage);
 
     // After the composer is told which conversation this is. `setConversation` on the
@@ -409,6 +428,8 @@ void ConversationPane::setWriter(ConversationWriter *writer)
         m_writer->disconnect(this);
 
     m_writer = writer;
+    if (m_attachFile)
+        m_attachFile->setEnabled(m_writer != nullptr && m_atHead);
     m_body->setCanWrite(writer != nullptr);
     // The composer holds its own pointer, because `isWritable()` is a question it must
     // answer without reaching into the pane. Two references to one writer, not two
@@ -517,6 +538,16 @@ void ConversationPane::setWriter(ConversationWriter *writer)
     }
 }
 
+void ConversationPane::setAttachmentTransfer(AttachmentTransfer *transfer)
+{
+    m_attachmentTransfer = transfer;
+    if (m_attachFile) {
+        m_attachFile->setToolTip(m_attachmentTransfer
+            ? i18n("Upload a file and add it as a separate attachment paragraph.")
+            : i18n("File transfer is not configured for this client."));
+    }
+}
+
 void ConversationPane::onBatchSettled(const ConversationId &conversation, const QString &batchId,
                                       ConversationWriter::Submission verdict, const QString &reason)
 {
@@ -535,11 +566,18 @@ void ConversationPane::onBatchSettled(const ConversationId &conversation, const 
             if (m_view && m_view->id == conversation) {
                 renderBody();
                 if (verdict != ConversationWriter::Submission::Applied) {
-                    m_composer->restoreText(settled.body);
-                    m_composer->reportError(reason);
-                    m_composer->reportStatus(i18n("Not accepted. Your paragraph is back in the composer; edit or send it again."));
+                    if (settled.attachmentContribution) {
+                        m_composer->reportError(reason);
+                        m_composer->reportStatus(i18n("The attachment was uploaded but not added to the wave. "
+                                                      "The unreferenced upload will expire."));
+                    } else {
+                        m_composer->restoreText(settled.body);
+                        m_composer->reportError(reason);
+                        m_composer->reportStatus(i18n("Not accepted. Your paragraph is back in the composer; edit or send it again."));
+                    }
                 } else {
-                    m_composer->reportStatus(i18n("Added to the wave."));
+                    m_composer->reportStatus(settled.attachmentContribution
+                        ? i18n("Attachment added to the wave.") : i18n("Added to the wave."));
                 }
             }
             return;
@@ -872,7 +910,7 @@ void ConversationPane::onSubmissionResolved(const ConversationId &conversation, 
     // text back in the composer after withdrawing the optimistic copy; the user must
     // choose whether to edit, retry or discard it. The durable local recovery surface
     // is a separate concern: ADR 0017 keeps queue records below the shell boundary.
-    if (contributions.size() == 1)
+    if (contributions.size() == 1 && !contributions.first().attachmentContribution)
         m_composer->restoreText(contributions.first().body);
 
     m_composer->reportError(reason);
@@ -1685,6 +1723,7 @@ void ConversationPane::renderBody()
                 // carries.
                 summary.body = item.body;
                 summary.author = m_localActor;
+                summary.attachments = item.attachments;
                 bool placed = false;
                 if (item.after) {
                     for (int i = 0; i < thread.blocks.size(); ++i) {
@@ -1823,6 +1862,192 @@ void ConversationPane::submitContribution(const QString &body)
     }
 
     m_composer->reportError(QString());
+}
+
+void ConversationPane::chooseAttachmentFile()
+{
+    if (!m_atHead || !m_view || !m_writer) {
+        m_composer->reportError(i18n("Open a writable conversation before attaching a file."));
+        return;
+    }
+    if (!m_attachmentTransfer) {
+        m_composer->reportError(i18n("File transfer is not configured for this client."));
+        m_composer->reportStatus(i18n("No file was uploaded or added to the wave."));
+        return;
+    }
+
+    const QString path = QFileDialog::getOpenFileName(
+        this, i18n("Choose an attachment"), QString(), i18n("All files (*)"));
+    if (path.isEmpty()) {
+        m_composer->reportError(QString());
+        m_composer->reportStatus(i18n("Attachment cancelled. No file was uploaded or added."));
+        return;
+    }
+    uploadAttachmentFile(path);
+}
+
+void ConversationPane::uploadAttachmentFile(const QString &path)
+{
+    if (!m_atHead || !m_view || !m_writer) {
+        m_composer->reportError(i18n("Open a writable conversation before attaching a file."));
+        return;
+    }
+    if (!m_attachmentTransfer) {
+        m_composer->reportError(i18n("File transfer is not configured for this client."));
+        m_composer->reportStatus(i18n("No file was uploaded or added to the wave."));
+        return;
+    }
+    const QFileInfo info(path);
+    if (!info.isFile() || !info.isReadable()) {
+        m_composer->reportError(i18n("This file cannot be read."));
+        m_composer->reportStatus(i18n("No attachment was uploaded or added."));
+        return;
+    }
+    if (info.size() > AttachmentReference::MaximumBytes) {
+        m_composer->reportError(i18n("This file exceeds the 25 MiB attachment limit."));
+        m_composer->reportStatus(i18n("No attachment was uploaded or added."));
+        return;
+    }
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        m_composer->reportError(i18n("This file could not be opened: %1", file.errorString()));
+        m_composer->reportStatus(i18n("No attachment was uploaded or added."));
+        return;
+    }
+    const QByteArray bytes = file.read(AttachmentReference::MaximumBytes + 1);
+    if (file.error() != QFileDevice::NoError || bytes.size() > AttachmentReference::MaximumBytes) {
+        m_composer->reportError(bytes.size() > AttachmentReference::MaximumBytes
+            ? i18n("This file exceeds the 25 MiB attachment limit.")
+            : i18n("This file could not be read: %1", file.errorString()));
+        m_composer->reportStatus(i18n("No attachment was uploaded or added."));
+        return;
+    }
+    if (bytes.size() != info.size()) {
+        m_composer->reportError(i18n("The file changed while it was being read. Choose it again."));
+        m_composer->reportStatus(i18n("No attachment was uploaded or added."));
+        return;
+    }
+
+    QMimeDatabase mimeDatabase;
+    QString mediaType = mimeDatabase.mimeTypeForFile(info, QMimeDatabase::MatchContent).name().toLower();
+    if (mediaType.isEmpty())
+        mediaType = QStringLiteral("application/octet-stream");
+    const QString name = info.fileName();
+    const auto expectedReference = AttachmentReference::fromBytes(mediaType, name, bytes);
+    if (!expectedReference) {
+        m_composer->reportError(i18n("The file name or media type is not valid for an attachment."));
+        m_composer->reportStatus(i18n("No attachment was uploaded or added."));
+        return;
+    }
+
+    const ConversationId conversation = m_view->id;
+    m_composer->reportError(QString());
+    m_composer->reportStatus(i18n("Uploading %1… It is not in the wave yet.", name));
+    QPointer<ConversationPane> guard(this);
+    m_attachmentTransfer->uploadAttachment(conversation, mediaType, name, bytes,
+        [guard, conversation, expected = *expectedReference](
+            std::optional<AttachmentReference> reference, QString error) {
+            if (!guard || !guard->m_view || guard->m_view->id != conversation)
+                return;
+            if (!reference || *reference != expected) {
+                guard->m_composer->reportError(error.isEmpty()
+                    ? i18n("The host returned invalid attachment metadata.")
+                    : i18n("The attachment could not be uploaded: %1", error));
+                guard->m_composer->reportStatus(i18n("No attachment reference was added to the wave."));
+                return;
+            }
+            if (!guard->m_atHead || !guard->m_writer) {
+                return; // The staged bytes remain an unreferenced, expiring orphan.
+            }
+
+            TypedNode node;
+            node.kind = TypedNodeKind::Attachment;
+            node.attachment = *reference;
+            const QString canonical = BlockBody::fromNodes(BodyFormat::waveBlocksJson(), {node})
+                                          .canonicalBody();
+            PendingContribution pending;
+            pending.attachments.append(*reference);
+            pending.attachmentContribution = true;
+            guard->pendingFor(conversation).append(pending);
+            guard->renderBody();
+            const std::optional<BlockId> block = guard->m_writer->appendTypedToRoot(
+                conversation, canonical, BodyFormat::waveBlocksJson());
+            if (guard->m_writer->submission() == ConversationWriter::Submission::InFlight)
+                return;
+
+            const QString batchId = guard->m_writer->lastSubmittedBatchId();
+            auto &items = guard->pendingFor(conversation);
+            auto pendingItem = std::find_if(items.begin(), items.end(),
+                [&batchId](const PendingContribution &item) { return item.batchId == batchId; });
+            if (pendingItem != items.end())
+                items.erase(pendingItem);
+            else if (!items.isEmpty())
+                items.removeLast();
+            if (items.isEmpty())
+                guard->m_pending.remove(conversation.value);
+            guard->renderBody();
+
+            if (!block || guard->m_writer->submission() != ConversationWriter::Submission::Applied) {
+                guard->m_composer->reportError(guard->m_writer->lastError());
+                guard->m_composer->reportStatus(i18n("The attachment was uploaded but not added to the wave. "
+                                                     "The unreferenced upload will expire."));
+                return;
+            }
+            guard->m_composer->reportError(QString());
+            guard->m_composer->reportStatus(i18n("Attachment added to the wave."));
+        });
+}
+
+void ConversationPane::saveAttachment(const QString &digest, const QString &name, qint64 size)
+{
+    if (!m_view || !m_attachmentTransfer) {
+        m_composer->reportError(i18n("File transfer is not configured for this client."));
+        return;
+    }
+    QFileDialog dialog(this, i18n("Save attachment"));
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setFileMode(QFileDialog::AnyFile);
+    dialog.selectFile(name);
+    dialog.setOption(QFileDialog::DontConfirmOverwrite, false);
+    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) {
+        m_composer->reportError(QString());
+        m_composer->reportStatus(i18n("Save cancelled. No file was written."));
+        return;
+    }
+
+    const QString destination = dialog.selectedFiles().first();
+    const ConversationId conversation = m_view->id;
+    m_composer->reportError(QString());
+    m_composer->reportStatus(i18n("Downloading %1…", name));
+    QPointer<ConversationPane> guard(this);
+    m_attachmentTransfer->downloadAttachment(conversation, digest,
+        [guard, conversation, destination, digest, name, size](
+            std::optional<QByteArray> bytes, QString error) {
+            if (!guard)
+                return;
+            if (!bytes) {
+                guard->m_composer->reportError(i18n("The attachment could not be downloaded: %1", error));
+                guard->m_composer->reportStatus(i18n("No file was saved."));
+                return;
+            }
+            const QString actualDigest = QStringLiteral("sha256:")
+                + QString::fromLatin1(QCryptographicHash::hash(*bytes, QCryptographicHash::Sha256).toHex());
+            if (bytes->size() != size || actualDigest != digest) {
+                guard->m_composer->reportError(i18n("The downloaded bytes did not match the attachment."));
+                guard->m_composer->reportStatus(i18n("No file was saved."));
+                return;
+            }
+            QSaveFile file(destination);
+            if (!file.open(QIODevice::WriteOnly)
+                || file.write(*bytes) != bytes->size() || !file.commit()) {
+                guard->m_composer->reportError(i18n("The attachment could not be saved: %1", file.errorString()));
+                guard->m_composer->reportStatus(i18n("No complete file was saved."));
+                return;
+            }
+            guard->m_composer->reportError(QString());
+            guard->m_composer->reportStatus(i18n("Saved %1.", name));
+        });
 }
 
 void ConversationPane::showNothing()

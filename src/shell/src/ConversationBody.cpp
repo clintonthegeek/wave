@@ -617,12 +617,33 @@ void ConversationBody::appendBlock(const BlockSummary &block, int depth, bool sh
         body->setToolTip(i18n("This content is preserved but this client does not support its format."));
 
     for (const AttachmentReference &attachment : block.attachments) {
-        auto *attachmentLabel = new QLabel(row);
+        auto *attachmentLabel = new QWidget(row);
         attachmentLabel->setObjectName(QStringLiteral("blockAttachment"));
-        attachmentLabel->setText(i18n("Attachment: %1 (%2 bytes)", attachment.name(),
-                                      attachment.size()));
-        attachmentLabel->setToolTip(i18n("This file is stored as an authorized conversation attachment."));
         attachmentLabel->setProperty("attachmentDigest", attachment.digest());
+        auto *attachmentLayout = new QHBoxLayout(attachmentLabel);
+        attachmentLayout->setContentsMargins(0, 0, 0, 0);
+        attachmentLayout->setSpacing(6);
+        auto *metadata = new QLabel(i18n("Attachment: %1 (%2 bytes)", attachment.name(),
+                                          attachment.size()), attachmentLabel);
+        metadata->setObjectName(QStringLiteral("blockAttachmentMetadata"));
+        metadata->setWordWrap(true);
+        metadata->setToolTip(i18n("This file is stored as an authorized conversation attachment."));
+        auto *save = new QPushButton(i18n("Save…"), attachmentLabel);
+        save->setObjectName(QStringLiteral("saveAttachmentButton"));
+        save->setProperty("attachmentDigest", attachment.digest());
+        save->setProperty("attachmentName", attachment.name());
+        save->setToolTip(block.id.isNull()
+            ? i18n("This attachment can be saved after the host accepts it.")
+            : i18n("Download this attachment and choose where to save it."));
+        save->setAccessibleName(i18n("Save attachment %1", attachment.name()));
+        save->setEnabled(!block.id.isNull());
+        save->setCursor(Qt::PointingHandCursor);
+        attachmentLayout->addWidget(metadata, 1);
+        attachmentLayout->addWidget(save, 0, Qt::AlignTop);
+        connect(save, &QPushButton::clicked, this,
+                [this, digest = attachment.digest(), name = attachment.name(), size = attachment.size()] {
+            Q_EMIT attachmentSaveRequested(digest, name, size);
+        });
         rowLayout->addWidget(attachmentLabel, 0, Qt::AlignTop);
     }
 
@@ -831,6 +852,15 @@ QPushButton *ConversationBody::replyButtonFor(const BlockId &block) const
 QPushButton *ConversationBody::insertButtonFor(const BlockId &block) const
 {
     return m_insertButtons.value(block.value, nullptr);
+}
+
+QPushButton *ConversationBody::saveAttachmentButtonFor(const QString &digest) const
+{
+    for (QPushButton *button : findChildren<QPushButton *>(QStringLiteral("saveAttachmentButton"))) {
+        if (button->property("attachmentDigest").toString() == digest)
+            return button;
+    }
+    return nullptr;
 }
 
 QPushButton *ConversationBody::subConversationButtonFor(const BlockId &block,

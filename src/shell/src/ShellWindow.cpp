@@ -8,6 +8,7 @@
 #include "NavigationPane.h"
 
 #include "wave/ConversationWriter.h"
+#include "wave/AttachmentTransfer.h"
 #include "wave/ConversationRecovery.h"
 #include "wave/WaveTransport.h"
 
@@ -87,6 +88,11 @@ void MainWindow::setRecoverySource(ConversationRecovery *recovery)
         connect(m_recovery, &ConversationRecovery::recoveryItemsChanged,
                 this, &MainWindow::updateStatus);
     }
+}
+
+void MainWindow::setAttachmentTransfer(AttachmentTransfer *transfer)
+{
+    m_conversation->setAttachmentTransfer(transfer);
 }
 
 void MainWindow::setConversationHost(const Host &host)

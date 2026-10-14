@@ -29,6 +29,7 @@
 
 #include "wave/Canonical.h"
 #include "wave/ConversationWriter.h"
+#include "wave/Document.h"
 #include "wave/EventStore.h"
 #include "wave/LocalStore.h"
 #include "wave/LocalTransport.h"
@@ -57,6 +58,9 @@
 #include <QJsonObject>
 #include <QScopeGuard>
 #include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QCryptographicHash>
 #include <QApplication>
 #include <QInputDialog>
 #include <QLabel>
@@ -67,6 +71,8 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QSlider>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QTextBrowser>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -79,11 +85,50 @@
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
+#include <memory>
 
 using namespace Wave;
 
 namespace
 {
+
+void acceptFileDialogWithPath(const QString &path)
+{
+    auto *timer = new QTimer(qApp);
+    timer->setInterval(25);
+    auto *dialog = new QPointer<QFileDialog>();
+    auto scheduled = std::make_shared<bool>(false);
+    auto attempts = std::make_shared<int>(0);
+    QObject::connect(timer, &QTimer::timeout, qApp, [timer, dialog, scheduled, attempts, path] {
+        ++*attempts;
+        if (*scheduled) {
+            if (!*dialog || !(*dialog)->isVisible()) {
+                timer->stop();
+                timer->deleteLater();
+                delete dialog;
+            }
+            return;
+        }
+        for (QWidget *widget : QApplication::topLevelWidgets()) {
+            auto *fileDialog = qobject_cast<QFileDialog *>(widget);
+            if (!fileDialog || !fileDialog->isVisible())
+                continue;
+            *dialog = fileDialog;
+            fileDialog->selectFile(path);
+            *scheduled = true;
+            QTimer::singleShot(150, fileDialog, [fileDialog] {
+                static_cast<QDialog *>(fileDialog)->accept();
+            });
+            return;
+        }
+        if (*attempts > 400) {
+            timer->stop();
+            timer->deleteLater();
+            delete dialog;
+        }
+    });
+    timer->start();
+}
 
 const Actor kClinton{Actor(QStringLiteral("clinton@waves.local"))};
 const Actor kSam{Actor(QStringLiteral("sam@waves.local"))};
@@ -210,6 +255,7 @@ struct Client
         window.setLocalActor(actor);
         window.setConversationHost(Host{QStringLiteral("waves.local")});
         window.setAuthorityStatusSource(&queuedTransport, AuthorityLocation::Server);
+        window.setAttachmentTransfer(&transport);
     }
 
     /// Connects and shows. Returns false when the client never reached `Online`, which every test
@@ -2281,6 +2327,79 @@ void tst_optimistic::demoTextClicksHoverAndRemoteReplyDeletion()
         client->window.openConversationIn(wave);
     }
 
+    // Upload through Alice's visible action and authenticated provider session. The chooser is
+    // driven as a user gesture; the accepted operation contains a typed reference only.
+    const QByteArray attachmentBytes("Wave attachment\0with binary bytes",
+                                     sizeof("Wave attachment\0with binary bytes") - 1);
+    const QString sourcePath = installation.filePath(QStringLiteral("source-attachment.bin"));
+    QFile sourceFile(sourcePath);
+    QVERIFY2(sourceFile.open(QIODevice::WriteOnly), "the fixture attachment must be writable");
+    QCOMPARE(sourceFile.write(attachmentBytes), qint64(attachmentBytes.size()));
+    sourceFile.close();
+    acceptFileDialogWithPath(sourcePath);
+    QTest::mouseClick(alice.window.conversationPane()->attachFileButton(), Qt::LeftButton);
+    QVERIFY2(waitFor([&] {
+        const auto view = bob.source.conversation(wave);
+        if (!view)
+            return false;
+        for (const ThreadSummary &thread : view->threads)
+            for (const BlockSummary &block : thread.blocks)
+                if (block.attachments.size() == 1
+                    && block.attachments.first().name() == QStringLiteral("source-attachment.bin"))
+                    return true;
+        return false;
+    }, 15000), "Alice's GUI upload and typed reference must reach Bob through the two providers");
+    const auto bobAttachmentView = bob.source.conversation(wave);
+    QVERIFY2(bobAttachmentView.has_value(), "Bob must have the attachment's authorized conversation view");
+    std::optional<AttachmentReference> acceptedAttachment;
+    for (const ThreadSummary &thread : bobAttachmentView->threads)
+        for (const BlockSummary &block : thread.blocks)
+            for (const AttachmentReference &reference : block.attachments)
+                if (reference.name() == QStringLiteral("source-attachment.bin"))
+                    acceptedAttachment = reference;
+    QVERIFY2(acceptedAttachment.has_value(), "the host must accept a typed attachment reference");
+
+    const QList<Event> attachmentHistory = bob.store.eventsAfter(wave, NoSeq);
+    const auto attachmentEvent = std::find_if(attachmentHistory.cbegin(), attachmentHistory.cend(),
+        [&acceptedAttachment](const Event &event) {
+            const auto *insert = std::get_if<InsertBlock>(&event.operation);
+            return insert && insert->body.contains(acceptedAttachment->digest());
+        });
+    QVERIFY2(attachmentEvent != attachmentHistory.cend(),
+             "Bob's canonical cache must contain the accepted attachment reference event");
+    const auto *typedInsert = std::get_if<InsertBlock>(&attachmentEvent->operation);
+    QVERIFY2(typedInsert && typedInsert->bodyFormat == BodyFormat::waveBlocksJson(),
+             "the attachment must be an existing typed block insertion");
+    QVERIFY2(!typedInsert->body.contains(sourcePath)
+                 && !typedInsert->body.toUtf8().contains(attachmentBytes),
+             "canonical history must contain metadata, never a local path or file bytes");
+
+    const QString destinationPath = installation.filePath(QStringLiteral("bob-saved-attachment.bin"));
+    auto *saveButton = bob.window.conversationPane()->body()->saveAttachmentButtonFor(
+        acceptedAttachment->digest());
+    QVERIFY2(saveButton, "Bob's real window must render an explicit Save action for the file");
+    acceptFileDialogWithPath(destinationPath);
+    QTest::mouseClick(saveButton, Qt::LeftButton);
+    QVERIFY2(waitFor([&] { return QFileInfo::exists(destinationPath); }, 10000),
+             "Bob's Save gesture must write the authorized download to the selected destination");
+    QFile savedFile(destinationPath);
+    QVERIFY2(savedFile.open(QIODevice::ReadOnly), "Bob's saved attachment must be readable");
+    const QByteArray savedBytes = savedFile.readAll();
+    QCOMPARE(savedBytes, attachmentBytes);
+    QCOMPARE(QStringLiteral("sha256:")
+                 + QString::fromLatin1(QCryptographicHash::hash(savedBytes, QCryptographicHash::Sha256).toHex()),
+             acceptedAttachment->digest());
+
+    const QString capturePath = qEnvironmentVariable("WAVE_ATTACHMENT_CAPTURE");
+    if (!capturePath.isEmpty()) {
+        auto *scroll = bob.window.findChild<QScrollArea *>(QStringLiteral("conversationBodyScroll"));
+        QVERIFY2(scroll, "the native attachment capture needs the visible conversation scroll area");
+        scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+        QCoreApplication::processEvents();
+        QVERIFY2(saveButton->isVisible(), "the Save action must be visible in the attachment capture");
+        QVERIFY2(bob.window.grab().save(capturePath), "the native attachment interaction capture must save");
+    }
+
     // Create and format a second paragraph through Alice's authenticated writer. This exercises
     // the same typed format event the server accepts, rather than handing the renderer prebuilt
     // format runs, before driving the paragraph click through the real window.
@@ -2436,6 +2555,7 @@ void tst_optimistic::demoTextClicksHoverAndRemoteReplyDeletion()
 
 int main(int argc, char **argv)
 {
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     KLocalizedString::setApplicationDomain("wave");
     if (argc == 3 && QString::fromLocal8Bit(argv[1])

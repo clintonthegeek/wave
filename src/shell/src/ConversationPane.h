@@ -24,6 +24,7 @@ namespace Wave
 class ConversationBody;
 class ConversationComposer;
 class ConversationWriter;
+class AttachmentTransfer;
 
 /// The right pane: the header and the document.
 ///
@@ -142,6 +143,8 @@ public:
     /// past the injection point that ADR 0007 established.
     void setWriter(ConversationWriter *writer);
     ConversationWriter *writer() const { return m_writer; }
+    void setAttachmentTransfer(AttachmentTransfer *transfer);
+    QPushButton *attachFileButton() const { return m_attachFile; }
 
     /// Which participants this user may be offered removal for, or an empty list for none.
     ///
@@ -186,6 +189,10 @@ public:
     /// On refusal the text is restored into the composer and the block is withdrawn, so
     /// a user who loses nothing can retry.
     void submitContribution(const QString &body);
+    void chooseAttachmentFile();
+    /// Processes a path returned by the file chooser; paths remain local UI data.
+    void uploadAttachmentFile(const QString &path);
+    void saveAttachment(const QString &digest, const QString &name, qint64 size);
 
     /// The block currently being edited, or nothing.
     std::optional<BlockId> editingBlock() const { return m_editing; }
@@ -314,6 +321,8 @@ Q_SIGNALS:
 
 private:
     ConversationWriter *m_writer = nullptr;
+    AttachmentTransfer *m_attachmentTransfer = nullptr;
+    QPushButton *m_attachFile = nullptr;
 
     struct RemoteDraft
     {
@@ -419,6 +428,8 @@ private:
     {
         QString body;
         QString batchId;
+        QList<AttachmentReference> attachments;
+        bool attachmentContribution = false;
         /// Set when the paragraph is placed after a named block. Empty means the
         /// tail of the root thread, which is what the end-of-thread field sends.
         std::optional<BlockId> after;

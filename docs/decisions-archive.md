@@ -3615,3 +3615,17 @@ retained, and Escape does not imply undo of an accepted or submitted batch.
 Shell and live two-window checks pass, including offline queue then reconnect;
 inspected waiting/accepted captures, both build presets and socket-enabled full
 CTest 25/25 complete T-1003. T-1004 is next.
+
+## 2026-10-14 — T-1004: expose bounded attachment transfer in the GUI
+
+The attachment capability is injected separately from `WaveTransport`, keeping
+file bytes out of the canonical event log and preserving the existing protocol
+and server authorization boundary. The UI uploads first, then submits one typed
+attachment reference as a standalone root block; an upload or submission failure
+cannot leave an accepted-looking reference. Download uses the authenticated
+transfer capability, native save confirmation and `QSaveFile` for atomic output.
+The 25 MiB bound and one-shot transfer contract remain unchanged. Native
+Alice/Bob provider gestures verified identical saved bytes by SHA-256 and
+path/byte-free event data; oversized input and transfer failure submit no
+reference. Dev/release builds, shell tests 194/194, focused native workflow 3/3
+and full socket-enabled CTest 25/25 pass. T-1005 is next.

@@ -122,6 +122,13 @@ public:
     /// until `submitted` or `submissionFailed`.
     std::optional<BlockId> appendToRoot(const ConversationId &conversation, const QString &body);
 
+    /// Appends a validated structured body at the end of the root thread.
+    /// The operation is still the existing `block.insert`; only its explicit
+    /// body format differs from a plain-text contribution.
+    std::optional<BlockId> appendTypedToRoot(const ConversationId &conversation,
+                                             const QString &body,
+                                             BodyFormat format);
+
     /// §4.1: `conversation.create`. The id is generated here, 32 lowercase hex
     /// then `@` then `host.domain`, so the shell never invents one.
     ///

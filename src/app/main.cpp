@@ -376,6 +376,8 @@ int main(int argc, char *argv[])
         search = static_cast<Wave::Wire::WebSocketTransport *>(transport.get());
     }
     Wave::MainWindow window(&source, &writer);
+    if (!host.isEmpty())
+        window.setAttachmentTransfer(static_cast<Wave::Wire::WebSocketTransport *>(transport.get()));
     window.setSearchSource(search);
     window.setRecoverySource(&recovery);
     window.setAuthorityStatusSource(&queuedTransport, host.isEmpty()

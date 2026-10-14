@@ -22,6 +22,7 @@
 #include "wave/shell/ShellWindow.h"
 
 #include "wave/ConversationWriter.h"
+#include "wave/AttachmentTransfer.h"
 #include "wave/AttachmentBlobStore.h"
 #include "wave/EventStore.h"
 #include "wave/LocalStore.h"
@@ -49,6 +50,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QDialog>
+#include <QFile>
 #include <QEventLoop>
 #include <QFocusEvent>
 #include <QIcon>
@@ -551,6 +553,8 @@ private Q_SLOTS:
     void aRejectedSubmissionKeepsTheTextAndReportsWhy();
     void aRejectedSubmissionLeavesNoBlockBehind();
     void theComposerIsReadOnlyWithoutAWriter();
+    void anUnconfiguredAttachmentTransferExplainsWhyAttachIsUnavailable();
+    void attachmentInputIsBoundedAndTransferFailureAddsNoReference();
     void closingTheConversationDiscardsUnsentText();
     void theComposerNeverInventsAnIdentityForAPendingBlock();
     void rendersTheContributionBeforeTheHostAnswers();
@@ -1546,6 +1550,90 @@ void TestShell::theComposerIsReadOnlyWithoutAWriter()
                  QStringLiteral("read-only")),
              qPrintable(QStringLiteral("a read-only composer's placeholder is '%1'; it does not say why input is disabled")
                             .arg(window.conversationPane()->composer()->placeholderText())));
+}
+
+void TestShell::anUnconfiguredAttachmentTransferExplainsWhyAttachIsUnavailable()
+{
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Local only"),
+                {QStringLiteral("clinton@waves.local")}, Seq{1}, false),
+    });
+    shell.source.setContent(id, {});
+    window->openConversationIn(ConversationId{id});
+
+    QPushButton *attach = window->conversationPane()->attachFileButton();
+    QVERIFY2(attach && attach->isEnabled(), "a writable local-only view must expose the attachment action");
+    QTest::mouseClick(attach, Qt::LeftButton);
+    QVERIFY2(window->conversationPane()->composer()->errorText().contains(QStringLiteral("not configured")),
+             "an unconfigured local transfer must explain why no file chooser or upload starts");
+    QVERIFY2(window->conversationPane()->composer()->statusText().contains(QStringLiteral("No file was uploaded")),
+             "the save-state feedback must confirm no attachment entered the conversation");
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "an unavailable transfer must not submit a typed reference without uploaded bytes");
+}
+
+void TestShell::attachmentInputIsBoundedAndTransferFailureAddsNoReference()
+{
+    class FailingTransfer final : public AttachmentTransfer
+    {
+    public:
+        int uploadCalls = 0;
+        void uploadAttachment(const ConversationId &, const QString &, const QString &,
+                              const QByteArray &, UploadCallback callback) override
+        {
+            ++uploadCalls;
+            callback(std::nullopt, QStringLiteral("test transfer failure"));
+        }
+        void downloadAttachment(const ConversationId &, const QString &,
+                                DownloadCallback callback) override
+        {
+            callback(std::nullopt, QStringLiteral("test transfer failure"));
+        }
+    } transfer;
+
+    QTemporaryDir directory;
+    QVERIFY2(directory.isValid(), "attachment input test files need an isolated directory");
+    WritableShell shell;
+    std::unique_ptr<MainWindow> window(shell.make());
+    const QString id = QStringLiteral("00000000000000000000000000000001@waves.local");
+    shell.source.setConversations({
+        summary(QStringLiteral("1"), QStringLiteral("Attachments"),
+                {QStringLiteral("clinton@waves.local")}, Seq{1}, false),
+    });
+    shell.source.setContent(id, {});
+    window->openConversationIn(ConversationId{id});
+    window->setAttachmentTransfer(&transfer);
+
+    const QString oversizedPath = directory.filePath(QStringLiteral("over-limit.bin"));
+    QFile oversized(oversizedPath);
+    QVERIFY2(oversized.open(QIODevice::WriteOnly), "the sparse over-limit input must open");
+    QVERIFY2(oversized.resize(AttachmentReference::MaximumBytes + 1),
+             "the test input must exceed the accepted attachment bound by one byte");
+    oversized.close();
+    window->conversationPane()->uploadAttachmentFile(oversizedPath);
+    QVERIFY2(window->conversationPane()->composer()->errorText().contains(QStringLiteral("25 MiB")),
+             "oversize must be rejected in the file workflow before transfer starts");
+    QCOMPARE(transfer.uploadCalls, 0);
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "an oversized file must not create a canonical attachment reference");
+
+    const QString validPath = directory.filePath(QStringLiteral("transfer-fails.txt"));
+    QFile valid(validPath);
+    QVERIFY2(valid.open(QIODevice::WriteOnly), "the in-bound failure input must open");
+    const QByteArray bytes("bounded attachment input");
+    QCOMPARE(valid.write(bytes), qint64(bytes.size()));
+    valid.close();
+    window->conversationPane()->uploadAttachmentFile(validPath);
+    QCOMPARE(transfer.uploadCalls, 1);
+    QVERIFY2(window->conversationPane()->composer()->errorText().contains(QStringLiteral("could not be uploaded")),
+             "a failed transfer must be reported before a reference is submitted");
+    QVERIFY2(window->conversationPane()->composer()->statusText().contains(QStringLiteral("No attachment reference")),
+             "the user must be told that no reference entered the conversation");
+    QVERIFY2(shell.transport.submittedBatches.isEmpty(),
+             "a failed transfer must leave the canonical operation history untouched");
 }
 
 void TestShell::closingTheConversationDiscardsUnsentText()

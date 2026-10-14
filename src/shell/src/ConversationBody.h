@@ -117,6 +117,8 @@ public:
 
     /// Insert a root paragraph immediately after `block`. Same visibility rule as Reply.
     QPushButton *insertButtonFor(const BlockId &block) const;
+    /// The Save… action for a rendered attachment, identified by its digest.
+    QPushButton *saveAttachmentButtonFor(const QString &digest) const;
 
     /// The link button for a private child attached to `block`, or nothing if
     /// the current authorized view contains no such child.
@@ -255,6 +257,7 @@ Q_SIGNALS:
     /// A visible link on a parent block was followed. The window owns source
     /// reads and performs the navigation after rechecking current visibility.
     void subConversationRequested(const Wave::ConversationId &conversation);
+    void attachmentSaveRequested(const QString &digest, const QString &name, qint64 size);
 
     /// A reply thread was collapsed or expanded. The pane re-renders; the set of
     /// collapsed thread ids stays here, because it is view state and not a log fact.

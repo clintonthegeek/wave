@@ -314,6 +314,39 @@ std::optional<BlockId> ConversationWriter::appendToRoot(const ConversationId &co
     return block;
 }
 
+std::optional<BlockId> ConversationWriter::appendTypedToRoot(const ConversationId &conversation,
+                                                             const QString &body,
+                                                             BodyFormat format)
+{
+    if (format != BodyFormat::waveBlocksJson()) {
+        m_error = QStringLiteral("structured contributions require application/wave-blocks+json");
+        m_lastSubmission = Submission::Refused;
+        m_lastWasStaleRevision = false;
+        return std::nullopt;
+    }
+    QString parseError;
+    const auto parsed = BlockBody::fromCanonicalBody(format, body, &parseError);
+    if (!parsed || parsed->hasUnsupportedNodes()) {
+        m_error = parseError.isEmpty()
+            ? QStringLiteral("structured contribution is invalid") : parseError;
+        m_lastSubmission = Submission::Refused;
+        m_lastWasStaleRevision = false;
+        return std::nullopt;
+    }
+
+    const BlockId block = newBlockId();
+    InsertBlock insert;
+    insert.block = block;
+    insert.parentThread = rootThread();
+    insert.anchorBlock = std::nullopt;
+    insert.positionIntent = std::nullopt;
+    insert.body = body;
+    insert.bodyFormat = format;
+    if (submitOne(conversation, insert, {}, true, false) == Submission::Refused)
+        return std::nullopt;
+    return block;
+}
+
 std::optional<ConversationId> ConversationWriter::createConversation(const Host &host,
                                                                     const QString &title)
 {
