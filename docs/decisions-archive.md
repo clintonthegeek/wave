@@ -3974,3 +3974,12 @@ constraint into a reproducible, non-destructive gate rather than an opaque
 refusal. The local Release probe reported 19,408,969,728 required and
 15,584,526,336 available; the WSS script reported 19,287,515,136 required and
 the same available space. Both stop before writing the generated workload.
+
+## 2026-10-14 — T-1105: verify available mounts before deferring the pilot run
+
+The workspace volume does not have enough writable space for the selected
+dataset. Inspection found a router-share mount with roughly 409 GB free, but it
+is mounted read-only. The removable ext4 volume is also read-only and has only
+about 9 GB free. No benchmark data was written to either mount. T-1105 remains
+open until a volume with at least the probe's estimated space is writable; the
+selected workload and its semantics remain unchanged.

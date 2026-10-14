@@ -1490,8 +1490,9 @@ boundaries.
   19,287,515,136 bytes including reserve versus 15,534,747,648 bytes free, and
   stops before creating run state; the local probe's estimate is
   19,408,969,728 bytes. The selected full-scale target remains unmeasured and
-  T-1105 stays open pending adequate scratch storage and accepted performance
-  limits.
+  T-1105 stays open pending adequate writable scratch storage and accepted
+  performance limits. A 409 GB router share and the 9 GB removable volume are
+  both mounted read-only.
   Reproducible local-store/shell and
   authenticated loopback-WSS probes are available under `src/tools/` and
   `scripts/t1105-network.py`; raw Release runs and their limits are in

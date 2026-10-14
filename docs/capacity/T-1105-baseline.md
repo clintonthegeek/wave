@@ -116,8 +116,10 @@ latencies and maximum restore time, so this report sets no thresholds.
 The local probe estimates 19,408,969,728 bytes for this workload with its
 safety reserve. The exact offscreen command exits 2 before writing and reports
 that only 15,534,854,144 bytes are available. At the earlier target-selection
-check, 15,829,893,120 bytes were free. `/tmp` is a nearly full tmpfs, and no
-alternate volume is available. The expanded WSS probe accepts the selected
+check, 15,829,893,120 bytes were free. `/tmp` is a nearly full tmpfs. The
+router-share mount has about 409 GB free but is read-only; the removable ext4
+mount is also read-only and has about 9 GB free. No writable volume currently
+has enough free space. The expanded WSS probe accepts the selected
 dimensions and estimates 19,287,515,136 bytes including reserve. Its exact
 command exits at preflight: it needs 19,287,515,136 bytes and only
 15,534,747,648 bytes are available. It stops before creating a disposable run
