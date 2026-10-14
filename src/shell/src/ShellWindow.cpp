@@ -554,8 +554,7 @@ void MainWindow::onDoneRequested(const ConversationId &conversation)
     // The wave stays open afterwards. Done files it away; it does not close it, and closing is
     // what a user does by selecting something else.
     if (!m_source->markDone(conversation))
-        qWarning().noquote() << QStringLiteral("wave: could not file '%1' away: %2")
-                                    .arg(conversation.value, m_source->describe());
+        qWarning().noquote() << "wave: could not file conversation away; local state may be unavailable";
 
     // Re-read the open wave so the header stops offering Done on a wave that is already filed.
     // The list rebuilds itself through `conversationsChanged`; the header has no such signal, and
@@ -697,7 +696,9 @@ void MainWindow::updateStatus()
         message += i18n(" — %1 saved items need attention", recoveryCount);
     else if (recoveryReadFailed)
         message += i18n(" — saved work needs review");
-    statusBar()->showMessage(m_connectionProblemText.isEmpty() ? message : m_connectionProblemText);
+    if (!m_connectionProblemText.isEmpty())
+        message += i18n(" — %1", m_connectionProblemText);
+    statusBar()->showMessage(message);
 }
 
 QString MainWindow::statusText() const

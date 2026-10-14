@@ -33,6 +33,7 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QLoggingCategory>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -44,6 +45,17 @@
 #include <thread>
 
 using namespace Wave;
+
+namespace
+{
+QString capturedWarning;
+
+void captureQtWarning(QtMsgType type, const QMessageLogContext &, const QString &message)
+{
+    if (type == QtWarningMsg)
+        capturedWarning += message + QLatin1Char('\n');
+}
+}
 
 namespace
 {
@@ -314,6 +326,8 @@ private Q_SLOTS:
     void concurrentDocumentProducerReservationsDoNotOverlap();
     void documentProducerCounterExhaustionDoesNotWrap();
     void outgoingBatchSurvivesRestartAndTerminalReceiptsAreIdempotent();
+    void oversizedOutgoingBatchIsRejectedWithBoundedGuidance();
+    void cacheFailureLogsDoNotDiscloseConversationIdentifiers();
     void rejectedQueueWorkCanBeReplacedOrDiscardedWithoutDroppingDependants();
     void discardedPredecessorNeverUploadsAnOrphanedReply();
     void recoveryDispositionTransactionsRollBackAndSurviveRestart();
@@ -2252,6 +2266,51 @@ void tst_store_source::outgoingBatchSurvivesRestartAndTerminalReceiptsAreIdempot
     QVERIFY2(std::get<QList<StoredOutgoingBatch>>(loaded).isEmpty(),
              "a terminally acknowledged batch must not be retried");
     QCOMPARE(fixture.eventStore().lastSeq(conversation).value, std::int64_t{2});
+}
+
+void tst_store_source::oversizedOutgoingBatchIsRejectedWithBoundedGuidance()
+{
+    Fixture fixture;
+    QVERIFY2(!fixture.broken(), "fixture failed to open both stores");
+    const Actor actor = actorFor(QStringLiteral("clinton"));
+    const ConversationId conversation = conversationId(QStringLiteral("oversize"));
+    const OperationBatch batch = OperationBatch::create(
+        conversation,
+        {Operation{insertPayload(blockId(QStringLiteral("large")), std::nullopt,
+                                 QString(17 * 1024 * 1024, QLatin1Char('x')))}});
+    const auto failure = fixture.localStore().enqueueOutgoingBatch(actor, batch);
+    QVERIFY2(failure.has_value(), "an encoded batch above the documented 16 MiB limit must be refused");
+    QVERIFY2(failure->reason.contains(QStringLiteral("size limit")),
+             "the local refusal must explain that the batch exceeds its bound");
+    QVERIFY2(!failure->retryMeaningful,
+             "a batch above the fixed per-batch limit cannot succeed by retrying unchanged");
+    const OutgoingBatchList rows = fixture.localStore().outgoingBatches(actor);
+    QVERIFY2(std::holds_alternative<QList<StoredOutgoingBatch>>(rows),
+             "the queue must remain readable after rejecting an oversized batch");
+    QVERIFY2(std::get<QList<StoredOutgoingBatch>>(rows).isEmpty(),
+             "rejected oversized bytes must never be reported as durably queued");
+}
+
+void tst_store_source::cacheFailureLogsDoNotDiscloseConversationIdentifiers()
+{
+    Fixture fixture;
+    QVERIFY2(!fixture.broken(), "fixture failed to open both stores");
+    const ConversationId privateChild = conversationId(QStringLiteral("private-child-marker"));
+    Event invalid;
+    invalid.conversation = privateChild;
+    invalid.seq = Seq{1};
+    invalid.actor = actorFor(QStringLiteral("clinton"));
+    invalid.operation = RenameConversation{QStringLiteral("private payload marker")};
+
+    capturedWarning.clear();
+    const QtMessageHandler previous = qInstallMessageHandler(captureQtWarning);
+    const StoreResult result = fixture.logCache().ingest(privateChild, {invalid});
+    qInstallMessageHandler(previous);
+    QVERIFY2(std::holds_alternative<Failed>(result), "invalid delivered history must be rejected");
+    QVERIFY2(!capturedWarning.contains(privateChild.value),
+             "a cache warning must not disclose the private conversation identifier");
+    QVERIFY2(!capturedWarning.contains(QStringLiteral("private payload marker")),
+             "a cache warning must not disclose event content");
 }
 
 void tst_store_source::rejectedQueueWorkCanBeReplacedOrDiscardedWithoutDroppingDependants()

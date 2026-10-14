@@ -369,7 +369,7 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
         outcomes.clear();
         const QString why = appended.failure.isEmpty() ? QStringLiteral("appendBatch did not commit")
                                                        : appended.failure;
-        qCWarning(lcLocalTransport) << "appendBatch refused batch" << batch.batchId << why;
+        qCWarning(lcLocalTransport) << "appendBatch failed; operation batch remains retryable";
         for (int i = 0; i < batch.operations.size(); ++i) {
             outcomes.append(Failed{why});
         }
@@ -389,7 +389,7 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
         // History is already committed: acknowledge it and let the cache rebuild itself from
         // verified history on next use — `LogCache::apply` has already thrown the damaged
         // projection away. Never ask the caller to undo a durable edit.
-        qCWarning(lcLocalTransport) << "projection update failed:" << m_cache->lastError();
+        qCWarning(lcLocalTransport) << "projection update failed after canonical history commit";
     }
 
     // Replace the provisional `Applied`s with the sequence numbers the store

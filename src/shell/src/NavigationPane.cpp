@@ -136,8 +136,7 @@ void NavigationPane::setFilter(ConversationFilter filter)
         // the selection to something else — a caller asking for a section that
         // does not exist should learn that it does not exist, and the pane's
         // filter is left alone.
-        qWarning("wave: no navigation section for filter '%s'",
-                 qPrintable(conversationFilterId(filter)));
+        qWarning("wave: no navigation section for requested filter");
         return;
     }
 

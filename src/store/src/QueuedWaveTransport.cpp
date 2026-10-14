@@ -203,9 +203,8 @@ void QueuedWaveTransport::onOperationsDelivered(const ConversationId &conversati
     const Seq folded = m_cache->projectionFor(conversation).appliedSeq();
     if (!m_cache->lastError().isEmpty() || folded != toSeq) {
         qCWarning(lcQueuedTransport).noquote()
-            << "catch-up did not reach the delivered frontier for" << conversation.value
-            << "expected" << toSeq.value << "got" << folded.value
-            << m_cache->lastError();
+            << "catch-up did not reach the delivered frontier; outgoing work remains blocked"
+            << "expected" << toSeq.value << "got" << folded.value;
         m_caughtUp.remove(key);
         m_blocked.insert(key);
         return;
@@ -229,7 +228,7 @@ void QueuedWaveTransport::pump(const ConversationId &conversation)
 
     const OutgoingBatchList result = m_local.outgoingBatches(m_actor);
     if (const auto *failure = std::get_if<Failed>(&result)) {
-        qCWarning(lcQueuedTransport).noquote() << "cannot read outgoing batches:" << failure->reason;
+        qCWarning(lcQueuedTransport).noquote() << "cannot read outgoing batches; local storage is unavailable";
         return;
     }
     const auto &batches = std::get<QList<StoredOutgoingBatch>>(result);
@@ -293,7 +292,7 @@ void QueuedWaveTransport::onBatchResolved(const ConversationId &conversation,
                                           const QList<OperationOutcome> &outcomes)
 {
     if (const auto failure = m_local.resolveOutgoingBatch(m_actor, batchId, outcomes)) {
-        qCWarning(lcQueuedTransport).noquote() << "cannot persist outgoing batch receipt:" << failure->reason;
+        qCWarning(lcQueuedTransport).noquote() << "cannot persist outgoing receipt; batch remains retryable";
         QList<OperationOutcome> retryable;
         retryable.reserve(outcomes.size());
         for (qsizetype i = 0; i < outcomes.size(); ++i)

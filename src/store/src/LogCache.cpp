@@ -219,7 +219,7 @@ void LogCache::apply(const ConversationId &conversation, const QList<Event> &eve
         // History is already committed and, from stage 2, already *verified*: what failed is the
         // disposable part. Acknowledge, throw the cache away and let the next read rebuild it
         // from verified history. Never ask the user to undo a durable edit.
-        qCWarning(lcLogCache) << "projection update failed for" << conversation.value << why;
+        qCWarning(lcLogCache) << "projection update failed; verified history remains available";
         m_projections.erase(conversation.value);
         m_error = why;
         return;
@@ -244,7 +244,7 @@ StoreResult LogCache::ingest(const ConversationId &conversation, const QList<Eve
     const StoreResult result = m_store.ingestDelivered(events);
     if (const auto *failure = std::get_if<Failed>(&result)) {
         m_error = failure->reason;
-        qCWarning(lcLogCache) << "refused delivered events for" << conversation.value << failure->reason;
+        qCWarning(lcLogCache) << "refused delivered events; local history validation failed";
         Q_EMIT ingestRefused(conversation, failure->reason);
         return result;
     }

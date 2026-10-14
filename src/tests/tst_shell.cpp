@@ -263,6 +263,8 @@ public:
     }
 
     QString describe() const override { return QStringLiteral("scripted test source"); }
+    std::optional<int> pendingOperationCount() const override { return pendingCount; }
+    std::optional<int> pendingCount = 0;
 
     void setConversations(const QList<ConversationSummary> &conversations)
     {
@@ -934,14 +936,17 @@ void TestShell::authorityStatusTracksLocalAndServerConnectionStates()
 void TestShell::connectionProblemsAreActionableAndAccountSwitchIsExplicit()
 {
     ScriptedSource source;
+    source.pendingCount = 3;
     RecordingTransport transport;
     MainWindow window(&source);
     window.setAuthorityStatusSource(&transport, AuthorityLocation::Server);
     transport.reportProblem(ConnectionProblem::AuthenticationRejected);
-    QVERIFY2(window.statusBar()->currentMessage().startsWith(QStringLiteral("The server refused sign-in"), Qt::CaseInsensitive),
+    QVERIFY2(window.statusBar()->currentMessage().contains(QStringLiteral("The server refused sign-in"), Qt::CaseInsensitive),
              "a constant server refusal must become safe, actionable sign-in guidance");
+    QVERIFY2(window.statusBar()->currentMessage().contains(QStringLiteral("3 changes waiting to sync")),
+             "connection guidance must preserve visibility of queued work");
     transport.setConnectionState(ConnectionState::Offline);
-    QVERIFY2(window.statusBar()->currentMessage().startsWith(QStringLiteral("The server refused sign-in"), Qt::CaseInsensitive),
+    QVERIFY2(window.statusBar()->currentMessage().contains(QStringLiteral("The server refused sign-in"), Qt::CaseInsensitive),
              "the disconnected-state refresh must not erase authentication guidance");
     transport.setConnectionState(ConnectionState::Online);
     QVERIFY2(!window.statusBar()->currentMessage().contains(QStringLiteral("server refused sign-in"), Qt::CaseInsensitive),

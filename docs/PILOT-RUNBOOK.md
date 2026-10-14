@@ -362,6 +362,32 @@ newer canonical history, or manually edit sequence/producer counters to clear a
 queue. If history or schema validation fails, stop writes, preserve a copy of
 the entire current state and logs, and escalate before attempting replacement.
 
+**Pending work and local diagnostics.** The client status bar reports the
+connection state, pending operation count and saved recovery count together.
+"Waiting to sync" means the operation is durably held on that device; it is
+not yet part of canonical history. A recovered/rejected item requires review,
+and later work in the same conversation may wait behind it. Do not delete,
+rewrite or copy individual rows in `local.db`.
+
+The outgoing queue accepts encoded batches up to 16 MiB each, up to 64 MiB of
+pending/in-flight encoded operation data and 10,000 pending/in-flight batches
+per device. These limits count queue payload bytes, not the entire SQLite file;
+terminal receipt rows and attachment files have separate storage costs. If a
+limit is reached, the current text stays in the editor as unsaved work. It is
+not safe to close the client until that text is copied to a protected note or
+the queue has room and the user retries. A storage failure likewise means the
+current change was not durably queued; preserve the visible text before
+restarting or attempting repairs.
+
+| Symptom | Safe check | Safe action |
+|---|---|---|
+| Server unreachable / disconnected | Check the configured endpoint, service health and local network; read the service's bounded logs. | Restore service/network and let the client reconnect. Pending work is retried with its original identity. |
+| Sign-in refused | Check account, password and endpoint spelling. The refusal intentionally does not reveal authorization details. | Correct credentials or ask the provider operator to verify the account through the normal admin path. |
+| Changes waiting to sync | Check connectivity and whether the same conversation has a rejected/recovery item ahead of the queue. | Reconnect; review saved work in the client. Do not manually release dependent work or create a replacement batch outside recovery. |
+| Queue limit reached | Check pending count, saved recovery items and available device storage. | Keep the editor text; review/recover or discard work only through the client UI, then retry. Do not increase limits ad hoc. |
+| Local storage unavailable / change not saved | Check that the device volume is mounted and has free space; preserve the database and any visible editor text. | Stop editing if durability is uncertain, make a protected copy of the full client state, then ask the operator for help. Never remove `local.db` to clear the warning. |
+| Saved work needs attention | Open the client's saved-work review and inspect the displayed text and outcome. | Resolve or discard through the review flow. A discard keeps dependent work recoverable and does not submit it automatically. |
+
 ## 4. Remote pilot boundary (not yet runnable)
 
 The current `wave-server listen` WebSocket listener binds `127.0.0.1` and uses

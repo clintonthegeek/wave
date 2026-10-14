@@ -3911,3 +3911,21 @@ and attachment UX unchanged while making the failure actionable instead of a
 five-minute hang. The complete loopback-enabled suite now passes 27/27, closing
 the T-1103 local retained-data gate. The preceding note's statement that the
 full-suite gate remained open is superseded by this result.
+
+## 2026-10-14 — T-1104: preserve useful diagnostics without leaking identifiers
+
+Connection failures previously replaced the status bar's queue and recovery
+counts, hiding whether the user had unsent work. Keep all three together. The
+local queue bounds are now documented as 16 MiB per encoded batch, 64 MiB of
+pending/in-flight encoded operations and 10,000 such batches per device. An
+oversized-batch test proves the refusal is explicit and creates no durable row;
+the existing injected SQLite failure test proves text remains in the composer
+when the durable enqueue fails. Server refusal details remain constant.
+
+Production warnings now omit conversation/filter IDs, batch IDs and raw backend
+error strings on the audited local cache, queue and shell paths. A captured
+invalid-history warning test confirms private conversation identifiers and
+event text do not enter logs. The runbook maps connection, auth, queue, storage
+and recovery symptoms to safe checks and actions; it does not tell operators to
+edit or clear database rows. Dev and Release builds pass and full CTest passes
+27/27. T-1105 is next; no retry, retention or protocol-limit policy changed.

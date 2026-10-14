@@ -1455,7 +1455,7 @@ boundaries.
   the local retained-data gate only; real pilot deployment/acceptance remains
   T-1106.
 
-- [ ] **T-1104 — Make pending work and service failures diagnosable.**
+- [x] **T-1104 — Make pending work and service failures diagnosable.**
   *Requires:* T-1103. Expose existing queue/conflict state and bounded service
   diagnostics without payloads/secrets/private metadata. Explain disk/queue limits,
   offline/retry/refusal states and safe operator actions; keep refusal responses
