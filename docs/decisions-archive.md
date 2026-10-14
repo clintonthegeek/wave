@@ -3414,3 +3414,54 @@ passes 25/25 in 137.28 seconds; dev/release configure/build pass. The kit is lef
 seeded and stopped, ready for `./scripts/demo.py`. This establishes reproducible
 startup and the named gates, not a claim that a person has completed the manual
 walkthrough or that public hosting has been packaged.
+
+
+## 2026-10-13 — T-909: drive the gestures the demo checks missed
+
+The user's first hands-on session found three failures: clicking Alice's picnic
+text did nothing; hover buttons narrowed the text into a column; deleting Bob's
+reply as Carol crashed Bob. T-908 proved authenticated startup, API writes and
+static rendering, but did not drive these interactions. The existing shell
+test named `clickingABlockOpensAnEditorOnIt` called `beginEditing` directly.
+It now presses the actual label, types and closes the visibly sized editor.
+
+A label accepts its own mouse event for selection, while the filter recognized
+only the row's `blockId`. Resolve the pressed label to its block row and consume
+the handled event. Hide the replaced label and measure plain-text editor height
+in font lines rather than treating document line count as pixel height.
+Hover actions now occupy a separate flat sibling row below the paragraph,
+leaving its reading width unchanged. Insertion scanning skips action siblings
+so an editor still lands after the anchor's reply subtree.
+
+The actual user core (PID 1475852) proves the crash: over 40,000 stack frames
+repeat `revealChrome`, `setVisible`, synthetic enter/leave and `eventFilter`,
+ending in `QTextEngine::resolveFormats`. Deferring hover work by stable block
+identity and guarding visibility changes/row teardown prevents that recursion
+and stale-widget callbacks. The canonical structure, operations and engine
+interfaces are unchanged.
+
+Real cross-provider editing exposed another failure: Beta refused an authorized
+foreign draft, and the consumer treated that constant refusal as a failed
+session. Replica endpoints now check entitlement and actor ACL, then drop
+unsupported ephemeral previews and withdrawals. Unknown/unauthorized objects
+still receive the constant refusal. Protocol §9.4 records this implementation
+boundary; cross-provider live drafts remain outside the delivered route and
+no ephemeral text enters history. Durable edits remain host-authorized.
+
+The new live gesture regression launches two independent provider stacks with
+three real client caches/windows. Alice and Bob type through actual editors;
+Bob replies and Carol deletes three replies, including one Bob is editing.
+It waits for an accepted Bob block id, not the optimistic copy. A deleted last
+reply may disappear with its empty unanchored thread under §4.8, so the gate
+checks an accepted tombstone in each cache and no live reply in any view rather
+than demanding that discarded thread remain painted. This corrected an overly
+strict first assertion; it does not change deletion semantics.
+
+Evidence: the gesture scenario passes offscreen and on native XCB in Xvfb
+(6.459 s), and its capture is inspected. Shell QtTest passes 186/186. The final
+ordinary required CTest command passes 25/25 in 108.61 seconds; dev/release
+configure/build pass. Initial isolated runs redirected only test S2S sockets
+to alternate local ports with a temporary shim while the user's demo held
+5269. The demo subsequently stopped, so the final suite ran without the
+shim. No test touched or reset `.demo/`; the user's accepted conversations
+remain intact. Existing clients must be restarted to load the fixed binaries.

@@ -315,6 +315,9 @@ private:
     /// the same reason the pending blocks are keyed by conversation: a row index is
     /// invalidated by any re-render, and the block it pointed at is not.
     QHash<QString, QWidget *> m_rows;
+    QHash<QString, QWidget *> m_actionRows;
+    bool m_rendering = false;
+    bool m_chromeUpdating = false;
     QHash<QString, QLabel *> m_draftLabels;
     QHash<QString, QList<RemoteDraftDisplay>> m_remoteDrafts;
     /// The reply button per block, so the pane and the tests can reach the affordance

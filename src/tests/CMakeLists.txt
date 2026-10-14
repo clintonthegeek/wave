@@ -181,6 +181,7 @@ target_link_libraries(tst_optimistic PRIVATE
     Qt6::WebSockets
 )
 target_link_libraries(tst_optimistic PRIVATE Wave::CollabTextAdapter)
+add_dependencies(tst_optimistic wave-demo-host)
 # The pane headers are private to the shell library by design; this test reads what the window
 # *rendered*, so it includes them the same way `tst_shell` does rather than reaching for object
 # names — ONBOARDING trap 11 is a test that counts widgets by name and cannot fail once they are

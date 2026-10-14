@@ -51,7 +51,11 @@
 #include "ConversationListPane.h"
 #include "ConversationPane.h"
 
+#include <KLocalizedString>
 #include <QElapsedTimer>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QScopeGuard>
 #include <QFile>
 #include <QApplication>
 #include <QInputDialog>
@@ -259,6 +263,7 @@ private Q_SLOTS:
     void initTestCase();
     void cleanupTestCase();
 
+    void demoTextClicksHoverAndRemoteReplyDeletion();
     void aParagraphIsOnScreenBeforeTheServerHasHeardOfIt();
     void theHostsEventReplacesTheOptimisticCopyAndTheCacheHoldsExactlyWhatTheHostCommitted();
     void theSecondWindowSeesItThroughItsOwnCache();
@@ -2129,9 +2134,141 @@ void tst_optimistic::aTamperedEventIsRefusedAndTheCacheKeepsWhatItHad()
                             .arg(client.shownBodies().join(QStringLiteral(", ")))));
 }
 
+void tst_optimistic::demoTextClicksHoverAndRemoteReplyDeletion()
+{
+    QTemporaryDir installation;
+    QVERIFY2(installation.isValid(), "the gesture demo must have an isolated installation");
+    QProcess host;
+    host.setProcessChannelMode(QProcess::MergedChannels);
+    host.start(QCoreApplication::applicationDirPath() + QStringLiteral("/wave-demo-host"),
+               {installation.path()});
+    QVERIFY2(host.waitForStarted(5000), "the independent-provider demo host must start");
+    const auto stopHost = qScopeGuard([&] {
+        host.terminate();
+        if (!host.waitForFinished(5000)) { host.kill(); host.waitForFinished(5000); }
+    });
+    const QString endpointsPath = installation.filePath(QStringLiteral("endpoints.json"));
+    const bool ready = waitFor([&] { return QFile::exists(endpointsPath)
+        || host.state() == QProcess::NotRunning; }, 30000);
+    const QString diagnostic = QString::fromUtf8(host.readAll());
+    QVERIFY2(ready && QFile::exists(endpointsPath), qPrintable(diagnostic));
+    QFile endpointsFile(endpointsPath);
+    QVERIFY2(endpointsFile.open(QIODevice::ReadOnly), "the demo endpoints must be readable");
+    const auto endpoints = QJsonDocument::fromJson(endpointsFile.readAll()).object();
+    const auto alphaPort = static_cast<quint16>(endpoints.value(QStringLiteral("alpha")).toInt());
+    const auto betaPort = static_cast<quint16>(endpoints.value(QStringLiteral("beta")).toInt());
+    Client alice(installation.filePath(QStringLiteral("alice-client")),
+                 Actor{QStringLiteral("alice@alpha.localhost")}, QStringLiteral("demo-alice"), alphaPort);
+    Client bob(installation.filePath(QStringLiteral("bob-client")),
+               Actor{QStringLiteral("bob@beta.localhost")}, QStringLiteral("demo-bob"), betaPort);
+    Client carol(installation.filePath(QStringLiteral("carol-client")),
+                 Actor{QStringLiteral("carol@alpha.localhost")}, QStringLiteral("demo-carol"), alphaPort);
+    QVERIFY2(alice.openedCleanly() && bob.openedCleanly() && carol.openedCleanly(),
+             "all three gesture clients must open their own caches");
+    QVERIFY2(alice.comeOnline() && bob.comeOnline() && carol.comeOnline(),
+             "all three gesture clients must authenticate through their own provider");
+    const ConversationId wave{QStringLiteral("11111111111111111111111111111111@alpha.localhost")};
+    const BlockId picnic{QStringLiteral("00000000-4000-4000-8000-000000000002")};
+    int windowIndex = 0;
+    for (Client *client : {&alice, &bob, &carol}) {
+        client->window.move(30 + 1150 * windowIndex++, 30);
+        QVERIFY2(waitFor([&] { return client->source.conversation(wave).has_value(); }),
+                 "the seeded shared wave must arrive before clicking it");
+        client->window.resize(1100, 700);
+        client->window.openConversationIn(wave);
+    }
+    const auto textLabel = [](Client &client, const BlockId &block) -> QLabel * {
+        for (QLabel *label : client.window.conversationPane()->body()->findChildren<QLabel *>(QStringLiteral("blockBody"))) {
+            if (label->parentWidget()->property("blockId").toString() == block.value)
+                return label;
+        }
+        return nullptr;
+    };
+    auto *aliceText = textLabel(alice, picnic);
+    QVERIFY2(aliceText, "Alice must have picnic text to click");
+    QTest::mouseClick(aliceText, Qt::LeftButton);
+    auto *editor = alice.window.conversationPane()->body()->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
+    QVERIFY2(editor && editor->isVisible(), "Alice's real text click must open an editor");
+    QTest::keyClicks(editor, QStringLiteral("The picnic is on Monday. Edit this paragraph in either window."));
+    QTest::keyClick(editor, Qt::Key_Return);
+    QVERIFY2(waitFor([&] { return alice.shownBodies().contains(QStringLiteral("The picnic is on Monday. Edit this paragraph in either window."))
+        && bob.shownBodies().contains(QStringLiteral("The picnic is on Monday. Edit this paragraph in either window."))
+        && carol.shownBodies().contains(QStringLiteral("The picnic is on Monday. Edit this paragraph in either window.")); }, 10000),
+        "Alice's typed edit must converge in the three real provider-connected windows");
+
+    auto *bobPicnic = textLabel(bob, picnic);
+    QVERIFY2(bobPicnic, "Bob must receive the accepted picnic text before editing through Beta");
+    QTest::mouseClick(bobPicnic, Qt::LeftButton);
+    auto *bobEditor = bob.window.conversationPane()->body()->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
+    QVERIFY2(bobEditor && bobEditor->isVisible(), "Bob's real text click must open his editor");
+    QTest::keyClicks(bobEditor, QStringLiteral("The picnic is on Tuesday. Edited through Bob's provider."));
+    QTest::keyClick(bobEditor, Qt::Key_Return);
+    QVERIFY2(waitFor([&] { return alice.shownBodies().contains(QStringLiteral("The picnic is on Tuesday. Edited through Bob's provider."))
+        && bob.shownBodies().contains(QStringLiteral("The picnic is on Tuesday. Edited through Bob's provider."))
+        && carol.shownBodies().contains(QStringLiteral("The picnic is on Tuesday. Edited through Bob's provider.")); }, 10000),
+        "Bob's real edit must commit through Beta without unsupported draft previews logging him out");
+
+    for (int iteration = 0; iteration < 3; ++iteration) {
+        auto *bobBody = bob.window.conversationPane()->body();
+        auto *bobText = textLabel(bob, picnic);
+        QVERIFY2(bobText, "Bob must retain the picnic paragraph before replying");
+        QCoreApplication::processEvents();
+        const int readingWidth = bobText->width();
+        QTest::mouseMove(bobText, bobText->rect().center());
+        QVERIFY2(waitFor([&] { return bobBody->replyButtonFor(picnic)->isVisible(); }),
+                 "actual hover must reveal Bob's reply action");
+        QCOMPARE(bobText->width(), readingWidth);
+        QTest::mouseClick(bobBody->replyButtonFor(picnic), Qt::LeftButton);
+        auto *replyEditor = bobBody->findChild<QPlainTextEdit *>(QStringLiteral("replyEditor"));
+        QVERIFY2(replyEditor && replyEditor->isVisible(), "Bob's real Reply click must open the reply editor");
+        const QString replyText = QStringLiteral("Bob's gesture reply %1").arg(iteration);
+        QTest::keyClicks(replyEditor, replyText);
+        QTest::keyClick(replyEditor, Qt::Key_Return);
+        BlockId reply;
+        QVERIFY2(waitFor([&] {
+            const auto blocks = bobBody->rendered();
+            for (const auto &block : blocks)
+                if (block.body == replyText && !block.id.isNull()) reply = block.id;
+            return !reply.isNull() && carol.shownBodies().contains(replyText);
+        }, 10000), "Bob's actual Return gesture must produce an accepted reply identity through Beta to Alpha");
+        QVERIFY2(!reply.isNull(), "the accepted reply must have a canonical block identity");
+        auto *bobReply = textLabel(bob, reply);
+        QVERIFY2(bobReply, "Bob must render his reply before Carol deletes it");
+        QTest::mouseMove(bobReply, bobReply->rect().center());
+        if (iteration == 1) QTest::mouseClick(bobReply, Qt::LeftButton);
+        auto *carolBody = carol.window.conversationPane()->body();
+        auto *carolReply = textLabel(carol, reply);
+        QVERIFY2(carolReply, "Carol must render the same accepted reply");
+        QTest::mouseMove(carolReply, carolReply->rect().center());
+        QVERIFY2(waitFor([&] { return carolBody->deleteButtonFor(reply)->isVisible(); }),
+                 "Carol's real hover must reveal Delete");
+        QTest::mouseClick(carolBody->deleteButtonFor(reply), Qt::LeftButton);
+        QVERIFY2(waitFor([&] {
+            for (Client *client : {&alice, &bob, &carol}) {
+                const auto &state = client->cache.projectionFor(wave).state();
+                const auto acceptedReply = state.blocks.constFind(reply.value);
+                if (acceptedReply == state.blocks.cend() || !acceptedReply->deleted
+                    || client->transport.connectionState() != ConnectionState::Online) return false;
+                const auto rendered = client->window.conversationPane()->body()->rendered();
+                for (const auto &block : rendered)
+                    if (block.id == reply && !block.deleted) return false;
+            }
+            return true;
+        }, 10000), "Carol's deletion must leave every client alive and online, with an accepted tombstone and no live reply");
+        QVERIFY2(!bobBody->editingBlock(), "remote deletion must close Bob's editor for that reply");
+    }
+    const QString screenshot = qEnvironmentVariable("WAVE_GESTURE_CAPTURE");
+    if (!screenshot.isEmpty()) {
+        bob.window.conversationPane()->body()->revealChrome(picnic);
+        QCoreApplication::processEvents();
+        QVERIFY2(bob.window.grab().save(screenshot), "the actual gesture window capture must save");
+    }
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
+    KLocalizedString::setApplicationDomain("wave");
     if (argc == 3 && QString::fromLocal8Bit(argv[1])
                           == QStringLiteral("--queue-crash-after-commit")) {
         LocalStore local(QString::fromLocal8Bit(argv[2]));

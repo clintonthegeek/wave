@@ -893,7 +893,12 @@ void SocketServer::handleUnsubscribe(Peer &peer, const ConversationId &conversat
 void SocketServer::handlePublishDraft(Peer &peer, const Wire::PublishDraft &publish)
 {
     if (!isHomeConversation(publish.draft.conversation)) {
-        sendRefusal(peer, QStringLiteral("conversation belongs to another provider"));
+        if (m_providerReplicaSync == nullptr
+            || !m_providerReplicaSync->canServeReplica(publish.draft.conversation)
+            || !peer.actor || !m_store.actorMayRead(publish.draft.conversation, *peer.actor))
+            sendRefusal(peer, QStringLiteral("conversation belongs to another provider"));
+        // Cross-provider drafts are not relayed. Drop an authorized preview;
+        // refusing it would terminate an otherwise valid editing session.
         return;
     }
     if (!peer.actor.has_value() || !m_store.actorMayRead(publish.draft.conversation, *peer.actor)) {
@@ -910,7 +915,10 @@ void SocketServer::handlePublishDraft(Peer &peer, const Wire::PublishDraft &publ
 void SocketServer::handleWithdrawDraft(Peer &peer, const Wire::WithdrawDraft &withdraw)
 {
     if (!isHomeConversation(withdraw.conversation)) {
-        sendRefusal(peer, QStringLiteral("conversation belongs to another provider"));
+        if (m_providerReplicaSync == nullptr
+            || !m_providerReplicaSync->canServeReplica(withdraw.conversation)
+            || !peer.actor || !m_store.actorMayRead(withdraw.conversation, *peer.actor))
+            sendRefusal(peer, QStringLiteral("conversation belongs to another provider"));
         return;
     }
     if (!peer.actor.has_value() || !m_store.actorMayRead(withdraw.conversation, *peer.actor)) {

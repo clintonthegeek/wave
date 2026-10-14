@@ -5,7 +5,8 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–8 passed. T-908 delivered the runnable [local demo kit](DEMO.md) and [practical scope guide](WHAT-WE-BUILT.md), with inspected real-client captures and repairs for provider restart and checklist/header geometry. There are no actionable tasks in the current queue.
+Stages 0–8 passed; the [local demo kit](DEMO.md) is available. T-909 repaired real paragraph clicks, hover width/recursion and the replica draft refusal that logged editors out; its three-client gesture test passes offscreen and on a native virtual desktop. The required dev suite passes 25/25 and release builds; no actionable task remains in the current queue.
+
 
 ## Boundaries that govern the next work
 

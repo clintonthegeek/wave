@@ -64,7 +64,8 @@ prefix the build command with `CCACHE_DIR=/tmp/wave-ccache`.
    Try editing in Bob's window too. His submission travels through Beta to Alpha, where the
    canonical history is committed, then returns to the replicas.
 2. **Reply where the subject is.** Hover a paragraph to reveal **Reply**,
-   **Insert below**, and **Delete**. Reply and press Enter. The contribution
+   **Insert below**, and **Delete** in a separate row below the text, keeping its
+   reading width unchanged. Reply and press Enter. The contribution
    appears beneath that paragraph in both windows. Insert a paragraph above it
    elsewhere; the reply remains attached to its block. Delete the anchor:
    it becomes a tombstone and keeps the reply. Restore brings it back.
@@ -98,10 +99,20 @@ prefix the build command with `CCACHE_DIR=/tmp/wave-ccache`.
    `bob@beta.localhost` via the participant strip's add chip. Bob should receive
    the same conversation and its history through his own provider.
 
+The repaired hover controls preserve the paragraph's width. This native
+capture follows real Alice/Bob edits and three Carol deletion gestures:
+
+![Hover actions below the paragraph after the three-client gesture test](images/document-actions.png)
+
 The supervisor stops providers and clients together. A dedicated interactive
 network-interruption control is not included in this kit; offline/reconnect
 behavior is exercised by `tst_offline_window` and the interruption cases in
 `tst_socket`. Closing a window is not proof of offline editing.
+
+After rebuilding a running demo, stop its old clients with Ctrl-C in the
+launching terminal and run the launcher again to load the new binaries. This
+preserves accepted conversations. Stop the demo before running federation
+CTest targets, which also use the local S2S port `::1:5269`.
 
 ## Stop, restart, reset, verify
 

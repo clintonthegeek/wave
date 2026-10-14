@@ -1845,10 +1845,22 @@ void TestShell::clickingABlockOpensAnEditorOnIt()
     QVERIFY2(!window->conversationPane()->editingBlock().has_value(),
              "an editor is open before anything was clicked");
 
-    window->conversationPane()->beginEditing(BlockId{QStringLiteral("00000001-4000-4000-8000-000000000000")});
+    window->resize(1100, 700);
+    window->show();
+    auto *body = window->conversationPane()->body();
+    const auto labels = body->findChildren<QLabel *>(QStringLiteral("blockBody"));
+    QVERIFY2(labels.size() == 2, "the two paragraphs must have text labels to click");
+    QTest::mouseClick(labels.at(1), Qt::LeftButton);
 
     QVERIFY2(window->conversationPane()->editingBlock().has_value(),
-             "clicking a block did not open an editor; §4.6 has no other way to start an edit");
+             "clicking paragraph text must open its editor through the actual mouse handler");
+    auto *editor = body->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
+    QVERIFY2(editor && editor->isVisible() && editor->height() >= editor->fontMetrics().lineSpacing(),
+             "the editor must be visibly tall enough to type into");
+    QTest::keyClicks(editor, QStringLiteral("edited via the real text label"));
+    QCOMPARE(editor->toPlainText(), QStringLiteral("edited via the real text label"));
+    QTest::keyClick(editor, Qt::Key_Escape);
+    QVERIFY2(!body->editingBlock(), "Escape must close the real clicked editor");
 }
 
 void TestShell::localEditorPublishesAndWithdrawsAProvisionalDraft()
@@ -3000,7 +3012,18 @@ void TestShell::rowChromeStaysHiddenUntilTheRowIsRevealed()
     QVERIFY2(body->deleteButtonFor(block)->isHidden(),
              "Delete is visible on a row nobody is pointing at");
 
-    body->revealChrome(block);
+    auto *label = body->findChild<QLabel *>(QStringLiteral("blockBody"));
+    QVERIFY2(label, "the paragraph must have a rendered text label");
+    QCoreApplication::processEvents();
+    const int readingWidth = label->width();
+    QTest::mouseMove(label, label->rect().center());
+    QTRY_VERIFY2_WITH_TIMEOUT(body->replyButtonFor(block)->isVisible(),
+                             "a real mouse hover must reveal the paragraph actions", 3000);
+    QCoreApplication::processEvents();
+    QCOMPARE(label->width(), readingWidth);
+    QVERIFY2(body->replyButtonFor(block)->mapTo(body, QPoint()).y()
+                 >= label->mapTo(body, QPoint()).y() + label->height(),
+             "hover actions must sit below the text instead of squeezing its width");
 
     QVERIFY2(body->replyButtonFor(block)->isVisible()
                  && body->insertButtonFor(block)->isVisible()
