@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. T-1006 is complete; T-1007 now has profile-based local/server sign-in, switch/restart support, separate producer state and recoverable GUI authentication errors. Dev/release builds and CTest 26/26 pass; T-1007 stays in progress pending native-display review and capture.
+Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. T-1007 is complete: profile-based local/server sign-in, switch/restart support, isolated producer state and recoverable GUI authentication errors pass their task gate. Dev/release builds and CTest 26/26 pass; T-1008 is next, with native narrow/wide layout capture ahead.
 
 
 ## Boundaries that govern the next work

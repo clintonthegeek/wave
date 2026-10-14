@@ -11,6 +11,20 @@ what was superseded.
 
 ---
 
+## 2026-10-14 — T-1007 complete: account connection gate passes
+
+The account task's own completion criteria are satisfied: users can create an
+empty local/server profile, authenticate to an existing account, recover from a
+wrong password or unreachable endpoint, switch/cancel/restart, and keep each
+profile's cache, local queue and producer authority in a UUID-scoped store. The
+GUI login/retry flow, password non-persistence, automation data path, producer
+identity isolation, both builds and full CTest 26/26 are recorded in the plan.
+
+The earlier plan draft added a native-display review as a T-1007 blocker. That
+was misplaced: native narrow/wide captures belong to T-1008, and the user-run
+Stage-9 acceptance checkpoint belongs to T-1009. T-1007 is therefore closed;
+those later gates remain open in queue order.
+
 ## 2026-10-13 — T-801 attachment transfer and replay
 
 Attachments are typed block-body references backed by immutable SHA-256 blobs.

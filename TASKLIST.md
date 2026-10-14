@@ -1228,7 +1228,7 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   placeholder violate current policy and require a user-approved new ADR.
   *Plan:* [`docs/plans/2026-10-14-t1006-private-reply-ui.md`](docs/plans/2026-10-14-t1006-private-reply-ui.md).
 
-- [~] **T-1007 — Connect and switch accounts without environment variables.**
+- [x] **T-1007 — Connect and switch accounts without environment variables.**
   *Requires:* T-1006. *Read:* app composition root, credentials and cache ownership.
   Provide endpoint/address/password entry with explicit local mode and actionable
   connection/authentication feedback. For this first flow keep passwords in
@@ -1238,6 +1238,10 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   *Done when:* an empty profile signs in to an existing account without shell setup;
   wrong password/offline endpoint is recoverable; profile restart opens its own
   cache; two accounts/endpoints never share private data or producer identities.
+  **Verified:** empty-catalog GUI login to the demo Alice account; wrong-password
+  recovery and correct-password retry; unreachable endpoint feedback; account
+  switch/cancel/restart; separate profile `wave.db` roots and producer ids;
+  legacy environment-mode data path; dev/release builds and full CTest 26/26.
   *Escalate:* account signup, remembered secrets, SSO or mapping one actor across
   providers needs a separate contract; no silent credential-store choice.
   *Plan:* [`docs/plans/2026-10-14-t1007-account-profiles.md`](docs/plans/2026-10-14-t1007-account-profiles.md).

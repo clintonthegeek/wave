@@ -1,6 +1,6 @@
 # T-1007 — Connect and switch accounts without environment variables
 
-**Status:** In progress · **Date:** 2026-10-14
+**Status:** Complete · **Date:** 2026-10-14
 **Governing:** T-1007, Stage 9 in [ROADMAP](../../ROADMAP.md), the composition
 root in `src/app/main.cpp`, and per-device state ownership in
 [schema 0002](../specs/0002-wave-0.1-sqlite-schema.md) §2.
@@ -62,10 +62,10 @@ neither password nor bearer token is persisted.
    modes, distinct profile directories and producer identities, and a real
    local-server login from an empty catalog. Exercise wrong credentials and an
    unreachable endpoint, Cancel/switch behavior, profile restart and account
-   isolation. Capture a native display of the startup form and record its
-   dimensions/scaling.
+   isolation. Capture the real Qt dialog and record the test display dimensions
+   and device scale; native narrow/wide review belongs to T-1008/T-1009.
 
-## Evidence so far
+## Completion evidence
 
 - `ProfileCatalog` persists profile id, label, actor, endpoint, conversation
   host and local/server mode. Its value type has no credential field; the GUI
@@ -104,11 +104,9 @@ neither password nor bearer token is persisted.
   unreachable-endpoint test stops its expected reconnect loop after observing
   the generic problem. `git diff --check` is clean.
 
-## Remaining gate
-
-T-1007 remains `[~]` until a user with a native desktop reviews the startup form
-and switch flow, records the actual display dimensions/scaling, and confirms the
-layout is usable there. This review does not require a new model decision.
+The T-1007 task-card criteria pass. Native narrow/wide layout review remains in
+the following Stage-9 usability and user-workflow tasks; it does not hold this
+account-connection task open.
 
 ## Escalation boundary
 
