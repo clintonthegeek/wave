@@ -1482,12 +1482,17 @@ boundaries.
   of 10 MiB each. Body size is provisionally 128 bytes, matching the probe
   preset. They are unsure of latency/restore acceptance limits, so none are
   invented. The local probe estimates 19,408,969,728 bytes including its safety
-  reserve versus 15,829,893,120 bytes free; it safely refuses before writing.
-  The WSS probe caps history at 50,000 conversation-event/user units and blobs
-  at 512 MiB total; extra users are membership records, not authenticated
-  sessions. The selected end-to-end target remains unmeasured and T-1105 stays
-  open pending adequate scratch storage, a WSS harness for 25 authenticated
-  clients, and accepted performance limits. Reproducible local-store/shell and
+  reserve versus 15,534,854,144 bytes free at the latest local preflight; it
+  refuses before writing.
+  The WSS runner now supports 25 separately authenticated sessions and the
+  selected input bounds. A 25-session smoke test verifies history and all-peer
+  live fanout at a small shape. The exact WSS target preflight estimates
+  19,287,515,136 bytes including reserve versus 15,534,747,648 bytes free, and
+  stops before creating run state; the local probe's estimate is
+  19,408,969,728 bytes. The selected full-scale target remains unmeasured and
+  T-1105 stays open pending adequate scratch storage and accepted performance
+  limits.
+  Reproducible local-store/shell and
   authenticated loopback-WSS probes are available under `src/tools/` and
   `scripts/t1105-network.py`; raw Release runs and their limits are in
   [`docs/capacity/T-1105-baseline.md`](docs/capacity/T-1105-baseline.md).
@@ -1496,9 +1501,10 @@ boundaries.
   copies and the comparator lookups without changing total order. Two
   uninstrumented local runs show append timings overlapping the previous range;
   two matched WSS runs verify all 72 seeded plus 20 live events, with small
-  loopback latency samples that do not establish a capacity promise. Dev/Release
-  builds and full CTest pass 27/27. Pilot scale is selected, but acceptable
-  limits remain undecided and this host cannot exercise the selected scale.
+  loopback latency samples that do not establish a capacity promise. The new
+  25-session smoke check passed; Dev/Release builds and full CTest pass 27/27.
+  Pilot scale is selected, but acceptable limits remain undecided and this host
+  cannot exercise the selected scale.
 
 - [ ] **T-1106 — Run a fresh-operator pilot and restore gate.**
   *Requires:* T-1100–T-1105. Prepare the exact installation/backup/restore script and

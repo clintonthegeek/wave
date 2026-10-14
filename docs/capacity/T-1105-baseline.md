@@ -74,11 +74,36 @@ RSS were 36.0 MiB and 100.1 MiB.
 
 These are synthetic observations on one host. The provider was warm, the peer
 history cache was empty, and the two clients shared one process. The local
-transport timings do not represent WSS. The WSS run is not a remote-network,
-independent-user, outage/restore or fresh-operator test. The profiler runs use
-gprof instrumentation and are not latency runs. The 5-member shape
-has only two authenticated users. These numbers do not establish a support
-promise.
+transport timings do not represent WSS. These WSS runs are not a remote-network,
+outage/restore or fresh-operator test. The profiler runs use gprof
+instrumentation and are not latency runs. The earlier 5-member shape
+authenticated only two users. These numbers do not establish a support promise.
+
+## Twenty-five authenticated-session smoke check
+
+After extending the runner to provision and authenticate every requested user,
+a small Release loopback run used 25 sessions, 2 conversations, 3 text events
+per conversation, 25 members per conversation and no attachments. It verified
+all 76 seeded canonical events, including the 20 edits; Bob received both
+complete histories, and the other 23 peers caught up on the first
+conversation. All 24 receiving clients got every one of 20 live updates. Session
+setup took 6.05 s; edit acceptance p50/p95 were 19.2/25.4 ms and all-peer live
+fanout p50/p95 were 19.8/39.6 ms. The client process peaked at 37.7 MiB RSS;
+the server at 103.5 MiB. Raw evidence is
+[`t1105-wss-25-session-smoke.json`](t1105-wss-25-session-smoke.json).
+
+Reproduce this small smoke shape with:
+
+```bash
+scripts/t1105-network.py --build-dir build-release --users 25 \
+  --conversations 2 --events 3 --body-bytes 128 --attachments 0 \
+  --attachment-bytes 0
+```
+
+This proves the harness and service can exercise 25 real authenticated accounts
+and verifies small-shape fanout. It does not establish throughput or a capacity
+promise for the selected 1,000-conversation million-event workload, and all
+clients still share one process on loopback TLS.
 
 ## Selected pilot target and current gate
 
@@ -89,16 +114,31 @@ preset. The user is unsure of acceptable p95 edit, live-update and catch-up
 latencies and maximum restore time, so this report sets no thresholds.
 
 The local probe estimates 19,408,969,728 bytes for this workload with its
-safety reserve. The workspace volume had 15,829,893,120 bytes free. The exact
-local command in offscreen mode exited 2 at its preflight check before writing
-workload data. `/tmp` is a nearly full tmpfs, and no alternate volume is
-available. The WSS probe also rejects this shape: its limits are 50,000
-history/user units and 512 MiB of attachment payload. Its `--users` option adds
-membership records; it does not create authenticated client sessions beyond
-Alice and Bob. The selected target is therefore unmeasured and no support
-envelope is claimed. Run it on a volume with adequate free space after extending
-the WSS harness to exercise 25 authenticated sessions, then compare results
-with user-approved limits.
+safety reserve. The exact offscreen command exits 2 before writing and reports
+that only 15,534,854,144 bytes are available. At the earlier target-selection
+check, 15,829,893,120 bytes were free. `/tmp` is a nearly full tmpfs, and no
+alternate volume is available. The expanded WSS probe accepts the selected
+dimensions and estimates 19,287,515,136 bytes including reserve. Its exact
+command exits at preflight: it needs 19,287,515,136 bytes and only
+15,534,747,648 bytes are available. It stops before creating a disposable run
+directory. The chosen full-scale target remains unmeasured. Run it on a volume
+with adequate free space, then compare results with user-approved limits; until
+then, these smoke measurements do not establish support.
+
+The exact preflight commands were:
+
+```bash
+QT_QPA_PLATFORM=offscreen build-release/bin/t1105-capacity \
+  --conversations 1000 --events 1000 --body-bytes 128 --users 25 \
+  --attachments 1000 --attachment-bytes 10485760
+
+scripts/t1105-network.py --build-dir build-release --users 25 \
+  --conversations 1000 --events 1000 --body-bytes 128 \
+  --attachments 1000 --attachment-bytes 10485760
+```
+
+The local command refuses before creating data; the WSS runner reports required
+and available bytes before creating its run directory.
 
 Reproduce after building both presets with `-j 10`:
 

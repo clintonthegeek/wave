@@ -223,8 +223,14 @@ int main(int argc, char **argv)
     const qint64 requestedTextBytes = conversations * eventsPerConversation * bodyBytes;
     const qint64 estimate = requestedBlobBytes + requestedTextBytes * 3
         + generatedEvents * 8192 + 128LL * 1024 * 1024;
-    if (!storage.isValid() || estimate > storage.bytesAvailable()) {
-        printFailure(QStringLiteral("estimated workload plus safety reserve exceeds available disk space"));
+    if (!storage.isValid()) {
+        printFailure(QStringLiteral("cannot determine available disk space for the workload"));
+        return 2;
+    }
+    if (estimate > storage.bytesAvailable()) {
+        printFailure(QStringLiteral("estimated workload needs %1 bytes; only %2 bytes are available")
+                         .arg(estimate)
+                         .arg(storage.bytesAvailable()));
         return 2;
     }
 

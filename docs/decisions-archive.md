@@ -3946,3 +3946,31 @@ MiB attachment bounds are also below target, and its additional participants
 are not authenticated sessions. We preserve the target unchanged and keep
 T-1105 open until the full workload can be run with 25 authenticated clients
 on adequate scratch storage and the user supplies acceptable limits.
+
+## 2026-10-14 — T-1105: make the WSS probe authenticate all pilot users
+
+The selected workload names 25 users, so counting extra participant records as
+users would not exercise the requested service shape. The WSS runner now
+provisions a disposable account and independent authenticated session for each
+user, makes all of them members of each generated conversation, verifies full
+history catch-up for Bob and first-conversation catch-up for each additional
+peer, then checks that all 24 peers receive every live update. A 25-session
+smoke run passed and is retained as raw JSON. It demonstrates the test harness
+and small-shape fanout only; it does not substitute for the selected workload.
+
+The runner now accepts the selected WSS dimensions but its exact preflight
+needs 19,287,515,136 bytes, with 15,615,508,480 available, so it exits before
+creating temporary data. The local probe also refuses its larger estimate.
+Keep T-1105 open until the full run can execute on adequate scratch storage and
+the user chooses latency and restore thresholds. The earlier note's statement
+that the WSS harness lacked 25 authenticated clients is superseded by this
+implementation and smoke evidence.
+
+## 2026-10-14 — T-1105: make capacity preflight failures actionable
+
+The local and WSS workload estimators now report required and available bytes
+before creating benchmark state. This turns the selected pilot's storage
+constraint into a reproducible, non-destructive gate rather than an opaque
+refusal. The local Release probe reported 19,408,969,728 required and
+15,584,526,336 available; the WSS script reported 19,287,515,136 required and
+the same available space. Both stop before writing the generated workload.

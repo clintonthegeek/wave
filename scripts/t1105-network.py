@@ -172,8 +172,10 @@ def main():
     estimated = (options.conversations * options.events * options.body_bytes
                  + generated_events * 8192
                  + options.attachments * options.attachment_bytes + 256 * 1024 * 1024)
-    if shutil.disk_usage(parent).free < estimated:
-        raise RuntimeError("estimated workload plus 256 MiB reserve exceeds available space")
+    available = shutil.disk_usage(parent).free
+    if available < estimated:
+        raise RuntimeError(f"estimated workload plus 256 MiB reserve needs {estimated} bytes; "
+                           f"only {available} bytes are available")
 
     run_root = Path(tempfile.mkdtemp(prefix="wave-t1105-network-", dir=parent))
     run_root.chmod(0o700)

@@ -1,0 +1,95 @@
+{
+  "build_id": "0.1.0+5ef8ef77c09b05c52163c7099275dfe70ad9f047",
+  "compiler": "GNU-16.2.1",
+  "correctness": {
+    "authenticated_peer_count": 24,
+    "live_samples_received_by_every_peer": 20,
+    "peer_received_at_least_all_seeded_events": true,
+    "seeded_canonical_events": 76
+  },
+  "dataset": {
+    "attachment_bytes_each": 0,
+    "attachment_bytes_total": 0,
+    "authenticated_sessions": 25,
+    "body_bytes_requested": 128,
+    "canonical_event_count_before_live_samples": 76,
+    "conversations": 2,
+    "history_page_events_received_by_peer": 76,
+    "participants_per_conversation": 25,
+    "text_events_per_conversation": 3,
+    "typed_attachments": 0
+  },
+  "environment": {
+    "cpu_model": "11th Gen Intel(R) Core(TM) i7-1185G7 @ 3.00GHz",
+    "filesystem_available_bytes_after_run": 15620001792,
+    "filesystem_total_bytes": 237744025600,
+    "os": "Linux-6.18.49-1-MANJARO-x86_64-with-glibc2.44",
+    "total_memory_kib": 15973448
+  },
+  "limitations": "Authenticated clients are separate sessions in one process; the service and data root are real separate processes. This is not a fresh-operator deployment or user-approved capacity envelope.",
+  "mode": "authenticated WSS service; independent sessions in one process",
+  "peak_rss_kib": 38512,
+  "run_data": "removed at exit",
+  "server": {
+    "build_identity": {
+      "application": "wave-server",
+      "build_id": "0.1.0+5ef8ef77c09b05c52163c7099275dfe70ad9f047",
+      "dirty": false,
+      "schemas": {
+        "document-producers/local.db": 7,
+        "server.db": 2,
+        "wave.db": 2
+      },
+      "source_commit": "5ef8ef77c09b05c52163c7099275dfe70ad9f047",
+      "version": "0.1.0"
+    },
+    "canonical_event_count_after_live_samples": 96,
+    "data_bytes_after_run": 5102088,
+    "peak_rss_kib": 105620
+  },
+  "timings": {
+    "additional_users_first_conversation_catchup_total_us": 86390,
+    "additional_users_first_conversation_events_received": 1104,
+    "attachment_reference_append_us": {
+      "count": 0
+    },
+    "attachment_upload_us": {
+      "count": 0
+    },
+    "authenticated_sessions_connect_ms": 6049,
+    "authenticated_sessions_connected": 25,
+    "cold_peer_catchup_us": 6007,
+    "cold_peer_events_per_second": 12651,
+    "contribution_append_us": {
+      "count": 6,
+      "max_us": 15564,
+      "p50_us": 13707,
+      "p95_us": 15564
+    },
+    "conversation_create_ack_us": {
+      "count": 2,
+      "max_us": 15964,
+      "p50_us": 14370,
+      "p95_us": 15964
+    },
+    "edit_service_acceptance_us": {
+      "count": 20,
+      "max_us": 43538,
+      "p50_us": 21491,
+      "p95_us": 24369
+    },
+    "membership_add_ack_us": {
+      "count": 48,
+      "max_us": 26127,
+      "p50_us": 14312,
+      "p95_us": 20268
+    },
+    "peer_live_update_us": {
+      "count": 20,
+      "max_us": 64159,
+      "p50_us": 19774,
+      "p95_us": 39611
+    },
+    "seed_total_ms": 1278
+  }
+}
