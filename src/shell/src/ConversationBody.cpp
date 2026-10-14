@@ -389,10 +389,15 @@ void ConversationBody::relayoutRows()
         }
         if (row == m_editorRow && m_editor) {
             const int lines = std::max(1, static_cast<int>(m_editor->document()->size().height()));
-            content = std::max(content, lines * m_editor->fontMetrics().lineSpacing()
+            const int editorHeight = std::max(m_editor->minimumHeight(),
+                lines * m_editor->fontMetrics().lineSpacing()
                 + static_cast<int>(2 * m_editor->document()->documentMargin())
                 + 2 * m_editor->frameWidth() + 6);
-            m_editor->setFixedHeight(content);
+            m_editor->setFixedHeight(editorHeight);
+            const int statusHeight = m_editorStatus ? m_editorStatus->sizeHint().height() : 0;
+            content = std::max(content, editorHeight + statusHeight
+                + (m_editorContainer && m_editorContainer->layout()
+                       ? m_editorContainer->layout()->spacing() : 0));
         }
         row->setFixedHeight(content + topMargin + bottomMargin);
     }
@@ -1000,9 +1005,19 @@ bool ConversationBody::startEditing(const BlockId &block)
     // The editor takes the label's place in the row's own layout, so the block does not
     // move and its indent is unchanged. Not a dialog: a dialog would be a message
     // editor, and the point of editing a document is that you do not leave it.
-    m_editor = new QPlainTextEdit(row);
+    m_editorContainer = new QWidget(row);
+    m_editorContainer->setObjectName(QStringLiteral("blockEditorContainer"));
+    auto *editorLayout = new QVBoxLayout(m_editorContainer);
+    editorLayout->setContentsMargins(0, 0, 0, 0);
+    editorLayout->setSpacing(2);
+
+    m_editor = new QPlainTextEdit(m_editorContainer);
     m_editor->setObjectName(QStringLiteral("blockEditor"));
     m_editor->setPlainText(entry->body);
+    m_editor->setPlaceholderText(i18n("Edit this paragraph. Enter saves, Shift+Enter adds a line."));
+    m_editor->setToolTip(i18n("Changes save after a short pause or when you leave the editor. "
+                              "Enter saves now; Shift+Enter adds a line. Escape discards only "
+                              "text not already sent for saving."));
     // Wrapped and scrollable, because a block whose text grows must grow with it. The
     // row's height is measured in `relayoutRows`, so the block reflows instead of
     // clipping — the same fix the read-only body needed.
@@ -1010,6 +1025,13 @@ bool ConversationBody::startEditing(const BlockId &block)
     m_editor->setMinimumHeight(2 * m_editor->fontMetrics().lineSpacing()
                               + 2 * m_editor->frameWidth() + 8);
     m_editor->installEventFilter(this);
+
+    m_editorStatus = new QLabel(i18n("Saved. Edit the text; unsent changes are saved after a pause."),
+                                m_editorContainer);
+    m_editorStatus->setObjectName(QStringLiteral("blockEditorStatus"));
+    m_editorStatus->setWordWrap(true);
+    editorLayout->addWidget(m_editor);
+    editorLayout->addWidget(m_editorStatus);
 
     auto *rowLayout = qobject_cast<QHBoxLayout *>(row->layout());
     if (!rowLayout) {
@@ -1021,8 +1043,8 @@ bool ConversationBody::startEditing(const BlockId &block)
     const int index = rowLayout->indexOf(label);
     rowLayout->removeWidget(label);
     label->hide();
-    rowLayout->insertWidget(index, m_editor);
-    m_editor->show();
+    rowLayout->insertWidget(index, m_editorContainer);
+    m_editorContainer->show();
     m_editor->setFocus();
     m_editor->selectAll();
 
@@ -1057,15 +1079,17 @@ void ConversationBody::cancelEditing()
     if (m_editorRow && m_editorReplaced) {
         auto *rowLayout = qobject_cast<QHBoxLayout *>(m_editorRow->layout());
         if (rowLayout) {
-            const int index = rowLayout->indexOf(m_editor);
-            rowLayout->removeWidget(m_editor);
+            const int index = rowLayout->indexOf(m_editorContainer);
+            rowLayout->removeWidget(m_editorContainer);
             rowLayout->insertWidget(index < 0 ? rowLayout->count() : index, m_editorReplaced);
             m_editorReplaced->show();
         }
     }
 
-    delete m_editor;
+    delete m_editorContainer;
     m_editor = nullptr;
+    m_editorContainer = nullptr;
+    m_editorStatus = nullptr;
     m_editorRow = nullptr;
     m_editorReplaced = nullptr;
     m_editing.reset();
@@ -1232,6 +1256,17 @@ void ConversationBody::cancelInserting()
 QString ConversationBody::editingText() const
 {
     return m_editor ? m_editor->toPlainText() : QString();
+}
+
+void ConversationBody::setEditingStatus(const QString &text)
+{
+    if (m_editorStatus)
+        m_editorStatus->setText(text);
+}
+
+QString ConversationBody::editingStatusText() const
+{
+    return m_editorStatus ? m_editorStatus->text() : QString();
 }
 
 bool ConversationBody::eventFilter(QObject *watched, QEvent *event)

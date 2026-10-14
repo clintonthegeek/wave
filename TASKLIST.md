@@ -1149,7 +1149,7 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   `docs/images/typed-content-edit-guard.png`; dev/release builds pass and
   socket-enabled full CTest passes 25/25.
 
-- [ ] **T-1003 — Make save, pending and cancel behavior explicit.**
+- [x] **T-1003 — Make save, pending and cancel behavior explicit.**
   *Requires:* T-1002. *Read:* ADRs 0016–0017 and current pause-save behavior.
   Describe existing save states and implement accurate feedback for unsent,
   durably queued, accepted, retryable and rejected work. Explain Enter,
@@ -1159,6 +1159,15 @@ evidence and escalation requirements. Dependencies are mandatory, not suggestion
   durable. Document that Escape cannot undo an already accepted edit.
   *Escalate:* changing autosave timing semantics or introducing accepted-operation
   undo belongs to T-1302, not this task.
+  *Plan:* [`docs/plans/2026-10-14-t1003-save-state-feedback.md`](docs/plans/2026-10-14-t1003-save-state-feedback.md).
+  *Evidence:* ADR 0029 adds a payload-free, batch-correlated durability signal
+  after local queue commit. Editors explain pause/blur autosave, Enter,
+  Shift+Enter and Escape; visible states distinguish unsaved, locally durable,
+  accepted and rejected edits while connectivity remains in the window footer.
+  Rejection restores text in its editor and Escape explains already-submitted
+  work can still complete. Offline-to-online two-window captures are in
+  `docs/images/t1003-queued-save.png` and `docs/images/t1003-accepted-save.png`.
+  Dev/release builds pass; full socket-enabled CTest passes 25/25.
 
 - [ ] **T-1004 — Complete attachment upload and download in the GUI.**
   *Requires:* T-1003. *Read:* ADR 0021, spec 0005 §3, T-801.

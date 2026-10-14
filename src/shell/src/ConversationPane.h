@@ -337,6 +337,7 @@ private:
         Revision expected;
         QString body;
     };
+    QString m_autoSaveBatchId;
     QTimer m_pauseTimer;
     std::optional<AutoSave> m_autoSave;
     std::optional<Revision> m_waitingForAcceptedRevision;
@@ -488,6 +489,7 @@ private:
         BlockId block;
         Revision expected;
         QString body;
+        QString batchId;
     };
     QHash<QString, PendingEdit> m_pendingEdits;
 

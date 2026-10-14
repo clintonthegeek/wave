@@ -209,6 +209,12 @@ Q_SIGNALS:
     /// content; readers use it to refresh pending-work status.
     void pendingWorkChanged();
 
+    /// This exact batch crossed the local durable-queue commit boundary.
+    /// Local-only progress; contains no operation payload and is never a host
+    /// acceptance signal. Direct transports without a durable queue do not emit it.
+    void batchDurablyQueued(const Wave::ConversationId &conversation,
+                            const QString &batchId);
+
     /// The durable queue committed a user-edited recovery replacement and is
     /// about to send it. The shell may now render its optimistic contribution.
     void recoveryReplacementStored(const Wave::OperationBatch &replacement);

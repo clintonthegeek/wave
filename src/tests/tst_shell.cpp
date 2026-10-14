@@ -2229,10 +2229,17 @@ void TestShell::clickingABlockOpensAnEditorOnIt()
     auto *editor = body->findChild<QPlainTextEdit *>(QStringLiteral("blockEditor"));
     QVERIFY2(editor && editor->isVisible() && editor->height() >= editor->fontMetrics().lineSpacing(),
              "the editor must be visibly tall enough to type into");
+    QVERIFY2(editor->toolTip().contains(QStringLiteral("Shift+Enter"))
+                 && editor->toolTip().contains(QStringLiteral("Escape")),
+             "the edit gesture help must explain commit, line break and cancel at the point of use");
+    QVERIFY2(body->editingStatusText().contains(QStringLiteral("pause")),
+             "the editor must explain its pause-save behavior before the user types");
     QTest::keyClicks(editor, QStringLiteral("edited via the real text label"));
     QCOMPARE(editor->toPlainText(), QStringLiteral("edited via the real text label"));
     QTest::keyClick(editor, Qt::Key_Escape);
     QVERIFY2(!body->editingBlock(), "Escape must close the real clicked editor");
+    QVERIFY2(window->conversationPane()->composer()->statusText().contains(QStringLiteral("discarded")),
+             "Escape must explain that only unsent text was discarded");
 }
 
 void TestShell::refusingTypedBodyEditRetainsDraftAndOriginalContent()
@@ -2639,7 +2646,12 @@ void TestShell::aPauseCommitsOnceAndEnterDoesNotDuplicateIt()
     auto *editor = window->conversationPane()->body()->findChild<QPlainTextEdit *>(
         QStringLiteral("blockEditor"));
     QVERIFY2(editor != nullptr, "the pause test did not open a real block editor");
+    QVERIFY2(editor->toolTip().contains(QStringLiteral("Escape"))
+                 && editor->toolTip().contains(QStringLiteral("Shift+Enter")),
+             "the editing surface must document all three keyboard choices");
     QTest::keyClicks(editor, QStringLiteral("after"));
+    QVERIFY2(window->conversationPane()->body()->editingStatusText().contains(QStringLiteral("Not saved yet")),
+             "typing must show an unsaved state before autosave begins");
     QVERIFY2(shell.transport.submittedBatches.isEmpty(),
              "the pause editor committed before its idle interval elapsed");
     QTRY_VERIFY_WITH_TIMEOUT(shell.transport.submittedBatches.size() == 1, 2500);
@@ -2647,6 +2659,7 @@ void TestShell::aPauseCommitsOnceAndEnterDoesNotDuplicateIt()
     QVERIFY2(edit != nullptr && edit->body == QStringLiteral("after"),
              "the pause did not submit one ordinary ReplaceBody with the latest text");
     QCOMPARE(edit->expectedRevision, FirstRevision);
+    QCOMPARE(window->conversationPane()->body()->editingStatusText(), QStringLiteral("Saved to the wave."));
     QVERIFY2(window->conversationPane()->editingBlock() == block,
              "an accepted pause closed the editor while the user was still typing");
 
@@ -3252,10 +3265,13 @@ void TestShell::aRejectedEditLeavesThePaneShowingWhatTheHostHolds()
     QVERIFY2(window->conversationPane()->displayedBody(block) == QStringLiteral("what the host holds"),
              qPrintable(QStringLiteral("after a refused edit the pane shows '%1'")
                             .arg(window->conversationPane()->displayedBody(block))));
-    QVERIFY2(!window->conversationPane()->editingBlock().has_value(),
-             "a rejection that is not a stale revision reopened the editor");
+    QVERIFY2(window->conversationPane()->editingBlock() == block,
+             "a rejection must restore its draft in the original editor");
+    QCOMPARE(window->conversationPane()->body()->editingText(), QStringLiteral("what I hoped for"));
     QVERIFY2(!window->conversationPane()->composer()->errorText().isEmpty(),
              "a rejected edit was dropped without being reported");
+    QVERIFY2(window->conversationPane()->composer()->statusText().contains(QStringLiteral("Not saved")),
+             "a rejected edit must say it was not saved while retaining the draft");
 }
 
 // ---------------------------------------------------------------------------

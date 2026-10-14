@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. T-1002 is complete: [ADR 0028](adr/0028-typed-body-text-replacement-safety.md) blocks destructive plain-text fallback for typed bodies, and local snapshots preserve typed nodes. Real-window refusal/draft recovery, format-preserving concurrent edits, dev/release builds and socket-enabled CTest 25/25 pass; T-1003 is next.
+Stages 0–8 passed; T-911 adopts Stages 9–12 for everyday workflows, a supported pilot, operational federation and user-led decisions. T-1003 is complete: [ADR 0029](adr/0029-batch-durability-progress-signal.md) distinguishes local durable queueing from host acceptance, and editors now explain save, pending and cancel states. Offline-to-accepted real-window evidence, dev/release builds and socket-enabled CTest 25/25 pass; T-1004 is next.
 
 
 ## Boundaries that govern the next work

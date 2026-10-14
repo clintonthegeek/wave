@@ -105,6 +105,9 @@ public:
 
     /// Shows `text` as an inline failure, or clears it with nothing.
     void reportError(const QString &text);
+    /// Shows save progress separately from connection state and final errors.
+    void reportStatus(const QString &text);
+    QString statusText() const;
 
     /// Whether the view on screen is the conversation's head. The pane drives this from the
     /// same `m_atHead` it hands the playback bar and the body, so all three agree by
@@ -158,6 +161,7 @@ private:
     QPlainTextEdit *m_input = nullptr;
     QPushButton *m_send = nullptr;
     QLabel *m_error = nullptr;
+    QLabel *m_status = nullptr;
 };
 
 } // namespace Wave

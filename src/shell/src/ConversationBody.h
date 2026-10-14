@@ -209,6 +209,8 @@ public:
     /// The text currently in the editor, for a caller that needs it before the edit
     /// resolves. Empty when nothing is being edited.
     QString editingText() const;
+    void setEditingStatus(const QString &text);
+    QString editingStatusText() const;
     int editingCursor() const;
     void setEditingCursor(int cursor);
 
@@ -338,6 +340,8 @@ private:
     /// The live editor, or nothing. Held so `cancelEditing` and the commit path do not
     /// have to search for it, and so exactly one block can be in edit mode.
     QPlainTextEdit *m_editor = nullptr;
+    QWidget *m_editorContainer = nullptr;
+    QLabel *m_editorStatus = nullptr;
     QWidget *m_editorRow = nullptr;
     QLabel *m_editorReplaced = nullptr;
     std::optional<BlockId> m_editing;

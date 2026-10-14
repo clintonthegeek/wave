@@ -50,6 +50,11 @@ ConversationWriter::ConversationWriter(WaveTransport *transport, QObject *parent
     // nothing now.
     if (m_transport) {
         connect(m_transport, &WaveTransport::batchResolved, this, &ConversationWriter::onBatchResolved);
+        connect(m_transport, &WaveTransport::batchDurablyQueued, this,
+                [this](const ConversationId &conversation, const QString &batchId) {
+                    if (m_pending.contains(batchId))
+                        Q_EMIT batchDurablyQueued(conversation, batchId);
+                });
         connect(m_transport, &WaveTransport::recoveryReplacementStored, this,
                 [this](const OperationBatch &replacement) {
                     if (m_pending.contains(replacement.batchId))
@@ -210,8 +215,15 @@ ConversationWriter::Submission ConversationWriter::submitOne(const ConversationI
                      Awaiting{conversation, batch.batchId,
                               edit ? std::optional<BlockId>(edit->block)
                                    : delta ? std::optional<BlockId>(delta->block) : std::nullopt});
+    const std::optional<BlockId> bodyEditBlock = edit
+        ? std::optional<BlockId>(edit->block)
+        : delta ? std::optional<BlockId>(delta->block) : std::nullopt;
+
     if (optimisticContribution)
         Q_EMIT optimisticBatchStarted(conversation, batch.batchId, optimisticReply);
+
+    if (bodyEditBlock)
+        Q_EMIT bodyEditBatchSubmitted(conversation, *bodyEditBlock, batch.batchId);
 
     ++m_inFlight;
     if (recoverySourceBatchId.isEmpty()) {

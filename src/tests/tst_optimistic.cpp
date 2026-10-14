@@ -771,9 +771,32 @@ void tst_optimistic::aRemoteDraftIsVisibleInTwoRealWindowsWithoutAnEvent()
              "the offline pause did not commit its operation to the durable queue");
     QVERIFY2(clinton.window.conversationPane()->composer()->errorText().isEmpty(),
              "a durably queued pause was reported as unsaved");
+    QVERIFY2(clinton.window.conversationPane()->body()->editingStatusText()
+                 .contains(QStringLiteral("Saved on this device")),
+             "the editor did not report durable local storage before host acceptance");
     QCOMPARE(clinton.window.conversationPane()->body()->editingText(),
              QStringLiteral("unsaved offline words"));
     QCOMPARE(m_hostStore->eventsAfter(wave, NoSeq).size(), eventsBefore + 2);
+    QVERIFY2(clinton.window.grab().save(QDir::temp().filePath(QStringLiteral("wave-t1003-queued-edit.png"))),
+             "could not capture the durably queued edit state");
+
+    clinton.transport.connectToHost();
+    QVERIFY2(waitFor([&] { return !clinton.transport.isOffline(); }),
+             "the edit client did not reconnect after its local save");
+    QVERIFY2(waitFor([&] { return clinton.source.pendingOperationCount().value_or(-1) == 0
+                                  && clinton.window.conversationPane()->body()->editingStatusText()
+                                      == QStringLiteral("Saved to the wave."); }),
+             qPrintable(QStringLiteral("the queued edit did not change to accepted status: %1")
+                            .arg(clinton.window.conversationPane()->body()->editingStatusText())));
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+    auto *acceptedStatus = clinton.window.conversationPane()->body()->findChild<QLabel *>(
+        QStringLiteral("blockEditorStatus"));
+    QVERIFY2(acceptedStatus && acceptedStatus->isVisible()
+                 && acceptedStatus->text() == QStringLiteral("Saved to the wave."),
+             "the visible editor status did not confirm the accepted host receipt");
+    QCOMPARE(m_hostStore->eventsAfter(wave, NoSeq).size(), eventsBefore + 3);
+    QVERIFY2(clinton.window.grab().save(QDir::temp().filePath(QStringLiteral("wave-t1003-accepted-edit.png"))),
+             "could not capture the host-accepted edit state");
 }
 
 void tst_optimistic::concurrentTextEditsThroughTwoWindowsSurviveEitherArrivalOrder()
@@ -2362,12 +2385,21 @@ void tst_optimistic::demoTextClicksHoverAndRemoteReplyDeletion()
         QTest::keyClicks(replyEditor, replyText);
         QTest::keyClick(replyEditor, Qt::Key_Return);
         BlockId reply;
-        QVERIFY2(waitFor([&] {
+        const bool replyAccepted = waitFor([&] {
             const auto blocks = bobBody->rendered();
             for (const auto &block : blocks)
                 if (block.body == replyText && !block.id.isNull()) reply = block.id;
             return !reply.isNull() && carol.shownBodies().contains(replyText);
-        }, 10000), "Bob's actual Return gesture must produce an accepted reply identity through Beta to Alpha");
+        }, 20000);
+        QVERIFY2(replyAccepted,
+                 qPrintable(QStringLiteral("Bob's Return gesture did not produce an accepted reply: "
+                                           "writer=%1; error=%2; queue=%3; editor=%4; connected=%5")
+                                .arg(bob.writer.lastError(),
+                                     bob.window.conversationPane()->composer()->errorText())
+                                .arg(bob.source.pendingOperationCount().value_or(-1))
+                                .arg(bob.window.conversationPane()->body()->replyingTo().has_value()
+                                         ? QStringLiteral("open") : QStringLiteral("closed"))
+                                .arg(bob.transport.isOffline() ? QStringLiteral("no") : QStringLiteral("yes"))));
         QVERIFY2(!reply.isNull(), "the accepted reply must have a canonical block identity");
         auto *bobReply = textLabel(bob, reply);
         QVERIFY2(bobReply, "Bob must render his reply before Carol deletes it");

@@ -64,6 +64,7 @@ void QueuedWaveTransport::submit(const OperationBatch &batch)
         Q_EMIT batchResolved(batch.conversation, batch.batchId, outcomes);
         return;
     }
+    Q_EMIT batchDurablyQueued(batch.conversation, batch.batchId);
     Q_EMIT pendingWorkChanged();
 
     // Appending to the durable queue is the local recovery boundary. While offline,

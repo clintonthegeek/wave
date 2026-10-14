@@ -3601,3 +3601,17 @@ summary fields; old disposable snapshots rebuild from canonical history.
 Evidence covers native editing, exact accepted bytes, attachments/checklists,
 formatting through both concurrent arrival orders and replay, both build
 presets, and the complete 25/25 socket-enabled CTest suite. T-1003 is next.
+
+## 2026-10-14 — T-1003: make save, pending and cancel states visible
+
+The editor must not infer durability from queue totals: multiple windows and
+submissions can change those totals concurrently. ADR 0029 therefore adds a
+payload-free, batch-correlated local signal after queue transaction commit and
+forwards it only through the writer that owns that submission. The UI can now
+distinguish unsent edits, durable local queueing, host acceptance, retry and
+rejection while the footer continues to report connectivity separately. Gesture
+guidance explains pause/blur, Enter, Shift+Enter and Escape; rejected text is
+retained, and Escape does not imply undo of an accepted or submitted batch.
+Shell and live two-window checks pass, including offline queue then reconnect;
+inspected waiting/accepted captures, both build presets and socket-enabled full
+CTest 25/25 complete T-1003. T-1004 is next.

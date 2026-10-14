@@ -401,6 +401,7 @@ void ConversationPane::setWriter(ConversationWriter *writer)
     withdrawLocalDraft();
     m_pauseTimer.stop();
     m_autoSave.reset();
+    m_autoSaveBatchId.clear();
     m_waitingForAcceptedRevision.reset();
     m_remoteDrafts.clear();
     m_body->setRemoteDrafts({});
@@ -423,6 +424,46 @@ void ConversationPane::setWriter(ConversationWriter *writer)
     // screen after a refusal nobody was told about.
     if (m_writer) {
         connect(m_writer, &ConversationWriter::batchSettled, this, &ConversationPane::onBatchSettled);
+        connect(m_writer, &ConversationWriter::bodyEditBatchSubmitted, this,
+                [this](const ConversationId &conversation, const BlockId &block,
+                       const QString &batchId) {
+                    if (m_autoSave && m_autoSave->conversation == conversation
+                        && m_autoSave->block == block)
+                        m_autoSaveBatchId = batchId;
+                    auto pendingEdit = m_pendingEdits.find(conversation.value);
+                    if (pendingEdit != m_pendingEdits.end() && pendingEdit->block == block)
+                        pendingEdit->batchId = batchId;
+                    if (m_view && m_view->id == conversation) {
+                        if (m_autoSave && m_autoSave->conversation == conversation
+                            && m_autoSave->block == block)
+                            m_body->setEditingStatus(i18n("Sending to the host; it is not saved to the wave yet."));
+                        else if (pendingEdit != m_pendingEdits.end() && pendingEdit->block == block)
+                            m_composer->reportStatus(i18n("Sending to the host; it is not saved to the wave yet."));
+                    }
+                });
+        connect(m_writer, &ConversationWriter::batchDurablyQueued, this,
+                [this](const ConversationId &conversation, const QString &batchId) {
+                    if (!m_view || m_view->id != conversation)
+                        return;
+                    if (m_autoSave && m_autoSave->conversation == conversation
+                        && m_autoSaveBatchId == batchId) {
+                        m_body->setEditingStatus(i18n("Saved on this device. Waiting to retry with the host; "
+                                                      "it is not in the shared wave yet."));
+                        return;
+                    }
+                    const auto contributions = m_pending.value(conversation.value);
+                    const auto replies = m_pendingReplies.value(conversation.value);
+                    const bool isContribution = std::any_of(
+                        contributions.cbegin(), contributions.cend(),
+                        [&batchId](const PendingContribution &item) { return item.batchId == batchId; });
+                    const bool isReply = std::any_of(
+                        replies.cbegin(), replies.cend(),
+                        [&batchId](const PendingReply &item) { return item.batchId == batchId; });
+                    const auto edit = m_pendingEdits.constFind(conversation.value);
+                    if (isContribution || isReply || (edit != m_pendingEdits.cend() && edit->batchId == batchId))
+                        m_composer->reportStatus(i18n("Saved on this device. Waiting to retry with the host; "
+                                                      "it is not in the shared wave yet."));
+                });
         connect(m_writer, &ConversationWriter::optimisticBatchStarted, this,
                 [this](const ConversationId &conversation, const QString &batchId, bool isReply) {
                     if (isReply) {
@@ -438,6 +479,8 @@ void ConversationPane::setWriter(ConversationWriter *writer)
                         if (pending != items.rend())
                             pending->batchId = batchId;
                     }
+                    if (m_view && m_view->id == conversation)
+                        m_composer->reportStatus(i18n("Sending to the host; it is not saved to the wave yet."));
                 });
         connect(m_writer, &ConversationWriter::recoveryBatchStored, this,
                 [this](const OperationBatch &batch) {
@@ -494,6 +537,9 @@ void ConversationPane::onBatchSettled(const ConversationId &conversation, const 
                 if (verdict != ConversationWriter::Submission::Applied) {
                     m_composer->restoreText(settled.body);
                     m_composer->reportError(reason);
+                    m_composer->reportStatus(i18n("Not accepted. Your paragraph is back in the composer; edit or send it again."));
+                } else {
+                    m_composer->reportStatus(i18n("Added to the wave."));
                 }
             }
             return;
@@ -518,6 +564,9 @@ void ConversationPane::onBatchSettled(const ConversationId &conversation, const 
                         m_replyingTo = settled.anchor;
                     }
                     m_composer->reportError(reason);
+                    m_composer->reportStatus(i18n("Not accepted. Your reply is back in its thread editor."));
+                } else {
+                    m_composer->reportStatus(i18n("Reply added to the wave."));
                 }
             }
             return;
@@ -536,6 +585,11 @@ void ConversationPane::onEditingChanged(const BlockId &block, const QString &bod
     if (m_editing != block || body == m_lastObservedEditorText)
         return;
     m_lastObservedEditorText = body;
+    if (body != m_lastAcceptedEditorText)
+        m_body->setEditingStatus(i18n("Not saved yet. It saves after a short pause; Enter saves now. "
+                                      "Shift+Enter adds a line. Escape discards unsent text."));
+    else
+        m_body->setEditingStatus(i18n("Saved to the wave. Enter saves and exits; Shift+Enter adds a line."));
     m_pauseTimer.start(750);
 }
 
@@ -556,6 +610,8 @@ void ConversationPane::flushPauseEdit()
     }
 
     m_autoSave = AutoSave{m_view->id, *m_editing, *m_editingRevision, body};
+    m_autoSaveBatchId.clear();
+    m_body->setEditingStatus(i18n("Sending to the host; it is not saved to the wave yet."));
     withdrawLocalDraft();
     m_writer->replaceBody(m_view->id, *m_editing, *m_editingRevision, body);
     // A missing transport or actor can reject before it emits an outcome.
@@ -577,6 +633,8 @@ void ConversationPane::onAutoEditResolved(const ConversationId &conversation, co
     if (verdict == ConversationWriter::Submission::Applied) {
         m_lastAcceptedEditorText = sent.body;
         m_waitingForAcceptedRevision = sent.expected;
+        m_autoSaveBatchId.clear();
+        m_body->setEditingStatus(i18n("Saved to the wave."));
         m_composer->reportError(QString());
         resumeAfterAcceptedRevision();
         return;
@@ -590,6 +648,11 @@ void ConversationPane::onAutoEditResolved(const ConversationId &conversation, co
         m_lastObservedEditorText = latest;
         return;
     }
+    if (verdict == ConversationWriter::Submission::Failed && !m_autoSaveBatchId.isEmpty())
+        m_body->setEditingStatus(i18n("Saved on this device. Waiting to retry with the host; "
+                                      "it is not in shared history yet."));
+    else
+        m_body->setEditingStatus(i18n("Not saved. Your text remains here; check the error below."));
     m_composer->reportError(i18n("This edit has not been saved. Your text remains in the editor."));
 }
 
@@ -616,6 +679,7 @@ void ConversationPane::closeEditAfterSave()
     m_editing.reset();
     m_editingRevision.reset();
     m_finishOnAccepted = false;
+    m_autoSaveBatchId.clear();
     m_lastAcceptedEditorText.clear();
     m_lastObservedEditorText.clear();
 }
@@ -771,10 +835,17 @@ void ConversationPane::onSubmissionResolved(const ConversationId &conversation, 
             return;
 
         // The edit was the only thing in flight, so this answer is its answer.
-        // Applied drops the record. Anything else is said out loud: a late rejection
-        // used to return at the top of this function, and the paragraph was gone.
-        m_pendingEdits.remove(key);
-        m_composer->reportError(reason);
+        // A final rejection restores the exact submitted draft in the same editor;
+        // an accepted result is the only state allowed to say it was saved.
+        const PendingEdit edit = m_pendingEdits.take(key);
+        if (reason.isEmpty()) {
+            m_composer->reportError(QString());
+            m_composer->reportStatus(i18n("Saved to the wave."));
+        } else if (m_writer && m_writer->lastWasAStaleRevision()) {
+            presentStaleEdit(edit.block, edit.expected, edit.body);
+        } else {
+            presentRefusedEdit(edit.block, edit.body, reason);
+        }
         return;
     }
 
@@ -785,6 +856,7 @@ void ConversationPane::onSubmissionResolved(const ConversationId &conversation, 
 
     if (reason.isEmpty()) {
         m_composer->reportError(QString());
+        m_composer->reportStatus(i18n("Saved to the wave."));
         return;
     }
 
@@ -827,6 +899,9 @@ void ConversationPane::presentStaleEdit(const BlockId &block, Revision expected,
                                 ? i18n("Someone else changed this block first. Nothing was overwritten. "
                                        "Your text is back in the editor.")
                                 : i18n("Someone else changed this block first. Nothing was overwritten."));
+    m_composer->reportStatus(opened
+        ? i18n("Not saved. Your rejected text remains in the editor; Enter retries after the current text is reviewed.")
+        : i18n("Not saved. The rejected text could not be reopened in this view."));
 }
 
 void ConversationPane::presentRefusedEdit(const BlockId &block, const QString &body,
@@ -841,6 +916,9 @@ void ConversationPane::presentRefusedEdit(const BlockId &block, const QString &b
     m_composer->reportError(opened
         ? i18n("%1 Your draft is back in the editor; no change was saved.", reason)
         : reason);
+    m_composer->reportStatus(opened
+        ? i18n("Not saved. Your rejected text remains in the editor; Enter retries after the current text is reviewed.")
+        : i18n("Not saved. The rejected text could not be reopened in this view."));
 }
 
 std::optional<Revision> ConversationPane::revisionFor(const BlockId &block) const
@@ -905,10 +983,14 @@ void ConversationPane::beginEditing(const BlockId &block)
     m_pauseTimer.stop();
     m_waitingForAcceptedRevision.reset();
     m_finishOnAccepted = false;
+    m_autoSaveBatchId.clear();
     m_lastAcceptedEditorText = m_body->editingText();
     m_lastObservedEditorText = m_lastAcceptedEditorText;
+    m_body->setEditingStatus(i18n("Saved to the wave. Edit the text; changes save after a pause. "
+                                  "Enter saves; Shift+Enter adds a line; Escape discards unsent text."));
     publishLocalDraft(block, m_body->editingText(), m_body->editingCursor());
     m_composer->reportError(QString());
+    m_composer->reportStatus(i18n("Enter adds a paragraph; Shift+Enter adds a line."));
 }
 
 void ConversationPane::cancelEdit(const BlockId &)
@@ -917,10 +999,15 @@ void ConversationPane::cancelEdit(const BlockId &)
     m_pauseTimer.stop();
     if (m_autoSave)
         m_composer->reportError(i18n("An edit already sent to the host may still be saved."));
+    else if (m_waitingForAcceptedRevision)
+        m_composer->reportStatus(i18n("The last edit is saved. Escape discarded only newer unsent text."));
+    else if (m_body->editingText() != m_lastAcceptedEditorText)
+        m_composer->reportStatus(i18n("Unsent text discarded. The last saved edit remains in the wave."));
     m_waitingForAcceptedRevision.reset();
     m_finishOnAccepted = false;
     m_lastAcceptedEditorText.clear();
     m_lastObservedEditorText.clear();
+    m_autoSaveBatchId.clear();
     m_editing.reset();
     m_editingRevision.reset();
     m_adoptEditingRevision = false;
@@ -969,7 +1056,8 @@ void ConversationPane::commitEdit(const BlockId &block, const QString &body)
     // writer emits one. The first synchronous rejection does not emit — `submission()`
     // is how that one is reported — so the record has to be here for both shapes.
     // It is not rendered. The paragraph stays what the host holds.
-    m_pendingEdits.insert(conversation->value, PendingEdit{block, *revision, body});
+    m_pendingEdits.insert(conversation->value, PendingEdit{block, *revision, body, {}});
+    m_composer->reportStatus(i18n("Sending to the host; it is not saved to the wave yet."));
 
     const bool accepted = m_writer->replaceBody(*conversation, block, *revision, body);
 
@@ -991,6 +1079,7 @@ void ConversationPane::commitEdit(const BlockId &block, const QString &body)
     }
 
     m_composer->reportError(QString());
+    m_composer->reportStatus(i18n("Saved to the wave."));
     // The source's change signal re-renders. Waiting for it rather than rendering here
     // means the block on screen is the one the host holds, not the one the client hoped
     // for — and it is the same rule as everywhere else in this pane.
@@ -1114,6 +1203,7 @@ void ConversationPane::commitReply(const BlockId &anchor, const QString &body)
 
     if (!m_writer || !conversation.has_value()) {
         m_composer->reportError(i18n("That reply could not be sent, so it was not posted."));
+        m_composer->reportStatus(i18n("Not saved. Your reply remains in its thread editor."));
         return;
     }
 
@@ -1145,9 +1235,12 @@ void ConversationPane::commitReply(const BlockId &anchor, const QString &body)
     renderBody();
 
     if (!created.has_value()) {
-        m_body->startReplying(anchor);
-        m_replyingTo = anchor;
+        if (m_body->startReplying(anchor)) {
+            m_body->setReplyText(body);
+            m_replyingTo = anchor;
+        }
         m_composer->reportError(m_writer->lastError());
+        m_composer->reportStatus(i18n("Not accepted. Your reply is back in its thread editor."));
         return;
     }
 
@@ -1535,6 +1628,7 @@ void ConversationPane::renderBody()
         BlockId id;
         QString text;
         int cursor = 0;
+        QString status;
     } draft;
 
     if (m_editing && m_body->editingBlock() == m_editing) {
@@ -1542,6 +1636,7 @@ void ConversationPane::renderBody()
         draft.id = *m_editing;
         draft.text = m_body->editingText();
         draft.cursor = m_body->editingCursor();
+        draft.status = m_body->editingStatusText();
     } else if (m_replyingTo && m_body->replyingTo() == m_replyingTo) {
         draft.kind = OpenDraft::Kind::Reply;
         draft.id = *m_replyingTo;
@@ -1633,6 +1728,7 @@ void ConversationPane::renderBody()
         if (m_body->startEditing(draft.id)) {
             m_body->setEditingText(draft.text);
             m_body->setEditingCursor(draft.cursor);
+            m_body->setEditingStatus(draft.status);
             m_editing = draft.id;
         } else {
             withdrawLocalDraft();
@@ -1666,6 +1762,7 @@ void ConversationPane::submitContribution(const QString &body)
     if (!m_view.has_value() || !m_writer) {
         m_composer->reportError(i18n("There is no open conversation to add to."));
         m_composer->restoreText(body);
+        m_composer->reportStatus(i18n("Not saved. This text remains in the composer."));
         return;
     }
 
@@ -1688,6 +1785,7 @@ void ConversationPane::submitContribution(const QString &body)
         m_pending.remove(m_view->id.value);
         m_composer->restoreText(body);
         m_composer->reportError(i18n("This conversation has no identity, so nothing can be added to it."));
+        m_composer->reportStatus(i18n("Not saved. This text remains in the composer."));
         renderBody();
         return;
     }
@@ -1720,6 +1818,7 @@ void ConversationPane::submitContribution(const QString &body)
         // a retry the user has to make.
         m_composer->restoreText(body);
         m_composer->reportError(m_writer->lastError());
+        m_composer->reportStatus(i18n("Not accepted. Your paragraph is back in the composer; edit or send it again."));
         return;
     }
 

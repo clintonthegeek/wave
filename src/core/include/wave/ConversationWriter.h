@@ -308,6 +308,14 @@ Q_SIGNALS:
     /// withdraw exactly the optimistic contribution that received this answer.
     void batchSettled(const Wave::ConversationId &conversation, const QString &batchId,
                       Submission verdict, const QString &reason);
+    /// A body-edit batch is about to enter the transport. The block identity
+    /// lets its editor correlate local progress without exposing operation
+    /// contents or queue records.
+    void bodyEditBatchSubmitted(const Wave::ConversationId &conversation,
+                                const Wave::BlockId &block, const QString &batchId);
+    /// A batch owned by this writer has been durably committed to a local queue.
+    /// No payload is exposed, and this is not a host settlement.
+    void batchDurablyQueued(const Wave::ConversationId &conversation, const QString &batchId);
     void optimisticBatchStarted(const Wave::ConversationId &conversation, const QString &batchId, bool isReply);
     void recoveryBatchStored(const Wave::OperationBatch &replacement);
 

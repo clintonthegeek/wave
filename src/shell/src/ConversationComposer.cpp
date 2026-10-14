@@ -60,12 +60,19 @@ void ConversationComposer::buildUi()
     m_error->setVisible(false);
     layout->addWidget(m_error);
 
+    m_status = new QLabel(i18n("Enter adds a paragraph; Shift+Enter adds a line."), this);
+    m_status->setObjectName(QStringLiteral("composerSaveStatus"));
+    m_status->setWordWrap(true);
+    layout->addWidget(m_status);
+
     auto *row = new QHBoxLayout;
     row->setSpacing(6);
 
     m_input = new QPlainTextEdit(this);
     m_input->setObjectName(QStringLiteral("composerInput"));
     m_input->setPlaceholderText(placeholderText());
+    m_input->setToolTip(i18n("Text here is not saved until you press Enter. "
+                             "Shift+Enter adds a line inside the paragraph."));
     m_input->setMinimumHeight(MinimumInputHeight);
     m_input->setMaximumHeight(MinimumInputHeight * 4);
     m_input->setTabChangesFocus(true);
@@ -90,7 +97,13 @@ void ConversationComposer::buildUi()
     layout->addLayout(row);
 
     connect(m_send, &QPushButton::clicked, this, &ConversationComposer::requestSend);
-    connect(m_input, &QPlainTextEdit::textChanged, this, &ConversationComposer::refreshEnabled);
+    connect(m_input, &QPlainTextEdit::textChanged, this, [this] {
+        refreshEnabled();
+        if (!m_input->toPlainText().isEmpty())
+            reportStatus(i18n("Not saved yet. Enter adds this paragraph; Shift+Enter adds a line."));
+        else
+            reportStatus(i18n("Enter adds a paragraph; Shift+Enter adds a line."));
+    });
 }
 
 void ConversationComposer::setAtHead(bool atHead)
@@ -189,6 +202,16 @@ void ConversationComposer::reportError(const QString &text)
     // pane jumps while you are typing in it. Empty and hidden reads the same and does
     // not move.
     m_error->setVisible(!text.isEmpty());
+}
+
+void ConversationComposer::reportStatus(const QString &text)
+{
+    m_status->setText(text);
+}
+
+QString ConversationComposer::statusText() const
+{
+    return m_status->text();
 }
 
 QString ConversationComposer::errorText() const
