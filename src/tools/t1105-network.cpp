@@ -316,6 +316,7 @@ int main(int argc, char **argv)
     QList<qint64> membershipSamples;
     QList<qint64> contributionSamples;
     QList<qint64> editSamples;
+    QList<qint64> attachmentReferenceSamples;
     QList<qint64> uploadSamples;
     qint64 eventCount = 0;
     qint64 totalBlobBytes = 0;
@@ -404,7 +405,7 @@ int main(int argc, char **argv)
         elapsedUs = 0;
         const auto applied = acceptedSequence(submitAndWait(ownerTransport,
             OperationBatch::create(conversation, {Operation{insert}}), &elapsedUs));
-        editSamples.append(elapsedUs);
+        attachmentReferenceSamples.append(elapsedUs);
         if (!applied) {
             fail(QStringLiteral("service did not accept the typed attachment reference"));
             return 5;
@@ -519,6 +520,7 @@ int main(int argc, char **argv)
             {QStringLiteral("conversation_create_ack_us"), distribution(createSamples)},
             {QStringLiteral("membership_add_ack_us"), distribution(membershipSamples)},
             {QStringLiteral("edit_service_acceptance_us"), distribution(editSamples)},
+            {QStringLiteral("attachment_reference_append_us"), distribution(attachmentReferenceSamples)},
             {QStringLiteral("contribution_append_us"), distribution(contributionSamples)},
             {QStringLiteral("attachment_upload_us"), distribution(uploadSamples)},
             {QStringLiteral("cold_peer_catchup_us"), catchupUs},
