@@ -97,6 +97,38 @@ category safe to display; disposition `open`, `replaced-by(newBatchId)` or
 interface specification must amend ADR 0016/0017 and name compatibility/replay
 rules before implementation. Do not route GUI code through Store types.
 
+### Candidate storage and queue algorithm for review
+
+Keep `outgoing_batch` immutable. A version-7 `local.db` migration could add a
+small `outgoing_recovery_resolution` table keyed by `(actor, source_batch_id)`
+with disposition and optional `replacement_batch_id`; absence means open. It
+references existing queue rows and does not copy operation bytes, receipts,
+producer state or read cursors. The Core recovery seam returns typed recovery
+items from the store implementation, with rejection reason codes only and a
+constant refusal label. This table is local per-device state and never enters
+the protocol or accepted log.
+
+The queue pump would walk the existing `(created_at, batch_id)` order. An
+unresolved rejected/refused row remains a hard stop. An explicitly replaced
+row follows its replacement at that logical position; only after the
+replacement is applied may the pump continue to later rows. The replacement
+has its own fresh immutable batch id, and retrying an inserted root paragraph
+should retain the original block id so queued replies can still name it. An
+explicitly discarded row is skipped only after the user's discard action;
+later batches then submit in their existing order and any invalid dependency
+receives a host rejection and becomes its own recovery item. A replacement
+that is rejected becomes the next open recovery item in the chain. Store must
+atomically enqueue/link a replacement or mark a source discarded so process
+death cannot reopen the old item or strand a new batch.
+
+This does not yet decide the clean interface for that atomic action. Options
+are a recovery-aware `WaveTransport` submission method, a separate local
+outgoing-queue capability injected into `ConversationWriter`, or folding
+recovery read/resolve into a broader local client-state seam. The decision
+must keep queue/storage types out of the shell and preserve the rule that the
+writer never learns its transport/store implementation. A design task should
+select one boundary before implementation.
+
 The decision packet should make these two user flows passable on paper before
 implementation: (1) reject a root contribution with a queued reply depending
 on its block, edit/retry the contribution under a new batch id, then deliver
@@ -104,6 +136,11 @@ the reply after the replacement is accepted; (2) discard that contribution and
 keep the dependent reply visibly recoverable without uploading it. Include
 restart after every local transaction boundary and assert the host log has one
 root/reply chain or neither, never an orphan reply or duplicate root.
+
+The recommendation above is a candidate, not an accepted architecture. The
+exact seam and whether explicit discard releases later existing batches still
+need a decision; agents must not treat the proposed table or pump algorithm as
+binding until the ADR/spec amendment is accepted.
 
 ## Open decision for user
 
