@@ -547,7 +547,10 @@ the operator and disposable or approved pilot host. The operator should use the
 installed Release package and this runbook alone. Record build identity, host,
 date, command, observed result, and evidence path for each row. Stop on an
 unexpected result; preserve logs and state, and do not improvise a destructive
-repair.
+repair. Start from the
+[T-1106 report template](capacity/t1106-operator-report-template.json). Leave
+unknown thresholds `null`; do not add passwords, private keys, session tokens,
+or private conversation text to the report.
 
 | Check | Pass evidence | Stop and preserve evidence if |
 |---|---|---|

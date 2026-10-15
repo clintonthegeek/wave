@@ -1,0 +1,51 @@
+{
+  "schema": "wave.t1106.operator-report.v1",
+  "status": "not_run",
+  "run": {
+    "date_utc": null,
+    "operator": null,
+    "host_label": null,
+    "linux_distribution": null,
+    "wave_version": null,
+    "wave_server_version": null,
+    "provider_domain": null,
+    "client_endpoint_scheme": null
+  },
+  "checks": {
+    "preflight_and_install": {"status": "not_run", "evidence": []},
+    "verified_tls_and_two_clients": {"status": "not_run", "evidence": []},
+    "shared_create_edit_reply": {"status": "not_run", "evidence": []},
+    "service_outage_and_restart": {"status": "not_run", "evidence": []},
+    "stopped_state_backup_checksum": {"status": "not_run", "evidence": []},
+    "isolated_restore": {"status": "not_run", "evidence": []},
+    "history_attachment_and_receipt_integrity": {"status": "not_run", "evidence": []},
+    "private_child_access_control": {"status": "not_run", "evidence": []}
+  },
+  "measurements": {
+    "workload_description": null,
+    "edit_acceptance_p95_ms": null,
+    "peer_live_update_p95_ms": null,
+    "cold_catchup_duration_ms": null,
+    "backup_duration_ms": null,
+    "restore_duration_ms": null,
+    "peak_server_rss_bytes": null,
+    "provider_data_bytes": null,
+    "attachment_bytes_verified": null
+  },
+  "acceptance_limits": {
+    "edit_acceptance_p95_ms_max": null,
+    "peer_live_update_p95_ms_max": null,
+    "cold_catchup_duration_ms_max": null,
+    "restore_duration_ms_max": null,
+    "selected_by_user": false
+  },
+  "user_envelope_decision": {
+    "status": "pending",
+    "accepted_workload": null,
+    "accepted_recovery_limits": null,
+    "decision_date_utc": null
+  },
+  "findings": [],
+  "failure_evidence_directory": null,
+  "notes": "Template only. Keep secrets and private conversation bodies out of this report. Null limits mean no supported envelope has been accepted."
+}

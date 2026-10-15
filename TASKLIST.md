@@ -1538,20 +1538,21 @@ boundaries.
   *Done when:* that operator deploys, connects two users, recovers a service outage,
   restores an isolated backup and checks a private branch/attachment without
   undocumented agent intervention; the user accepts the pilot operating envelope.
-  *Preparation in progress:* review and make the existing
-  [`docs/PILOT-RUNBOOK.md`](docs/PILOT-RUNBOOK.md) executable as a single
-  operator checklist, map each step to observable pass/fail evidence, and record
-  the user's current acceptance of the T-1105 evidence without overstating it.
-  The user has deferred the live shakedown; do not claim this operator gate passes
-  until they perform it. Plan:
+  *Preparation complete; operator gate pending:* the existing
+  [`docs/PILOT-RUNBOOK.md`](docs/PILOT-RUNBOOK.md) now serves as the operator
+  checklist, with observable pass/stop evidence and a machine-readable
+  [`T-1106 report template`](docs/capacity/t1106-operator-report-template.json).
+  The user has deferred the live shakedown; do not claim this operator gate
+  passes until a fresh operator performs it. Plan:
   [`docs/plans/2026-10-14-t1106-operator-shakedown.md`](docs/plans/2026-10-14-t1106-operator-shakedown.md).
   **Preparation evidence:** the runbook now has the installed Release service
   setup procedure, explicit account/key safeguards, a loopback-default boundary,
   and an eight-row pass/stop checklist covering deployment, two-user use,
   outage/restart, backup, isolated restore, privacy and envelope acceptance.
-  All 18 embedded Bash blocks pass `bash -n`; no pilot host or live endpoint was
-  touched. Remaining gate: the user schedules the shakedown and names the
-  operator/host; a real run must validate the instructions and acceptance limits.
+  All 18 embedded Bash blocks pass `bash -n`; the report template parses as JSON;
+  no pilot host or live endpoint was touched. Remaining gate: the user schedules
+  the shakedown and names the operator/host; a real run must validate the
+  instructions and acceptance limits.
   *Escalate:* required operator checkpoint; blocked external access leaves the
   task open, with sandbox evidence clearly labeled.
 

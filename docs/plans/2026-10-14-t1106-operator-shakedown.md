@@ -4,9 +4,9 @@
 
 Preparation is ready for fresh-operator validation. The user accepted T-1105's
 measured evidence for continued v1 development and deferred the live shakedown
-until later. No
-operator deployment, public endpoint, DNS/firewall change, or real-data restore
-is authorized by that acceptance. The pilot runbook is the execution source:
+until later. No operator deployment, public endpoint, DNS/firewall change, or
+real-data restore is authorized by that acceptance. The pilot runbook is the
+execution source:
 [`docs/PILOT-RUNBOOK.md`](../PILOT-RUNBOOK.md).
 
 ## Preparation checklist
@@ -31,6 +31,9 @@ is authorized by that acceptance. The pilot runbook is the execution source:
 - [x] Record the T-1105 latency and partial-scale evidence beside the checklist,
   with explicit limits: selected full workload incomplete, attachment transfer
   unmeasured, no 566-conversation ceiling, and no accepted latency/restore SLA.
+- [x] Add a machine-readable report template for build/host identity, gate
+  evidence, measured latency and restore values, user-selected maxima, and the
+  explicit envelope decision. Unknowns remain `null`.
 
 ## Later operator gate
 

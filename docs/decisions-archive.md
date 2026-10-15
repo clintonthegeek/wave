@@ -4069,3 +4069,8 @@ and a pass/stop checklist for the later operator session. All embedded Bash
 blocks pass `bash -n`. No system install or endpoint was touched. T-1106 remains
 open: only a fresh operator on the user-designated host can prove the runbook,
 restore procedure and accepted operating envelope.
+
+Added [`t1106-operator-report-template.json`](capacity/t1106-operator-report-template.json)
+to retain build/host identity, per-gate evidence, measured p95/restore values,
+user-selected limits and the explicit operating-envelope decision. Unset limits
+remain `null`; the report excludes secrets and private conversation bodies.
