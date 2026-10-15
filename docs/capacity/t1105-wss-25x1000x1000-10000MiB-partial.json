@@ -1,0 +1,37 @@
+{
+  "schema": "wave.t1105.wss.partial.v1",
+  "status": "incomplete",
+  "workload": {
+    "users": 25,
+    "conversations_target": 1000,
+    "text_events_per_conversation_target": 1000,
+    "body_bytes": 128,
+    "attachments_target": 1000,
+    "attachment_bytes_each": 10485760
+  },
+  "result": {
+    "conversations_created": 566,
+    "conversations_with_1000_blocks": 565,
+    "blocks_in_partial_conversation": 702,
+    "canonical_events_committed": 579852,
+    "participants_recorded": 14150,
+    "failed_operation": "plain-text contribution in conversation 566, after 702 blocks",
+    "failure": "The client received no Applied outcome for the next contribution. The harness reports only a generic non-Applied failure, so it does not distinguish an explicit refusal/failure from its 30-second no-response timeout.",
+    "attachments_uploaded": 0,
+    "catchup_measured": false,
+    "edit_live_latency_measured": false
+  },
+  "provider": {
+    "database_bytes_at_failure": 1060966400,
+    "wal_bytes_at_failure": 4552632,
+    "server_log": "listening 51121; no provider diagnostic recorded",
+    "exit": "The runner stopped the server after the client returned failure. No kernel OOM-kill record was found."
+  },
+  "environment": {
+    "host_ram_gib": 15,
+    "scratch_free_bytes_after_failure": 41757011968,
+    "scratch_location": "/run/media/clinton/b31513fb-6b7c-4348-990b-f2d5dc0433ee/clinton/wave-t1105-scratch",
+    "note": "The host /tmp tmpfs became full during the run; the scratch volume retained about 39 GiB free."
+  },
+  "interpretation": "This is a real non-completion at about 56.6% of the selected conversation count, not a successful capacity result. The selected full workload, attachments, catch-up, interaction latency, restore time, and support envelope remain unmeasured."
+}

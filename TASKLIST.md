@@ -1484,30 +1484,32 @@ boundaries.
   invented. The local probe estimates 19,408,969,728 bytes including its safety
   reserve versus 15,534,854,144 bytes free at the latest local preflight; it
   refuses before writing.
-  The WSS runner now supports 25 separately authenticated sessions and the
-  selected input bounds. A 25-session smoke test verifies history and all-peer
-  live fanout at a small shape. The user authorized a scratch directory on the
-  removable ext4 volume, which had 42,873,315,328 bytes free. The selected WSS
-  run started and reached 3,582 accepted canonical events in about 257 seconds:
-  three conversations completed and the fourth had 507 events. The provider
-  used about 90–93% of one core; before the end-append optimization, a rough
-  linear estimate was 20.5 hours for seed events alone, beyond the runner's
-  six-hour timeout. The run stopped before
-  attachments, catch-up or latency sampling. Raw partial counts are in
-  [`docs/capacity/t1105-wss-selected-partial.json`](docs/capacity/t1105-wss-selected-partial.json);
-  its DB/log remain in the authorized scratch directory. A gprof profile of a
-  1,000-event thread showed repeated prefix replay in `LocalTransport::admit`
-  (about 503,500 folds) plus projection hash-copy costs. A bounded end-append
-  key scan improved the matched instrumented local seed from 60.9 s to 42.7 s;
-  a normal Release WSS run with 25 authenticated users, one 1,000-event
-  conversation, and no attachments completed in 60.9 s, with append p50/p95
-  54.2/130.1 ms and peer live-update p50/p95 107.4/132.4 ms. This does not meet
-  the selected 1,000-conversation/10 GB attachment shape. A follow-up must
-  preserve precommit document validation and atomic batches while avoiding a
-  full prefix replay for each submitted operation. Ctrl-C cleanup now handles
-  KeyboardInterrupt and passed an interrupted small-run check. No support
-  envelope is claimed while the full workload and latency/restore thresholds
-  remain unresolved.
+  The WSS runner supports 25 separately authenticated sessions and a 25-session
+  smoke test verifies small-shape history and all-peer live fanout. Profiling
+  found repeated prefix replay in `LocalTransport::admit`; the bounded
+  four-conversation validator cache now reuses disposable validation state,
+  rebuilds for stale frontiers, and invalidates on rollback or failed append.
+  Its stale-cache/failed-batch regression passes; Dev/Release builds and full
+  CTest pass 27/27. In a matched 25-session, one-conversation, 1,000-event
+  Release run, seed time fell from 60.9 s to 9.7 s, contribution acknowledgement
+  p50/p95 from 54.2/130.1 ms to 5.6/7.8 ms, and peer live update from
+  107.4/132.4 ms to 12.7/15.1 ms; edit acceptance was 151/244 ms p50/p95.
+  The unchanged selected workload then ran on the authorized scratch volume but
+  stopped at 566 conversations and 579,852 events: 565 conversations had 1,000
+  blocks and the last had 702. The next plain-text contribution produced no
+  `Applied` outcome. The harness did not preserve whether this was a refusal or
+  its 30-second no-response timeout; the provider log has no diagnostic and no
+  kernel OOM kill was found. The database was 1.06 GB with about 39 GiB still
+  free. Host `/tmp` filled near the end, but causality is unknown. No attachments,
+  catch-up or interaction timings were measured. See
+  [`docs/capacity/t1105-wss-25x1000x1000-10000MiB-partial.json`](docs/capacity/t1105-wss-25x1000x1000-10000MiB-partial.json).
+  The user considers 566 conversations well beyond likely v1 use and has chosen
+  not to repeat the multi-hour full workload. Analyze the retained partial run
+  as a scale signal; do not call it a passing capacity gate. A smaller targeted
+  investigation of the failed contribution is worthwhile only if it can explain
+  the failure without another full run. Preserve precommit validation and atomic
+  batches. Latency and restore limits remain unresolved, so no formal support
+  envelope is claimed.
   Reproducible local-store/shell and
   authenticated loopback-WSS probes are available under `src/tools/` and
   `scripts/t1105-network.py`; raw Release runs and their limits are in
@@ -1519,8 +1521,10 @@ boundaries.
   two matched WSS runs verify all 72 seeded plus 20 live events, with small
   loopback latency samples that do not establish a capacity promise. The new
   25-session smoke check passed; Dev/Release builds and full CTest pass 27/27.
-  Pilot scale is selected, but acceptable limits remain undecided and this host
-  cannot exercise the selected scale.
+  User has declined another full selected-workload run after its non-completion
+  at 566 conversations; see the analysis in the capacity baseline. The formal
+  T-1105 capacity gate remains open because the run did not complete and latency
+  and restore limits are unset.
 
 - [ ] **T-1106 — Run a fresh-operator pilot and restore gate.**
   *Requires:* T-1100–T-1105. Prepare the exact installation/backup/restore script and

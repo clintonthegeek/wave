@@ -6,6 +6,7 @@
 #include "wave/LogCache.h"
 #include "wave/WaveTransport.h"
 
+#include <QCache>
 #include <QHash>
 #include <QSqlDatabase>
 #include <QList>
@@ -145,6 +146,12 @@ private:
     /// owner would be a double free — the rule is written here so nobody has to infer it.
     LogCache *m_cache = nullptr;
     std::unique_ptr<LogCache> m_ownedCache;
+    /// Bounded, disposable document projections used only to validate candidate
+    /// operations. They are never a read source and are rebuilt from the canonical
+    /// log if their frontier differs. Keep four recent conversations to avoid
+    /// replaying an entire history for every operation without duplicating the
+    /// unbounded read model.
+    QCache<QString, ConversationProjection> m_validationProjections{4};
     QList<ConversationId> m_subscriptions;
     /// What each subscriber has already been told, so `operationsDelivered` never
     /// re-sends and never skips. §9.1's `from_seq` in other words.

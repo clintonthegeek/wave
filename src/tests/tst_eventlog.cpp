@@ -1530,6 +1530,40 @@ std::nullopt)},
         ConversationProjection::replayTo(store, m_conversation, store.lastSeq(m_conversation));
     QVERIFY2(state.block(blockFor(1)) == nullptr, "state.block(blockFor(1)) == nullptr must hold");
     QVERIFY2(state.block(blockFor(3)) == nullptr, "state.block(blockFor(3)) == nullptr must hold");
+
+    const QList<OperationOutcome> retry = submit(
+        transport, OperationBatch::create(m_conversation, {Operation{insertPayload(
+            blockFor(1), ThreadId{QStringLiteral("root")}, std::nullopt,
+            QStringLiteral("one after aborted batch"))}}));
+    QVERIFY2(std::holds_alternative<Applied>(retry.first()),
+             qPrintable(QStringLiteral("aborted candidate leaked into validator cache: %1")
+                            .arg(outcomeName(retry.first()))));
+
+    // A second LocalTransport advances the same canonical log without advancing
+    // this instance's validator cache. The next submission must detect the stale
+    // frontier and rebuild before authorization and projection.
+    LocalTransport otherTransport(store);
+    otherTransport.setActor(m_alice);
+    otherTransport.setHostClock(1700000000001);
+    const QList<OperationOutcome> external = submit(
+        otherTransport, OperationBatch::create(m_conversation, {Operation{insertPayload(
+            blockFor(2), ThreadId{QStringLiteral("root")}, std::nullopt,
+            QStringLiteral("external append"))}}));
+    QVERIFY2(std::holds_alternative<Applied>(external.first()),
+             qPrintable(QStringLiteral("second transport could not append: %1")
+                            .arg(outcomeName(external.first()))));
+
+    const QList<OperationOutcome> afterExternalAppend = submit(
+        transport, OperationBatch::create(m_conversation, {Operation{insertPayload(
+            blockFor(3), ThreadId{QStringLiteral("root")}, std::nullopt,
+            QStringLiteral("after external append"))}}));
+    QVERIFY2(std::holds_alternative<Applied>(afterExternalAppend.first()),
+             qPrintable(QStringLiteral("stale validator cache was not rebuilt: %1")
+                            .arg(outcomeName(afterExternalAppend.first()))));
+    const ProjectionState current = hostState(store, m_conversation);
+    QCOMPARE(current.blocks.size(), 3);
+    QVERIFY2(current.block(blockFor(99)) == nullptr,
+             "failed batch's dangling contribution must remain absent after validator rebuild");
 }
 
 // ---------------------------------------------------------------------------

@@ -98,13 +98,15 @@ bool waitOnline(Wire::WebSocketTransport &transport)
 
 QList<OperationOutcome> submitAndWait(WaveTransport &transport,
                                       const OperationBatch &batch,
-                                      qint64 *elapsedUs = nullptr)
+                                      qint64 *elapsedUs = nullptr,
+                                      bool *timedOut = nullptr)
 {
     QEventLoop loop;
     QTimer timeout;
     timeout.setSingleShot(true);
     QList<OperationOutcome> outcomes;
     bool answered = false;
+    bool didTimeOut = false;
     const QMetaObject::Connection answer = QObject::connect(
         &transport, &WaveTransport::batchResolved, &loop,
         [&](const ConversationId &conversation, const QString &batchId,
@@ -115,7 +117,10 @@ QList<OperationOutcome> submitAndWait(WaveTransport &transport,
             answered = true;
             loop.quit();
         });
-    QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+    QObject::connect(&timeout, &QTimer::timeout, &loop, [&] {
+        didTimeOut = true;
+        loop.quit();
+    });
     QElapsedTimer timer;
     timer.start();
     transport.submit(batch);
@@ -125,6 +130,8 @@ QList<OperationOutcome> submitAndWait(WaveTransport &transport,
     }
     if (elapsedUs)
         *elapsedUs = timer.nsecsElapsed() / 1000;
+    if (timedOut)
+        *timedOut = didTimeOut;
     QObject::disconnect(answer);
     return outcomes;
 }
@@ -136,6 +143,21 @@ std::optional<Seq> acceptedSequence(const QList<OperationOutcome> &outcomes)
     if (const auto *applied = std::get_if<Applied>(&outcomes.first()))
         return applied->seq;
     return std::nullopt;
+}
+
+QString outcomeDescription(const QList<OperationOutcome> &outcomes, bool timedOut)
+{
+    if (timedOut)
+        return QStringLiteral("no batch resolution within 30 seconds");
+    if (outcomes.size() != 1)
+        return QStringLiteral("received %1 operation outcomes").arg(outcomes.size());
+    if (std::holds_alternative<Refusal>(outcomes.first()))
+        return QStringLiteral("host refused the operation");
+    if (const auto *rejected = std::get_if<Rejected>(&outcomes.first()))
+        return QStringLiteral("operation rejected (%1)").arg(rejectionReasonId(rejected->reason));
+    if (const auto *failed = std::get_if<Failed>(&outcomes.first()))
+        return QStringLiteral("host failed the operation: %1").arg(failed->reason);
+    return QStringLiteral("operation was not applied");
 }
 
 bool waitForCatchup(const QList<ConversationId> &conversations,
@@ -381,11 +403,14 @@ int main(int argc, char **argv)
                 + QString(bodyBytes, QLatin1Char('x'));
             insert.bodyFormat = BodyFormat::textPlain();
             elapsedUs = 0;
-            const auto applied = acceptedSequence(submitAndWait(ownerTransport,
-                OperationBatch::create(conversation, {Operation{insert}}), &elapsedUs));
+            bool timedOut = false;
+            const auto outcomes = submitAndWait(ownerTransport,
+                OperationBatch::create(conversation, {Operation{insert}}), &elapsedUs, &timedOut);
+            const auto applied = acceptedSequence(outcomes);
             contributionSamples.append(elapsedUs);
             if (!applied) {
-                fail(QStringLiteral("service did not accept a plain-text contribution"));
+                fail(QStringLiteral("service did not accept a plain-text contribution: %1")
+                         .arg(outcomeDescription(outcomes, timedOut)));
                 return 4;
             }
             frontier = applied->value;

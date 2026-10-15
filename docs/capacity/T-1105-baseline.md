@@ -216,3 +216,50 @@ scripts/t1105-network.py --build-dir build-release --users 5 \
 The WSS command binds loopback TLS sockets and therefore needs loopback access
 in restricted environments. It creates disposable accounts, TLS material and
 provider state, removes them after success, and retains failure evidence.
+
+## Validation-cache optimization and selected-scale result (2026-10-14)
+
+The repeated-prefix admission cost was addressed with a bounded four-conversation
+validator cache in `LocalTransport`. It is disposable validation state, keyed to
+the canonical event frontier; a stale frontier triggers a rebuild, and failed
+or rolled-back appends invalidate it. The regression exercises an aborted batch,
+an external append, and cache reconstruction. Release builds and all 27 CTest
+targets pass. In the matched 25-session, one-conversation, 1,000-event Release
+sample, seed time fell from 60.9 s to 9.7 s. Contribution acknowledgement
+p50/p95 changed from 54.2/130.1 ms to 5.6/7.8 ms, and peer live-update p50/p95
+from 107.4/132.4 ms to 12.7/15.1 ms. Edit acceptance in the later sample was
+151/244 ms p50/p95, so it did not improve consistently. The later raw result is
+[`t1105-wss-25x1x1000-validation-cache.json`](t1105-wss-25x1x1000-validation-cache.json).
+
+The selected 25-user, 1,000-conversation, 1,000-event, 1,000 × 10 MiB WSS
+workload then ran on the authorized scratch volume with the optimized Release
+build. It stopped during conversation 566 after 579,852 canonical events:
+565 conversations had 1,000 blocks, and the partial conversation had 702.
+The next contribution produced no `Applied` outcome. The probe's generic
+failure path does not distinguish an explicit refusal/failure from its
+30-second no-response timeout; the provider log has no diagnostic and there is
+no kernel OOM-kill record. At failure the database occupied 1.06 GB and the
+scratch volume still had about 39 GiB free. No attachments were uploaded, and
+catch-up, edit, live-update and restore timings were not measured. The host's
+`/tmp` tmpfs was full near the end, but retained evidence cannot attribute the
+operation failure to that condition. See the incomplete machine-readable record
+[`t1105-wss-25x1000x1000-10000MiB-partial.json`](t1105-wss-25x1000x1000-10000MiB-partial.json).
+This is a selected-scale non-completion, not a support result. It demonstrates
+that the optimized path created 566 conversations, recorded 14,150 participant
+memberships, and committed nearly 580,000 canonical events before the first
+observed failed contribution. The database remained about 1.06 GB; the workload
+had not reached its first attachment upload. This is useful evidence that the
+optimized path can build substantial history, but it also shows a failure
+before the nominal target. Missing outcome detail and the full `/tmp` prevent
+attributing it to a specific product defect or host condition. Treat 566 as an
+observed partial scale, not a verified conversation capacity or safe v1 ceiling.
+
+The user considers this scale already far beyond likely v1 usage and has
+declined another full-target run. Do not spend another multi-hour run to complete
+the synthetic target. Keep the failure diagnostic improvement for any future
+small, targeted investigation. Acceptable latency and restore limits remain
+unset, so there is no formal support envelope. The separate 25-session,
+one-conversation sample gives interaction latency evidence at that smaller
+shape: contribution acknowledgement p95 7.8 ms and peer live update p95
+15.1 ms; edit acceptance p95 was 244 ms. It does not predict those values at
+566 conversations or include attachment transfer.

@@ -4020,3 +4020,31 @@ each submission. Avoiding that replay needs to preserve precommit document
 validation, failure rollback, and all-or-nothing batches. Keep T-1105 open until
 that design is implemented and the unchanged full target plus user-approved
 limits are measured.
+
+## 2026-10-14 — T-1105: bound validation reuse and record selected-scale failure
+
+Avoiding per-operation replay requires carrying only disposable validator state,
+never a second read model or source of truth. `LocalTransport` now retains at
+most four `ConversationProjection` validators and checks each cache frontier
+against the canonical event store before reuse. Stale entries rebuild from the
+log; create, rollback, and failed append paths invalidate state. The regression
+proves an aborted batch does not poison a subsequent submission and an external
+append forces a rebuild. Release and all 27 CTest targets pass. A matched
+25-session/one-conversation WSS sample reduced seed time 60.9→9.7 s and
+contribution/live p95 130.1/132.4→7.8/15.1 ms; edit p95 was 244 ms, so this is
+not a universal latency gain.
+
+The unchanged selected-scale WSS attempt stopped at 566 conversations and
+579,852 events, with 565 complete conversations and 702 blocks in the next.
+The next plain-text contribution did not produce `Applied`. The probe currently
+collapses explicit refusal/failure and its 30-second no-response timeout into
+the same message, so the exact branch is unknown. The provider log has no
+diagnostic and the kernel recorded no OOM kill; the scratch volume still had
+about 39 GiB free, while the host `/tmp` tmpfs was full near the end. We cannot
+attribute the failed operation to `/tmp` from the retained evidence. The user
+judges this observed scale sufficient for current v1 planning and declined
+another full-target run. Analyze the partial result as substantial but
+incomplete scale evidence; do not call 566 a verified limit or a passing gate.
+The runner now distinguishes timeout from explicit outcomes for future smaller
+diagnostics. Do not repeat the multi-hour full target absent a new need, and do
+not claim support or infer latency and restore thresholds.

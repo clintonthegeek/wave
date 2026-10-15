@@ -134,10 +134,36 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
     if (!projection.lastError().isEmpty()) {
         return QList<OperationOutcome>(batch.operations.size(), Failed{projection.lastError(), true});
     }
-    ProjectionState working = projection.state();
+    const QString validationKey = batch.conversation.value;
+    const Seq persistedFrontier = m_store.lastSeq(batch.conversation);
+    ConversationProjection *validation = m_validationProjections.object(validationKey);
+    if (validation && validation->appliedSeq() != persistedFrontier) {
+        m_validationProjections.remove(validationKey);
+        validation = nullptr;
+    }
+    if (!validation) {
+        validation = new ConversationProjection(QSqlDatabase{}, ProjectionState{},
+                                                m_store.createDocument(batch.conversation));
+        validation->applyAll(m_store.eventsAfter(batch.conversation, NoSeq));
+        if (!validation->lastError().isEmpty()) {
+            const QString why = validation->lastError();
+            delete validation;
+            return QList<OperationOutcome>(batch.operations.size(), Failed{why, true});
+        }
+        if (validation->appliedSeq() != persistedFrontier) {
+            delete validation;
+            return QList<OperationOutcome>(batch.operations.size(),
+                Failed{QStringLiteral("validation projection did not reach the canonical frontier"), true});
+        }
+        m_validationProjections.insert(validationKey, validation);
+        validation = m_validationProjections.object(validationKey);
+    }
+    ProjectionState working = validation->state();
 
     QList<Event> staged;
     staged.reserve(batch.operations.size());
+    bool validationAdvanced = false;
+    bool stagedConversationCreate = false;
 
     for (qsizetype operationIndex = 0; operationIndex < batch.operations.size(); ++operationIndex) {
         const Operation &operation = batch.operations.at(operationIndex);
@@ -305,19 +331,37 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
             }
 
             // Trial the complete document update on disposable state before any
-            // canonical append. In particular Deferred/Rejected/duplicate engine
-            // outcomes cannot leak into the accepted event stream.
-            ConversationProjection trial = ConversationProjection::throwaway(
-                ProjectionState{}, m_store.createDocument(batch.conversation));
-            QList<Event> prefix = m_store.eventsAfter(batch.conversation, NoSeq);
-            prefix.append(staged);
-            prefix.append(event);
-            trial.applyAll(prefix);
-            if (!trial.lastError().isEmpty()) {
-                outcomes.last() = Rejected{Rejected::Reason::MalformedPayload, trial.lastError()};
-                continue;
+            // canonical append. The bounded validator already represents the
+            // accepted log prefix, so apply only this candidate event. If an
+            // engine rejects or partially applies it, discard that scratch copy;
+            // later siblings use the old replay-per-operation path so batch
+            // outcomes remain independent and accurate.
+            if (validation) {
+                validation->apply(event);
+                if (!validation->lastError().isEmpty()) {
+                    outcomes.last() = Rejected{Rejected::Reason::MalformedPayload,
+                                               validation->lastError()};
+                    m_validationProjections.remove(validationKey);
+                    validation = nullptr;
+                } else {
+                    working = validation->state();
+                    validationAdvanced = true;
+                    stagedConversationCreate = stagedConversationCreate
+                        || std::holds_alternative<CreateConversation>(event.operation);
+                }
+            } else {
+                ConversationProjection trial = ConversationProjection::throwaway(
+                    ProjectionState{}, m_store.createDocument(batch.conversation));
+                QList<Event> prefix = m_store.eventsAfter(batch.conversation, NoSeq);
+                prefix.append(staged);
+                prefix.append(event);
+                trial.applyAll(prefix);
+                if (!trial.lastError().isEmpty()) {
+                    outcomes.last() = Rejected{Rejected::Reason::MalformedPayload, trial.lastError()};
+                    continue;
+                }
+                working = trial.state();
             }
-            working = trial.state();
         } catch (const std::exception &error) {
             outcomes.last() = Rejected{Rejected::Reason::MalformedPayload,
                                        QString::fromUtf8(error.what())};
@@ -333,6 +377,8 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
         return std::holds_alternative<Failed>(outcome);
     });
     if (!HostValidator::commits(outcomes) || hostFailed || staged.isEmpty()) {
+        if (validationAdvanced)
+            m_validationProjections.remove(validationKey);
         const bool refused = std::any_of(outcomes.cbegin(), outcomes.cend(), [](const auto &outcome) {
             return std::holds_alternative<Refusal>(outcome);
         });
@@ -354,6 +400,8 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
     // A §7.1 repeat is a success that wrote nothing: keep the original assignments
     // and tell the caller they are already in the log.
     if (appended.repeated()) {
+        if (validationAdvanced)
+            m_validationProjections.remove(validationKey);
         for (int i = 0; i < appended.assignments.size() && i < outcomes.size(); ++i) {
             outcomes[i] = appended.assignments.at(i);
         }
@@ -361,6 +409,8 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
     }
 
     if (!appended.appended()) {
+        if (validationAdvanced)
+            m_validationProjections.remove(validationKey);
         if (appended.failure.contains(QStringLiteral("document producer binding conflict"))) {
             return QList<OperationOutcome>(batch.operations.size(), Refusal::instance());
         }
@@ -390,6 +440,14 @@ QList<OperationOutcome> LocalTransport::admit(const OperationBatch &batch, const
         // verified history on next use — `LogCache::apply` has already thrown the damaged
         // projection away. Never ask the caller to undo a durable edit.
         qCWarning(lcLocalTransport) << "projection update failed after canonical history commit";
+        m_validationProjections.remove(validationKey);
+    }
+    if (stagedConversationCreate
+        || (validation && validation->appliedSeq() != m_store.lastSeq(batch.conversation))) {
+        // EventStore stamps recorded_at at commit. The provisional Create event
+        // carried zero, so its createdAt cache field is intentionally rebuilt on
+        // the next candidate rather than retained with a known mismatch.
+        m_validationProjections.remove(validationKey);
     }
 
     // Replace the provisional `Applied`s with the sequence numbers the store
