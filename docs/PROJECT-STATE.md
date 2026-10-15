@@ -5,7 +5,7 @@ Read this first. Task status lives in [`../TASKLIST.md`](../TASKLIST.md), traps 
 
 ## Current focus
 
-Stages 0–9 passed; the user accepted the visible private-reply parent relationship gap for T-1301 and passed T-1009. T-1100–T-1105 measurement work is complete by user acceptance: the bounded validator cache improved matched seed time 60.9→9.7 s, while the selected WSS workload stopped at 566 conversations/579,852 events on a non-Applied contribution. The user considers that evidence sufficient for continued v1 development and declined a full rerun; it is not a support envelope. T-1106 preparation is next; its fresh-operator shakedown remains pending for later.
+Stages 0–9 passed; the user accepted the visible private-reply parent relationship gap for T-1301 and passed T-1009. T-1100–T-1105 measurement work is complete by user acceptance: the bounded validator cache improved matched seed time 60.9→9.7 s, while the selected WSS workload stopped at 566 conversations/579,852 events on a non-Applied contribution. The user considers that evidence sufficient for continued v1 development and declined a full rerun; it is not a support envelope. T-1106's operator checklist and installed-service procedure are prepared and shell syntax-checked. Its real fresh-operator deployment, restore, and envelope-acceptance gate awaits the user's scheduled shakedown and host/operator details.
 
 
 ## Boundaries that govern the next work

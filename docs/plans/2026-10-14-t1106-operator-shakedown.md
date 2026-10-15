@@ -2,19 +2,22 @@
 
 ## Status and boundary
 
-Preparation is in progress. The user accepted T-1105's measured evidence for
-continued v1 development and deferred the live shakedown until later. No
+Preparation is ready for fresh-operator validation. The user accepted T-1105's
+measured evidence for continued v1 development and deferred the live shakedown
+until later. No
 operator deployment, public endpoint, DNS/firewall change, or real-data restore
 is authorized by that acceptance. The pilot runbook is the execution source:
 [`docs/PILOT-RUNBOOK.md`](../PILOT-RUNBOOK.md).
 
 ## Preparation checklist
 
-- [ ] Review the runbook as a fresh operator; every command must identify its
-  working directory, required environment, expected output, and cleanup/retain
-  behavior.
-- [ ] Confirm the runbook uses only the installed Release package and does not
-  rely on developer-only paths, `.demo/`, or agent-held credentials.
+- [x] Desk-review the runbook as a fresh operator; the sandbox commands now
+  identify isolated paths and credentials, and the installed Release path names
+  service setup, expected checks, and stop conditions. A fresh operator still
+  needs to validate it during the deferred shakedown.
+- [x] Separate repository-build localhost instructions from the installed
+  Release host procedure; the remote service procedure does not depend on
+  `.demo/` or agent-held credentials.
 - [x] Add a compact pass/fail checklist that captures build identity, service
   endpoint and certificate identity, two-user conversation/edit/reply flow,
   offline/restart recovery, backup archive/checksum, isolated restore, exact
@@ -22,8 +25,9 @@ is authorized by that acceptance. The pilot runbook is the execution source:
   failure evidence location.
 - [x] Ensure backup and restored state use separate paths and ports; the original
   is stopped and preserved throughout the restore check, as specified by T-1102.
-- [ ] Mark every command that could touch a public service, DNS, firewall,
-  existing user profile, or non-disposable data as an operator checkpoint.
+- [x] Mark public routing, DNS/firewall, existing profile and non-disposable
+  state actions as explicit later operator/user checkpoints; the remote install
+  section is labelled for a scheduled shakedown.
 - [x] Record the T-1105 latency and partial-scale evidence beside the checklist,
   with explicit limits: selected full workload incomplete, attachment transfer
   unmeasured, no 566-conversation ceiling, and no accepted latency/restore SLA.

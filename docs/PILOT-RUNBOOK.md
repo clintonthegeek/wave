@@ -400,6 +400,81 @@ The single-provider pilot does not require XMPP. If federation is later enabled,
 provider HTTPS mutual TLS and XMPP trust are separate services/secrets governed
 by ADR 0019 and the provider spec.
 
+### Install and start the single-provider service (operator step; run later)
+
+Run this only on the user-approved host after the user has scheduled the
+shakedown. The release preset installs to `/usr/local`; verify the build ID and
+review the generated service/config files before installing. Never run these
+commands on a machine with an existing Wave service unless its owner has
+approved the change.
+
+From the source checkout after a successful Release build:
+
+```bash
+./build-release/bin/wave-server version
+./build-release/bin/wave --version
+sudo cmake --install build-release
+```
+
+Provision the service identity and protected configuration paths. `wave` is a
+system account without a login shell; the systemd unit's `StateDirectory`
+creates `/var/lib/wave` with the configured owner and mode when the unit starts.
+If a `wave` account already exists, stop and inspect its owner and current
+service use; do not reuse or modify it without the host owner's approval.
+
+```bash
+sudo useradd --system --home-dir /var/lib/wave --shell /usr/bin/nologin wave
+sudo install -d -o root -g wave -m 0750 /etc/wave /etc/wave/tls
+sudo install -o root -g root -m 0640 \
+  /usr/local/share/wave/wave.env.example /etc/wave/wave.env
+sudoedit /etc/wave/wave.env
+```
+
+Set `WAVE_HOST` to the stable pilot domain and the certificate/key paths to the
+operator-provisioned files. The certificate must cover that domain. Make the
+private key readable by the service group but not by other users (for example,
+owner `root`, group `wave`, mode `0640`). Never paste private-key contents into
+the runbook, terminal transcript, or source tree.
+
+Before enabling the service, inspect the rendered unit and validate it. Then
+reload systemd and start it; do not open firewall ports as part of this local
+checklist.
+
+```bash
+UNIT_FILE=$(find /usr/local/lib /usr/local/lib64 -type f \
+  -path '*/systemd/system/wave-server.service' -print -quit 2>/dev/null)
+test -n "$UNIT_FILE" || { printf 'Installed wave-server.service not found.\n' >&2; exit 1; }
+systemd-analyze verify "$UNIT_FILE"
+sudo systemctl daemon-reload
+sudo systemctl enable --now wave-server
+sudo systemctl --no-pager --full status wave-server
+sudo journalctl -u wave-server --since '10 minutes ago' --no-pager
+```
+
+The installed unit binds the service to loopback by default. Public routing,
+reverse proxy, firewall and DNS are separate user-authorized deployment actions.
+If the service does not start, capture the build ID, unit status and secret-free
+logs, then stop here; do not weaken TLS checks or switch to public plaintext.
+
+Provision accounts interactively. Repeat with a distinct address and password
+for Bob. Keep the password in the invoking shell environment only for this
+command; do not pass it as an argument or place it in `/etc/wave/wave.env`.
+
+```bash
+read -rsp 'Alice password: ' WAVE_ADMIN_PASSWORD; printf '\n'
+export WAVE_ADMIN_PASSWORD
+sudo --preserve-env=WAVE_ADMIN_PASSWORD -u wave \
+  env WAVE_SERVER_DATA=/var/lib/wave WAVE_HOST=wave.example.org \
+  /usr/local/bin/wave-server create-user alice@wave.example.org Alice
+unset WAVE_ADMIN_PASSWORD
+```
+
+Use two separate client devices/profiles and the verified `wss://` endpoint.
+Before testing a real-user account, confirm both clients reject a wrong-host or
+untrusted certificate. See section 6 for the required functional and recovery
+checks. If this host does not use `/usr/local/lib` or `/usr/local/bin`, stop and
+adjust paths only after inspecting the actual installed manifest and unit.
+
 Before connecting real users, record the designated machine/operator and Linux
 distribution, stable provider domain, pilot audience and expected retained-data
 policy. The task plan asks for explicit treatment of canonical events,
@@ -436,8 +511,9 @@ This reports local synchronous writes, typed blob storage, process-reopen
 projection replay, indexed 8-event history pages, shell rendering, simulated
 keystrokes, disk use and peak RSS. It does not measure authenticated WSS
 acceptance, second-client update/catch-up, or a user-approved capacity envelope;
-the WSS probe below covers the first two, while envelope approval still needs
-the selected pilot scale.
+the WSS probe below covers the first two. The user accepted these measurements
+for continued v1 development, while the actual operating envelope remains for
+T-1106's operator shakedown.
 
 The separate-process service probe is `scripts/t1105-network.py`. It provisions
 Alice and Bob with random passwords, creates a throwaway CA and server key,

@@ -4059,3 +4059,13 @@ as a limitation. This does not mean the 1,000-conversation target passed or
 establish a supported envelope. Begin T-1106 preparation from the existing pilot
 runbook; leave its fresh-operator deployment, restore, and envelope acceptance
 gate open until the user schedules the shakedown.
+
+## 2026-10-14 — T-1106 shakedown preparation
+
+Reviewed the current pilot runbook against the installed service unit, sample
+environment and T-1102 restore procedure. Added the installed Release service
+setup commands, account/TLS safeguards, explicit public-routing stop condition,
+and a pass/stop checklist for the later operator session. All embedded Bash
+blocks pass `bash -n`. No system install or endpoint was touched. T-1106 remains
+open: only a fresh operator on the user-designated host can prove the runbook,
+restore procedure and accepted operating envelope.
