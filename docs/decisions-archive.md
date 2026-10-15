@@ -4048,3 +4048,14 @@ incomplete scale evidence; do not call 566 a verified limit or a passing gate.
 The runner now distinguishes timeout from explicit outcomes for future smaller
 diagnostics. Do not repeat the multi-hour full target absent a new need, and do
 not claim support or infer latency and restore thresholds.
+
+## 2026-10-14 — User accepts T-1105 evidence and defers operator shakedown
+
+The user said the 566-conversation result is sufficient for current v1
+development, does not want another full run, and wants development to continue
+with a shakedown later. Close T-1105 as the measurement/optimization deliverable
+on the user's explicit disposition, while retaining the failed selected target
+as a limitation. This does not mean the 1,000-conversation target passed or
+establish a supported envelope. Begin T-1106 preparation from the existing pilot
+runbook; leave its fresh-operator deployment, restore, and envelope acceptance
+gate open until the user schedules the shakedown.

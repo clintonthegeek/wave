@@ -1466,18 +1466,19 @@ boundaries.
   *Escalate:* automatic conflict resubmission, receipt expiry or raising protocol
   limits needs policy review, not a diagnostics shortcut.
 
-- [~] **T-1105 — Measure capacity and repair demonstrated bottlenecks.**
+- [x] **T-1105 — Measure capacity and repair demonstrated bottlenecks.**
   *Requires:* T-1104. Build a reproducible synthetic workload with agreed pilot
   scale; report environment, conversation/history/user/blob sizes, render/typing/
   catch-up latency and memory. Inspect row rebuild and small history-page costs.
   Profile first; make bounded optimizations behind existing seams.
-  *Done when:* before/after measurements and correctness tests support any change;
-  a documented supported envelope fits the user's pilot workload. If no bottleneck
-  appears, publish limits and evidence without speculative rewrites.
+  *Done when:* before/after measurements and correctness tests support bounded
+  changes; publish the measured results and limitations, and record the user's
+  disposition of any incomplete selected workload. A support envelope is a
+  separate T-1106 operator decision, not implied by this measurement task.
   *Escalate:* history compaction, receipt deletion, blob
   erasure or CRDT reclamation needs explicit planning; do not invent thresholds
   or delete retained history to improve benchmarks.
-  *In-progress evidence (2026-10-14):* the user selected a target of 25 users,
+  *Evidence (2026-10-14):* the user selected a target of 25 users,
   1,000 conversations, 1,000 text events per conversation, and 1,000 attachments
   of 10 MiB each. Body size is provisionally 128 bytes, matching the probe
   preset. They are unsure of latency/restore acceptance limits, so none are
@@ -1503,13 +1504,19 @@ boundaries.
   free. Host `/tmp` filled near the end, but causality is unknown. No attachments,
   catch-up or interaction timings were measured. See
   [`docs/capacity/t1105-wss-25x1000x1000-10000MiB-partial.json`](docs/capacity/t1105-wss-25x1000x1000-10000MiB-partial.json).
-  The user considers 566 conversations well beyond likely v1 use and has chosen
-  not to repeat the multi-hour full workload. Analyze the retained partial run
-  as a scale signal; do not call it a passing capacity gate. A smaller targeted
-  investigation of the failed contribution is worthwhile only if it can explain
-  the failure without another full run. Preserve precommit validation and atomic
-  batches. Latency and restore limits remain unresolved, so no formal support
-  envelope is claimed.
+  **Completion evidence (2026-10-14; user accepted):** the four-entry bounded
+  validator cache preserves canonical-log validation and passed stale-frontier
+  and aborted-batch regressions; Dev/Release builds and all 27 CTest targets
+  passed. In the matched 25-session, one-conversation, 1,000-event Release run,
+  seed time fell 60.9→9.7 s, contribution acknowledgement p95 130.1→7.8 ms,
+  and peer live-update p95 132.4→15.1 ms; edit acceptance was 244 ms p95. The
+  selected 1,000-conversation/10,000 MiB attachment workload stopped at 566
+  conversations and 579,852 events on a non-Applied contribution. The user
+  considers this evidence sufficient to continue v1 development and has declined
+  another full run. It is not a completed 1,000-conversation test or a formal
+  support envelope; attachment, full-scale latency and restore limits remain
+  for the later T-1106 shakedown. Full evidence:
+  [`docs/capacity/T-1105-baseline.md`](docs/capacity/T-1105-baseline.md).
   Reproducible local-store/shell and
   authenticated loopback-WSS probes are available under `src/tools/` and
   `scripts/t1105-network.py`; raw Release runs and their limits are in
@@ -1521,17 +1528,23 @@ boundaries.
   two matched WSS runs verify all 72 seeded plus 20 live events, with small
   loopback latency samples that do not establish a capacity promise. The new
   25-session smoke check passed; Dev/Release builds and full CTest pass 27/27.
-  User has declined another full selected-workload run after its non-completion
-  at 566 conversations; see the analysis in the capacity baseline. The formal
-  T-1105 capacity gate remains open because the run did not complete and latency
-  and restore limits are unset.
+  The measurement package and bounded optimization are complete by user
+  acceptance of the incomplete large-run evidence. The actual operator shakedown
+  and acceptance of a support envelope remain T-1106.
 
-- [ ] **T-1106 — Run a fresh-operator pilot and restore gate.**
+- [~] **T-1106 — Run a fresh-operator pilot and restore gate.**
   *Requires:* T-1100–T-1105. Prepare the exact installation/backup/restore script and
   failure checklist, then have the user or a user-designated operator follow it.
   *Done when:* that operator deploys, connects two users, recovers a service outage,
   restores an isolated backup and checks a private branch/attachment without
   undocumented agent intervention; the user accepts the pilot operating envelope.
+  *Preparation in progress:* review and make the existing
+  [`docs/PILOT-RUNBOOK.md`](docs/PILOT-RUNBOOK.md) executable as a single
+  operator checklist, map each step to observable pass/fail evidence, and record
+  the user's current acceptance of the T-1105 evidence without overstating it.
+  The user has deferred the live shakedown; do not claim this operator gate passes
+  until they perform it. Plan:
+  [`docs/plans/2026-10-14-t1106-operator-shakedown.md`](docs/plans/2026-10-14-t1106-operator-shakedown.md).
   *Escalate:* required operator checkpoint; blocked external access leaves the
   task open, with sandbox evidence clearly labeled.
 

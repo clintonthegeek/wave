@@ -388,14 +388,14 @@ restarting or attempting repairs.
 | Local storage unavailable / change not saved | Check that the device volume is mounted and has free space; preserve the database and any visible editor text. | Stop editing if durability is uncertain, make a protected copy of the full client state, then ask the operator for help. Never remove `local.db` to clear the warning. |
 | Saved work needs attention | Open the client's saved-work review and inspect the displayed text and outcome. | Resolve or discard through the review flow. A discard keeps dependent work recoverable and does not submit it automatically. |
 
-## 4. Remote pilot boundary (not yet runnable)
+## 4. Remote pilot routing and deployment boundary
 
-The current `wave-server listen` WebSocket listener binds `127.0.0.1` and uses
-non-secure WebSockets. It is suitable for same-machine sandbox clients only.
-The eventual remote path must be `wss://` with certificate/hostname validation,
-through a reviewed TLS endpoint that forwards only to the loopback listener (or
-through an equivalent service implementation delivered by T-1101). Do not
-open port 8080 on a firewall or bind the current listener to a public interface.
+T-1101 supplies `wave-server serve`, which requires TLS credentials and serves
+verified `wss://` to clients. The plaintext `wave-server listen` command binds
+to `127.0.0.1` for local sandbox use only. For a remote pilot, use the installed
+Release package and documented service unit/configuration; never expose
+`listen` or open port 8080. Do not publish DNS, alter a firewall, or bind a
+public endpoint until the user schedules and authorizes the actual pilot host.
 The single-provider pilot does not require XMPP. If federation is later enabled,
 provider HTTPS mutual TLS and XMPP trust are separate services/secrets governed
 by ADR 0019 and the provider spec.
@@ -409,13 +409,17 @@ no automatic event, receipt, account or referenced-attachment deletion.
 
 ## 5. Capacity evidence
 
-No capacity promise exists yet. T-1105 should test an agreed synthetic workload
-and record OS/build versions, CPU/RAM/disk, users, conversations, event/history
-depth, attachment count/bytes, startup/replay time, edit acceptance latency,
-second-client update latency, cold catch-up throughput, memory and disk growth.
-Report repeatable p50/p95 timings. Do not reduce canonical retention to improve
-the numbers. The user's pilot scale and acceptable outage/restore window set the
-envelope; they have not yet been chosen.
+T-1105's measurement package is accepted by the user for continued v1
+development; this does not establish a supported capacity promise. A matched
+25-session, one-conversation, 1,000-event Release run measured contribution
+acknowledgement p95 7.8 ms, peer live-update p95 15.1 ms, and edit acceptance
+p95 244 ms. The selected 1,000-conversation/10,000 MiB attachment run stopped
+at 566 conversations and 579,852 events when a contribution did not produce an
+Applied outcome. The user declined a full rerun. Attachments, full-scale latency,
+and restore time remain unmeasured. See the
+[`T-1105 baseline`](capacity/T-1105-baseline.md). The user will schedule the
+fresh-operator shakedown separately; do not infer an SLA or claim the selected
+full workload passed.
 
 The local probe is `build-dev/bin/t1105-capacity`. It uses the ordinary local
 operation, blob, source and shell APIs, emits JSON, refuses workload estimates
@@ -459,3 +463,28 @@ process.
 The current synthetic measurements and limits are in
 [`docs/capacity/T-1105-baseline.md`](capacity/T-1105-baseline.md), with raw JSON
 beside the report. They do not define a supported pilot envelope.
+
+## 6. Fresh-operator shakedown checklist (run later)
+
+Do not perform this section until the user schedules the shakedown and names
+the operator and disposable or approved pilot host. The operator should use the
+installed Release package and this runbook alone. Record build identity, host,
+date, command, observed result, and evidence path for each row. Stop on an
+unexpected result; preserve logs and state, and do not improvise a destructive
+repair.
+
+| Check | Pass evidence | Stop and preserve evidence if |
+|---|---|---|
+| Preflight | Operator, host/OS, domain, data root, retention expectations, backup location, and recovery window are recorded; the data root is new or explicitly approved. | Existing data would be overwritten, domain/retention policy is unknown, or free space is insufficient. |
+| Install and identity | Installed `wave` and `wave-server` versions/build identities agree; service files and secret/config paths have expected ownership and modes. | Package identity differs, a secret appears in command arguments/logs, or service runs with excessive privilege. |
+| Secure connection | Two separate client profiles authenticate over verified WSS and reject an untrusted/wrong-host certificate. | Any client accepts plaintext remote traffic or an untrusted certificate. |
+| Shared work | Alice creates a conversation, adds Bob, edits, replies, and both clients observe accepted updates. | A write is missing, duplicated, exposed to an unauthorized account, or unrecoverable. |
+| Outage/restart | Stop and restart the service using the documented supervisor; both clients reconnect and read the same accepted history. | History/frontier changes unexpectedly or service requires manual database edits. |
+| Backup | Stop the service, archive the complete provider state and separately protected configuration/secrets, then record and verify the archive checksum. | The service is still writing, a required state path is absent, or secrets would be exposed. |
+| Isolated restore | Restore to a distinct data root and port; verify exact history, attachment bytes, private-child ACL, and receipt behavior while original remains stopped. | Restore needs the original writable at the same time, content/hash differs, or private content is visible to a non-member. |
+| Decision | Record achieved workload, measured latency/restore times, limitations and recovery time; user explicitly accepts or revises the operating envelope. | Any requested limit is unmet or evidence is incomplete; do not describe the pilot as supported. |
+
+Keep test accounts, passwords, certificates, archives, and logs under the
+operator-approved protected paths. Never attach credentials or private
+conversation contents to a bug report. T-1106 remains open until the user or
+designated operator completes these checks and accepts the envelope.

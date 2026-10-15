@@ -263,3 +263,10 @@ one-conversation sample gives interaction latency evidence at that smaller
 shape: contribution acknowledgement p95 7.8 ms and peer live update p95
 15.1 ms; edit acceptance p95 was 244 ms. It does not predict those values at
 566 conversations or include attachment transfer.
+
+The user has accepted this measurement package as sufficient to continue v1
+development and has declined another full-target run. T-1105 is therefore
+closed as a measurement/optimization task, with the incomplete workload retained
+as a limitation. This acceptance does not certify the 1,000-conversation target
+or establish a supported operating envelope; the real operator shakedown and
+acceptance of limits remain T-1106.
