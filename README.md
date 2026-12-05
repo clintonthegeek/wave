@@ -9,11 +9,64 @@ limits, read [What we built](docs/WHAT-WE-BUILT.md). Current state and developme
 orientation remain in [PROJECT-STATE](docs/PROJECT-STATE.md) and
 [ONBOARDING](docs/ONBOARDING.md).
 
-## Try the local demo
+## Build from source
+
+### Dependencies
+
+- **CMake ≥ 3.19**, a **C++20 compiler**, Git, and **ccache** (the `dev` and
+  `release` presets use it as the compiler launcher; remove the launcher
+  variables in `CMakePresets.json` if you would rather not install it).
+- **Qt ≥ 6.8** (developed against 6.11) with **Core, Gui, Widgets, Sql**
+  (including the SQLite driver), **Network**, and **WebSockets**; plus **Test**
+  when building the dev test suite.
+- **KDE Frameworks 6**: ECM, CoreAddons, I18n, IconThemes.
+- **ICU** (`uc`).
+- **libargon2** development headers (`argon2.h` and `libargon2`) — required by
+  `wave-server`; there is deliberately no fallback hasher.
+- **Python 3**, **OpenSSL**, and IPv6 loopback (`::1`) for the local demo
+  launcher.
+- **Patched QXmpp 1.16.3** and the **pinned CollabText Core 0.2.0**. Neither is
+  usable from a distribution package: the build expects the exact CollabText
+  Core commit and the locally patched QXmpp. Both are built into
+  `build-deps/` and kept out of the system prefix.
+
+### Build and test
+
+Build the two pinned dependencies first; each script clones, builds, and
+installs into `build-deps/`:
 
 ```bash
-cmake --preset dev
-cmake --build --preset dev -j 10
+./scripts/build-qxmpp-patched.sh
+./scripts/build-collabtext-pinned.sh
+
+cmake --preset dev \
+  -DQXmppQt6_DIR="$PWD/build-deps/qxmpp/lib/cmake/QXmppQt6" \
+  -Dcollabtext_DIR="$PWD/build-deps/collabtext/lib/cmake/collabtext"
+cmake --build --preset dev -j 10        # always -j 10
+
+QT_QPA_PLATFORM=offscreen ctest --test-dir build-dev --output-on-failure
+```
+
+`build-collabtext-pinned.sh` verifies the adopted Core tag against its expected
+commit (`ffe9875ee35a525f422eff3c1aaee2841f55d962`,
+`collabtext-wave-core-2026-10-11`) and refuses anything else. On a machine where
+ccache cannot use its default directory, add
+`CCACHE_DIR=/tmp/wave-ccache` to the build commands.
+
+The `release` preset configures and builds the same way, without tests:
+
+```bash
+cmake --preset release \
+  -DQXmppQt6_DIR="$PWD/build-deps/qxmpp/lib/cmake/QXmppQt6" \
+  -Dcollabtext_DIR="$PWD/build-deps/collabtext/lib/cmake/collabtext"
+cmake --build --preset release -j 10
+```
+
+## Try the local demo
+
+After the dev build above:
+
+```bash
 ./scripts/demo.py
 ```
 
