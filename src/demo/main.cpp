@@ -228,6 +228,84 @@ void seed(Provider &alpha, Provider &beta) {
     alpha.submit(alice, child, {paragraph(QStringLiteral("00000000-4000-4000-8000-000000000004"),
                   QStringLiteral("Private surprise: bring a birthday cake. Carol is in the parent conversation but cannot read this child."))});
 }
+void seedExtras(Provider &alpha) {
+    // A richer set of conversations for screenshots and for anyone exploring the
+    // local demo. Seeded after the first two waves have replicated: starting
+    // eight simultaneous provider history reads at once can leave one page
+    // unsynchronised, and the demo's readiness check only needs the two the
+    // walkthrough names. Beta still discovers these through its normal timer.
+    const auto addWave = [&alpha](const ConversationId &id, const QString &title,
+                                  const QList<InsertBlock> &blocks) {
+        if (alpha.store.committedSeq(id).value != 0)
+            return;
+        QList<Operation> operations{CreateConversation{id, Host{alpha.domain}, title, std::nullopt},
+                                    AddParticipant{bob, Role::Participant}};
+        for (const InsertBlock &block : blocks)
+            operations.append(block);
+        alpha.submit(alice, id, operations);
+    };
+    const ConversationId picnic{QStringLiteral("33333333333333333333333333333333@alpha.localhost")};
+    addWave(picnic, QStringLiteral("Sunday picnic — final plan"),
+        {paragraph(QStringLiteral("00000000-4000-4000-8000-000000000010"),
+                   QStringLiteral("Sunday works. Let's meet by the north gate at 11:00 and bring something for the table.")),
+         paragraph(QStringLiteral("00000000-4000-4000-8000-000000000011"),
+                   QStringLiteral("I'll bring the tart and a blanket. You bring the coffee."))});
+    {
+        ConversationWriter writer(&alpha.transport);
+        writer.setActor(alice);
+        require(writer.appendReply(picnic,
+                    BlockId{QStringLiteral("00000000-4000-4000-8000-000000000010")},
+                    QStringLiteral("North gate it is — I'll be there ten minutes early.")).has_value(),
+                writer.lastError());
+    }
+
+    const ConversationId design{QStringLiteral("44444444444444444444444444444444@alpha.localhost")};
+    addWave(design, QStringLiteral("Design review — anchors and replies"),
+        {paragraph(QStringLiteral("00000000-4000-4000-8000-000000000020"),
+                   QStringLiteral("A reply attaches to a block id, not a character offset. Move or edit the paragraph and the thread stays put.")),
+         paragraph(QStringLiteral("00000000-4000-4000-8000-000000000021"),
+                   QStringLiteral("Open question: what should history show when the anchor is deleted?"))});
+    {
+        ConversationWriter writer(&alpha.transport);
+        writer.setActor(alice);
+        require(writer.appendReply(design,
+                    BlockId{QStringLiteral("00000000-4000-4000-8000-000000000021")},
+                    QStringLiteral("The block becomes a tombstone and the reply stays. That is the behaviour we want.")).has_value(),
+                writer.lastError());
+    }
+
+    const ConversationId launch{QStringLiteral("55555555555555555555555555555555@alpha.localhost")};
+    auto launchChecklist = paragraph(QStringLiteral("00000000-4000-4000-8000-000000000030"),
+        QStringLiteral(R"([{"type":"gadget","version":1,"app":"checklist/v1","label":"Launch checklist","items":[{"id":"33333333333333333333333333333333","text":"Provider trust exchange","checked":true},{"id":"44444444444444444444444444444444","text":"Backup and restore drill","checked":true},{"id":"55555555555555555555555555555555","text":"WSS restart walkthrough","checked":false},{"id":"66666666666666666666666666666666","text":"Operator runbook review","checked":false}]}])"));
+    launchChecklist.bodyFormat = BodyFormat::waveBlocksJson();
+    addWave(launch, QStringLiteral("Beta launch checklist"),
+        {paragraph(QStringLiteral("00000000-4000-4000-8000-000000000031"),
+                   QStringLiteral("The two-provider path is green. Remaining work is the packaged service check and the operator walkthrough.")),
+         launchChecklist,
+         paragraph(QStringLiteral("00000000-4000-4000-8000-000000000032"),
+                   QStringLiteral("The checklist is typed data in the same history as the text, not a separate widget database."))});
+
+    const ConversationId sync{QStringLiteral("66666666666666666666666666666666@alpha.localhost")};
+    addWave(sync, QStringLiteral("Provider sync notes"),
+        {paragraph(QStringLiteral("00000000-4000-4000-8000-000000000040"),
+                   QStringLiteral("Alpha owns the canonical log. Beta replays it and serves Bob from its own cache.")),
+         paragraph(QStringLiteral("00000000-4000-4000-8000-000000000041"),
+                   QStringLiteral("Cross-provider edits round-trip through S2S and return to both windows."))});
+
+    const ConversationId reading{QStringLiteral("77777777777777777777777777777777@alpha.localhost")};
+    addWave(reading, QStringLiteral("Reading list for the weekend"),
+        {paragraph(QStringLiteral("00000000-4000-4000-8000-000000000050"),
+                   QStringLiteral("Start with wave-impetus.md, then the model notes. The strategy is the fixed point.")),
+         paragraph(QStringLiteral("00000000-4000-4000-8000-000000000051"),
+                   QStringLiteral("The ADRs are short and they explain why the boundaries sit where they do."))});
+
+    const ConversationId release{QStringLiteral("88888888888888888888888888888888@alpha.localhost")};
+    addWave(release, QStringLiteral("Release readiness — Wave 0.1"),
+        {paragraph(QStringLiteral("00000000-4000-4000-8000-000000000060"),
+                   QStringLiteral("Build identity records the exact commit, and a dirty worktree is marked so two builds cannot be mistaken for the same provider pair.")),
+         paragraph(QStringLiteral("00000000-4000-4000-8000-000000000061"),
+                   QStringLiteral("The dev preset keeps config and data under wave-dev, so this build cannot read a released build's conversations."))});
+}
 void verify(Provider &alpha, Provider &beta) {
     QTemporaryDir directory;
     require(directory.isValid(), QStringLiteral("Cannot create verifier client cache"));
@@ -293,7 +371,7 @@ void verify(Provider &alpha, Provider &beta) {
 }
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
-    if (app.arguments().size() < 2) { qCritical("Usage: wave-demo-host STATE-DIRECTORY [--verify]"); return 2; }
+    if (app.arguments().size() < 2) { qCritical("Usage: wave-demo-host STATE-DIRECTORY [--verify] [--extras]"); return 2; }
     try {
         const QString root = QDir(app.arguments().at(1)).absolutePath();
         require(QDir().mkpath(root), QStringLiteral("Cannot create demo directory"));
@@ -313,6 +391,8 @@ int main(int argc, char **argv) {
             && beta.store.committedSeq(shared) == alpha.store.committedSeq(shared)
             && beta.store.committedSeq(child) == alpha.store.committedSeq(child); }),
             QStringLiteral("Cross-provider discovery and initial replication timed out"));
+        if (app.arguments().contains(QStringLiteral("--extras")))
+            seedExtras(alpha);
         QFile endpoints(root + QStringLiteral("/endpoints.json"));
         require(endpoints.open(QIODevice::WriteOnly | QIODevice::Truncate), endpoints.errorString());
         endpoints.write(QJsonDocument(QJsonObject{{QStringLiteral("alpha"), int(alpha.wsPort)},

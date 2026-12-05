@@ -23,9 +23,12 @@ def main():
     parser.add_argument('--carol', action='store_true', help='also open a parent-only third client (same provider as Alice)')
     parser.add_argument('--no-clients', action='store_true', help='run providers only')
     parser.add_argument('--capture', action='store_true', help='capture both real windows and exit (headless-capable)')
+    parser.add_argument('--extras', action='store_true', help='seed additional conversations for a richer demo')
     args = parser.parse_args()
     if args.capture and (args.no_clients or args.command != 'start'):
         parser.error('--capture requires start with clients')
+    if args.extras and args.command != 'start':
+        parser.error('--extras requires start')
     STATE.mkdir(mode=0o700, exist_ok=True)
     lock_path = ROOT / '.demo.lock'
     with lock_path.open('a') as lock:
@@ -63,7 +66,8 @@ def main():
             host_log = (STATE / 'host.log').open('w')
             logs.append(host_log)
             host = subprocess.Popen([str(binary / 'wave-demo-host'), str(STATE)] +
-                                    (['--verify'] if args.command == 'verify' else []),
+                                    (['--verify'] if args.command == 'verify' else []) +
+                                    (['--extras'] if args.extras else []),
                                     stdout=host_log, stderr=subprocess.STDOUT)
             children.append(host)
             deadline = time.monotonic() + 65

@@ -72,7 +72,8 @@ After the dev build above:
 
 The launcher opens Alice and Bob on separate providers with seeded conversations
 and isolated data. Ctrl-C stops the demo; running it again preserves your edits.
-Add `--carol` for a third, parent-only viewer.
+Add `--carol` for a third, parent-only viewer, and `--extras` to seed six
+additional conversations (useful for screenshots and for exploring a busier list).
 
 The [demo guide](docs/DEMO.md) covers dependencies for a fresh machine,
 a walkthrough, stop/reset, verification and troubleshooting. This is a local

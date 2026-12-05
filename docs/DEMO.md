@@ -10,7 +10,8 @@ From the repository root, with the dev build available:
 ./scripts/demo.py
 ```
 
-Alice's window connects to `alpha.localhost`; Bob's connects to
+Add `--extras` to seed six additional conversations alongside the two the
+walkthrough uses. Alice's window connects to `alpha.localhost`; Bob's connects to
 `beta.localhost`. Both automatically open **Welcome — shared across providers**.
 Their window titles identify the local account; participant chips show the group; their status bars report server
 connection state. Arrange the windows side by side. If you have no graphical
@@ -135,6 +136,7 @@ replacing your edits. Ports and short-lived TLS certificates are recreated.
 ./scripts/demo.py status
 ./scripts/demo.py verify             # no windows; adds one accepted Bob contribution
 ./scripts/demo.py start --capture    # real client windows, PNG captures, then exit
+./scripts/demo.py --extras           # richer seed: six additional conversations
 ./scripts/demo.py reset              # when stopped: remove only the .demo installation
 ./scripts/demo.py                    # fresh seed after reset
 ```
